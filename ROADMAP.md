@@ -6,6 +6,16 @@ Actionable work only. Historical and completed roadmap material is archived in C
 
 Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 2026-11-15 pass.
 
+### P1
+
+- [ ] P1 Sign Windows releases through SignPath Foundation
+  Why: SmartScreen warns on every unsigned download. SignPath Foundation signs open source projects for free and was picked on 2026-12-03 as the signing route for Windows, so this half of the old blocked entry can move. The other routes cost money (Azure Artifact Signing, a Certum certificate) and put a personal name on the certificate.
+  Steps: add a "Code signing policy" section to the README with SignPath's credit line, who commits and who approves, and a privacy statement that names every network call the app makes. Then the application at signpath.org/apply, which the maintainer submits himself. After approval, one hand-started release workflow on a GitHub-hosted runner builds the Windows artifacts and hands them to SignPath, which only signs builds whose origin it can check. Each signing request waits for his approval.
+  Evidence: signpath.org/terms.html; no code-signing certificate in `Cert:\CurrentUser\My` or `Cert:\LocalMachine\My` on 2026-12-07.
+  Touches: `README.md`, a new hand-started workflow under `.github/workflows/`, `scripts/release_windows.cmd`, `scripts/release_check.py`.
+  Acceptance: `signtool verify /pa /v` passes on the setup.exe and on the `RcloneBrowser.exe` it installs, with SignPath Foundation as the publisher.
+  Complexity: M
+
 ### P2
 
 - [ ] P2 — Let a later try in the same stats group delete what the CLI's would
@@ -178,6 +188,13 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Complexity: M
 
 ### P3
+
+- [ ] P3 Give `rclone rcd` longer than 5 seconds to start on a busy PC
+  Why: `RcloneRcEngine` gives a fresh daemon 5 seconds (`kRcStartTimeoutMs`) to answer `rc/noopauth`, then reports "rclone rcd did not become ready" and the transfer never starts. On 2026-12-07, with under 2 GB of RAM free, three test rows hit it (`aDryRunStaysOnTheDaemonWhenTheConfigTurnsItOff`, `aTransferLimitStopReadsAsFinishedOnEveryRoute`, `theExitCodeIsWhatTheErrorWas(sync, backup dir refused)`) and all three passed when rerun alone. A user on a slow or loaded machine would see the same refusal.
+  Evidence: `src/rclone_rc_engine.cpp` line 7 and `pollUntilReady`.
+  Touches: `src/rclone_rc_engine.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: a test that starts rcd behind a stub that answers after 8 seconds still starts its job, and a daemon that never answers still fails with rclone's own output, in a bounded time.
+  Complexity: S
 
 - [ ] P3 — Match the CLI on six retry-loop edge cases a review of f2446c8 measured
   Why: the review of f2446c8 (2026-11-16) found the card and cmd.Run part ways in six places, each measured on a fake daemon or real rclone. (1) A try whose live core/stats showed counted errors but whose final stats read fails records Completed with exit 0, where the CLI retries and exits 1 (countedError requires haveStats). (2) A bisync that returns success with only no-retry counted errors exits 1, where the CLI exits 6 (the bisync branch never passes the stats' no-retry state to ExitCodeForError). (3) The wait line's "left" text and the wait itself use millisecond precision, so the card prints "2.572s" where Go prints "2.5725768s" and skips waits under 1 ms; the readingARetryAfterWait rows pin the truncated text. (4) A retry-after error followed by a plain error in the same try starts the next try at once, about 40 s early in the measured Swift run, because core/stats only reports the latest error and never the hold-off time. (5) Cancel during the pause after a try that a transfer limit stopped records Cancelled with exit 1, where the same click during the final stats read records Transfer limit reached with exit 8. (6) A default sync whose deletes are skipped after an IO error names the chtimes error and 1 error in its attempt lines, where the CLI names "not deleting files as there were IO errors" and 2.
