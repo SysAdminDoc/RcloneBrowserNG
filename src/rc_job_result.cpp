@@ -457,7 +457,10 @@ bool Rfc3339Ms(const QString &text, qint64 *ms) {
   if (!date.isValid() || !time.isValid()) {
     return false;
   }
-  qint64 value = QDateTime(date, time, QTimeZone::UTC).toMSecsSinceEpoch();
+  // QTimeZone::utc(), not QTimeZone::UTC: the enum came in Qt 6.5, and
+  // source builds go back to the 6.4 Ubuntu 24.04 ships (#22).
+  qint64 value =
+      QDateTime(date, time, QTimeZone::utc()).toMSecsSinceEpoch();
   value += (m.captured(7) + QStringLiteral("00")).left(3).toInt();
   if (!m.captured(8).isEmpty()) {
     const qint64 offset =
