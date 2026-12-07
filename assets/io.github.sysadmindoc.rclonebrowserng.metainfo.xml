@@ -33,6 +33,11 @@
   </screenshots>
   <releases>
     <!-- Release entries are maintained with the local release process. -->
+    <release version="2.2.1" date="2026-12-07">
+      <description>
+        <p>The remotes list wraps into columns now, and tile view shows your remotes again. Tasks from the Alkl58 version's tasks.bin import. Dry runs list each file they would copy or delete, and a folder copy is no longer mistaken for a single file. Transfers the rclone daemon can't run itself show live progress. Source builds work on Qt 6.4 again, and Windows builds ship Qt 6.12.1.</p>
+      </description>
+    </release>
     <release version="2.2.0" date="2026-11-16">
       <description>
         <p>When rclone is missing, the app offers to download it and checks rclone's signature before using it. It also fills in where your rclone.conf lives. Sync can cap how many files it deletes, and new syncs start with a cap of 100. Tasks the system scheduler starts now show up in job history and call their webhooks. A Sync run through the rclone daemon shows live progress, failed daemon runs are tried again the way rclone does, and job history gets rclone's exit codes. A task's extra options can no longer turn a preview or dry run into a real one. The transfer dialog is split into tabs and remembers your last choices again.</p>

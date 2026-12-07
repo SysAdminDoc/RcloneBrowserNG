@@ -1,5 +1,5 @@
 # Change Log
-## [Unreleased]
+## [2.2.1] - 2026-12-07
 ### Bug Fixes
 -   FIXED: The remotes list stayed in one column, so with a dozen or more remotes the last few sat below the bottom of the window. It wraps into columns now, the way the Alkl58 version does. Tile view, which drew every remote zero pixels wide and showed nothing, works again (#16)
 -   FIXED: Tasks from the Alkl58 version's `tasks.bin` never came over. That version saves a few more fields than classic did, NG misread them, and the import gave up. NG reads them now and keeps each task's include and filter rules, `--no-traverse`, the empty folder options and its Google Drive mode (shared with me or trash) by adding them to the task's extra options. Mount and check tasks stay behind, since NG has no task of that kind, and the import summary says how many. If NG 2.1.0 or 2.2.0 already moved your settings over, the next start imports that file once more and skips any task you've made again with the same name, source and destination (#17)

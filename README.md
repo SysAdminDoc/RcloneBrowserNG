@@ -1,6 +1,6 @@
 # Rclone Browser NG
 
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](https://github.com/SysAdminDoc/RcloneBrowserNG/releases)
+[![Version](https://img.shields.io/badge/version-2.2.1-blue.svg)](https://github.com/SysAdminDoc/RcloneBrowserNG/releases)
 [![License](https://img.shields.io/github/license/SysAdminDoc/RcloneBrowserNG.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20BSD-lightgrey.svg)](#build-instructions)
 [![Qt](https://img.shields.io/badge/Qt-6.4%2B-green.svg)](https://www.qt.io/)
@@ -218,7 +218,7 @@ NG 2.0.2 and earlier used classic Rclone Browser's `rclone-browser` locations in
 *   NG's `tasks.json` and `job-history.json`
 *   the tasks in classic's `tasks.bin`, apart from ones NG already has. The Alkl58 version's `tasks.bin` works too, minus its mount and check tasks, since NG doesn't have those kinds of task.
 
-NG 2.1.0 and 2.2.0 couldn't read the extra fields the Alkl58 version saves, so none of its tasks came over. A newer NG imports that file one more time on its next start, and skips any task you already made again with the same name, source and destination.
+NG 2.1.0 and 2.2.0 couldn't read the extra fields the Alkl58 version saves, so none of its tasks came over. NG 2.2.1 imports that file one more time on its next start, and skips any task you already made again with the same name, source and destination.
 
 Classic keeps its `tasks.bin`, since NG only reads it. A `tasks.bin.corrupt` left by NG 2.0.2 gets its old name back, unless classic has already made a new one. The copy happens once. After that a change made in one app doesn't reach the other. Going back to 2.0.2 puts you on the old shared settings again, without any task you made after upgrading.
 
