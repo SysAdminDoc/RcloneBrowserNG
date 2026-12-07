@@ -6,6 +6,9 @@
 namespace {
 constexpr int kRcStartTimeoutMs = 5000;
 constexpr int kRcRequestTimeoutMs = 10000;
+// Asking what a transfer's source is makes the daemon open the remote, which
+// on a cold start means signing in and walking the path.
+constexpr int kRcSourceCheckTimeoutMs = 30000;
 
 QString makeRcUrl(quint16 port) {
   return QString("http://localhost:%1/").arg(port);
@@ -461,13 +464,23 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
   }
 
   const QPointer<QObject> contextGuard(context);
-  resolveSourceIsDirectory(
+  resolveSourceKind(
       request.source, context,
-      [this, args, request, contextGuard,
-       callback = std::move(callback)](bool isDirectory) mutable {
-        if (!isDirectory) {
+      [this, args, request, contextGuard, callback = std::move(callback)](
+          SourceKind kind, const QString &checkError) mutable {
+        if (kind == SourceKind::File) {
           const QString reason = QStringLiteral(
               "the source is a single file, which sync/* cannot take");
+          startCommandRoute(args, reason, contextGuard, callback);
+          return;
+        }
+        if (kind == SourceKind::Unknown) {
+          // The CLI copes with a file or a folder, so it takes the run, and
+          // the card says what went wrong rather than calling a folder a
+          // file (#23).
+          const QString reason =
+              QString("rclone couldn't say whether the source is a folder (%1)")
+                  .arg(checkError);
           startCommandRoute(args, reason, contextGuard, callback);
           return;
         }
@@ -520,9 +533,8 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
       });
 }
 
-void RcloneRcEngine::resolveSourceIsDirectory(
-    const QString &source, QObject *context,
-    const std::function<void(bool)> &callback) {
+void RcloneRcEngine::resolveSourceKind(const QString &source, QObject *context,
+                                       const SourceKindCallback &callback) {
   const QString trimmed = source.trimmed();
   const qsizetype colon = RcSyncRequest::RemoteColon(trimmed);
   const bool looksRemote = colon > 0;
@@ -530,14 +542,16 @@ void RcloneRcEngine::resolveSourceIsDirectory(
   if (!looksRemote && !isRemote()) {
     // A local path can be answered without troubling the daemon.
     if (callback) {
-      callback(QFileInfo(trimmed).isDir());
+      callback(QFileInfo(trimmed).isDir() ? SourceKind::Folder
+                                          : SourceKind::File,
+               QString());
     }
     return;
   }
   if (looksRemote && trimmed.endsWith(QChar(':'))) {
     // The root of a remote is a directory by definition.
     if (callback) {
-      callback(true);
+      callback(SourceKind::Folder, QString());
     }
     return;
   }
@@ -550,41 +564,74 @@ void RcloneRcEngine::resolveSourceIsDirectory(
   if (!looksRemote && target.fs.isEmpty()) {
     // No folder to look in, so take the route that copes with either.
     if (callback) {
-      callback(false);
+      callback(SourceKind::File, QString());
     }
     return;
   }
-  const QString &fs = target.fs;
-  const QString &remote = target.remote;
-  if (remote.isEmpty()) {
+  if (target.remote.isEmpty()) {
     if (callback) {
-      callback(true);
+      callback(SourceKind::Folder, QString());
     }
     return;
   }
 
-  QJsonObject payload;
-  payload.insert("fs", fs);
-  payload.insert("remote", remote);
-  postAsync("operations/stat", payload, context,
-            [callback](const QJsonObject &response, const QString &error) {
-              if (!callback) {
+  // The parent folder is what gets opened, never the source itself: opening
+  // a file's path as an fs leaves that one-file fs in the daemon's cache
+  // under the parent's name (measured on v1.76.0 with an http remote, whose
+  // next listing of the parent then showed the one file).
+  //
+  // filesOnly makes stat one lookup of the name as a file, with no listing.
+  // Without it stat goes on to list the whole parent folder to find a
+  // folder's entry, and when that listing failed or ran past the request
+  // timeout the folder was taken for a file (#23).
+  QJsonObject asFile;
+  asFile.insert("fs", target.fs);
+  asFile.insert("remote", target.remote);
+  asFile.insert("opt", QJsonObject{{"filesOnly", true}});
+  QElapsedTimer waited;
+  waited.start();
+  postAsync(
+      "operations/stat", asFile, context,
+      [this, target, context, callback, waited](const QJsonObject &response,
+                                                const QString &error) {
+        if (!callback) {
+          return;
+        }
+        if (error.isEmpty()) {
+          // No file by that name: a folder, or nothing there yet. rclone
+          // reports a missing source itself, so let sync/* say so.
+          callback(response.value("item").isObject() ? SourceKind::File
+                                                     : SourceKind::Folder,
+                   QString());
+          return;
+        }
+        // The lookup itself failed, which a bucket at the root of an S3
+        // remote does every time ("Key must not be empty", v1.76.0). The
+        // parent's listing can still show a folder there, in what's left of
+        // the wait.
+        const int left =
+            kRcSourceCheckTimeoutMs - static_cast<int>(waited.elapsed());
+        if (left <= 0) {
+          callback(SourceKind::Unknown, error);
+          return;
+        }
+        QJsonObject asFolder;
+        asFolder.insert("fs", target.fs);
+        asFolder.insert("remote", target.remote);
+        asFolder.insert("opt", QJsonObject{{"dirsOnly", true}});
+        postAsync(
+            "operations/stat", asFolder, context,
+            [callback, error](const QJsonObject &listed,
+                              const QString &listError) {
+              if (listError.isEmpty() && listed.value("item").isObject()) {
+                callback(SourceKind::Folder, QString());
                 return;
               }
-              if (!error.isEmpty()) {
-                // Unknown means take the route that copes with either.
-                callback(false);
-                return;
-              }
-              const QJsonValue item = response.value("item");
-              if (!item.isObject()) {
-                // Nothing there yet. rclone creates a missing destination and
-                // reports a missing source itself, so let sync/* say so.
-                callback(true);
-                return;
-              }
-              callback(item.toObject().value("IsDir").toBool());
-            });
+              callback(SourceKind::Unknown, error);
+            },
+            left);
+      },
+      kRcSourceCheckTimeoutMs);
 }
 
 void RcloneRcEngine::startSync(const QStringList &args,
@@ -907,7 +954,8 @@ QStringList RcloneRcEngine::rcCallForDisplay(const QString &endpoint,
 }
 
 void RcloneRcEngine::postAsync(const QString &path, const QJsonObject &payload,
-                               QObject *context, const RcCallback &callback) {
+                               QObject *context, const RcCallback &callback,
+                               int timeoutMs) {
   if (mUrl.isEmpty()) {
     // No daemon yet, so the request would go to a relative URL and fail in a
     // way that reads like a server error. Answer on the event loop instead,
@@ -935,7 +983,7 @@ void RcloneRcEngine::postAsync(const QString &path, const QJsonObject &payload,
   auto *timer = new QTimer(reply);
   timer->setSingleShot(true);
   QObject::connect(timer, &QTimer::timeout, reply, &QNetworkReply::abort);
-  timer->start(kRcRequestTimeoutMs);
+  timer->start(timeoutMs > 0 ? timeoutMs : kRcRequestTimeoutMs);
 
   // A null context means the reply isn't tied to any object, as in the early
   // answer above. Qt refuses a connection with a null receiver, so the engine

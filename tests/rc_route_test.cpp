@@ -7,11 +7,16 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QSettings>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <memory>
 
@@ -25,6 +30,122 @@
 // is accepted with HTTP 200 and silently ignored, and _filter in the nested
 // shape rclone's own options/info reports is likewise accepted and filters
 // nothing. Neither shows up without actually copying files and looking.
+// A web server for rclone's http backend, which reads a folder as a page of
+// links and a file as its bytes. Each path can be given its own status and
+// a wait before it answers, to stand in for a remote that's slow or failing
+// in one place.
+class FakeWebFolders : public QObject {
+public:
+  FakeWebFolders() {
+    QObject::connect(&mServer, &QTcpServer::newConnection, this,
+                     [this]() { accept(); });
+    mServer.listen(QHostAddress::LocalHost, 0);
+  }
+
+  QString url() const {
+    return QStringLiteral("http://127.0.0.1:%1/").arg(mServer.serverPort());
+  }
+
+  // path ends with '/', and each link is a name in it ("a.txt", "sub/").
+  void addFolder(const QString &path, const QStringList &links) {
+    QByteArray page = "<html><body>\n";
+    for (const QString &link : links) {
+      page += "<a href=\"" + link.toUtf8() + "\">" + link.toUtf8() + "</a>\n";
+    }
+    page += "</body></html>\n";
+    mFolders.insert(path, page);
+  }
+
+  void addFile(const QString &path, const QByteArray &body) {
+    mFiles.insert(path, body);
+  }
+
+  // Answers path with status, after waitMs, whatever is there. With once,
+  // only the first request for it.
+  void answer(const QString &path, int status, int waitMs = 0,
+              bool once = false) {
+    mOverrides.insert(path, qMakePair(status, waitMs));
+    if (once) {
+      mOnce.insert(path);
+    }
+  }
+
+  int requests(const QString &path) const { return mRequests.value(path); }
+
+private:
+  void accept() {
+    while (QTcpSocket *socket = mServer.nextPendingConnection()) {
+      QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                       [this, socket]() { read(socket); });
+      QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                       &QObject::deleteLater);
+    }
+  }
+
+  void read(QTcpSocket *socket) {
+    if (socket->property("answered").toBool()) {
+      return;
+    }
+    QByteArray seen = socket->property("seen").toByteArray() + socket->readAll();
+    socket->setProperty("seen", seen);
+    if (!seen.contains("\r\n\r\n")) {
+      return;
+    }
+    socket->setProperty("answered", true);
+    const QList<QByteArray> first = seen.left(seen.indexOf("\r\n")).split(' ');
+    const bool head = !first.isEmpty() && first.at(0) == "HEAD";
+    const QString path =
+        first.size() > 1 ? QString::fromUtf8(QByteArray::fromPercentEncoding(
+                               first.at(1)))
+                         : QString();
+    mRequests[path]++;
+
+    int status = 404;
+    QByteArray type = "text/plain";
+    QByteArray body;
+    if (mFiles.contains(path)) {
+      status = 200;
+      type = "application/octet-stream";
+      body = mFiles.value(path);
+    } else if (mFolders.contains(path)) {
+      status = 200;
+      type = "text/html";
+      body = mFolders.value(path);
+    }
+    int waitMs = 0;
+    if (mOverrides.contains(path)) {
+      status = mOverrides.value(path).first;
+      waitMs = mOverrides.value(path).second;
+      if (status != 200) {
+        body.clear();
+      }
+      if (mOnce.remove(path)) {
+        mOverrides.remove(path);
+      }
+    }
+    QByteArray reply = "HTTP/1.1 " + QByteArray::number(status) + " " +
+                       (status == 200 ? QByteArray("OK") : QByteArray("No")) +
+                       "\r\nContent-Type: " + type + "\r\nContent-Length: " +
+                       QByteArray::number(body.size()) +
+                       "\r\nConnection: close\r\n\r\n";
+    if (!head) {
+      reply += body;
+    }
+    // The timer is the socket's, so a caller that hung up takes it along.
+    QTimer::singleShot(waitMs, socket, [socket, reply]() {
+      socket->write(reply);
+      socket->disconnectFromHost();
+    });
+  }
+
+  QTcpServer mServer;
+  QHash<QString, QByteArray> mFolders;
+  QHash<QString, QByteArray> mFiles;
+  QHash<QString, QPair<int, int>> mOverrides;
+  QSet<QString> mOnce;
+  QHash<QString, int> mRequests;
+};
+
 class RcRouteTest : public QObject {
   Q_OBJECT
 
@@ -32,6 +153,7 @@ private:
   QTemporaryDir mDir;
   QString mRclone;
   QString mConfigPath;
+  int mWebRemotes = 0;
 
   QString makeTree(const QString &name) {
     const QString root = QDir(mDir.path()).filePath(name);
@@ -274,6 +396,88 @@ private slots:
     QVERIFY2(group.startsWith("job/"), qPrintable("group was " + group));
 
     QCOMPARE(filesUnder(dest), QStringList() << "keep.txt");
+  }
+
+  // Issue #23: a folder picked in the remote browser was copied by a
+  // separate rclone with no live progress, "because the source is a single
+  // file". The check asked operations/stat what the source was, and stat on a
+  // folder lists the whole parent folder. When that listing failed or ran
+  // past the request timeout, the answer was read as "a file".
+  void aFolderStaysAFolderWhenItsParentWontList_data() {
+    QTest::addColumn<QString>("path");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<int>("waitMs");
+    QTest::addColumn<bool>("once");
+    QTest::newRow("the parent's listing fails")
+        << QStringLiteral("/big/") << 500 << 0 << false;
+    // Longer than the engine waits for an rc call.
+    QTest::newRow("the parent's listing is slow")
+        << QStringLiteral("/big/") << 200 << 14000 << false;
+    // The other way round, which worked before and has to keep working:
+    // rclone can't say whether the name is a file, and the parent's listing
+    // is what shows the folder. A bucket at the root of an S3 remote answers
+    // like this every time (v1.76.0: "Key must not be empty"). Here it's
+    // only the first lookup, because the http backend takes a name it can't
+    // look up for a file when it opens it.
+    QTest::newRow("the name can't be looked up as a file")
+        << QStringLiteral("/big/src") << 500 << 0 << true;
+  }
+
+  void aFolderStaysAFolderWhenItsParentWontList() {
+    QFETCH(QString, path);
+    QFETCH(int, status);
+    QFETCH(int, waitMs);
+    QFETCH(bool, once);
+
+    FakeWebFolders web;
+    web.addFolder("/big/", {"src/", "other.txt"});
+    web.addFolder("/big/src/", {"keep.txt", "sub/"});
+    web.addFolder("/big/src/sub/", {"keep2.txt"});
+    web.addFile("/big/other.txt", "other");
+    web.addFile("/big/src/keep.txt", "keep");
+    web.addFile("/big/src/sub/keep2.txt", "keep2");
+    web.answer(path, status, waitMs, once);
+
+    // A remote of its own for each row, since each has its own server.
+    const QString remote = QString("web%1").arg(++mWebRemotes);
+    QFile config(mConfigPath);
+    QVERIFY(config.open(QIODevice::Append | QIODevice::Text));
+    config.write("\n[" + remote.toUtf8() + "]\ntype = http\nurl = " +
+                 web.url().toUtf8() + "\n");
+    config.close();
+    const QString dest = QDir(mDir.path()).filePath("dst-" + remote);
+
+    RcloneRcEngine engine;
+    QStringList args;
+    args << "copy" << "--verbose" << (remote + ":big/src") << dest;
+
+    bool started = false;
+    RcloneRcEngine::StartedJob job;
+    const QString group = runAndWait(engine, args, &started, &job);
+    QVERIFY2(started, "the transfer never started");
+    QVERIFY2(group.startsWith("rclonebrowser-"),
+             qPrintable(QString("a folder left sync/* (group %1): %2")
+                            .arg(group, job.routeNote)));
+    QCOMPARE(filesUnder(dest),
+             QStringList() << "keep.txt" << "sub/keep2.txt");
+  }
+
+  // When the check itself fails, the card has to say that, with rclone's own
+  // words. It used to say the source was a single file whatever went wrong.
+  void aSourceThatCantBeCheckedSaysWhy() {
+    const QString dest = QDir(mDir.path()).filePath("dst-unchecked");
+
+    RcloneRcEngine engine;
+    QStringList args;
+    args << "copy" << "--verbose" << "notconfigured:some/folder" << dest;
+
+    bool started = false;
+    RcloneRcEngine::StartedJob job;
+    runAndWait(engine, args, &started, &job);
+    QVERIFY2(!job.routeNote.contains("single file"),
+             qPrintable("the note was: " + job.routeNote));
+    QVERIFY2(job.routeNote.contains("notconfigured"),
+             qPrintable("the note was: " + job.routeNote));
   }
 
   // The dual-pane view's local side is the on-the-fly ":local" remote, so its

@@ -157,9 +157,13 @@ private:
   // sync/* takes a directory Fs. The CLI splits a single file into a
   // directory plus a leaf and copies just that file, while sync/copy fails
   // the job with "is a file not a directory", so a file source has to stay
-  // on the core/command route.
-  void resolveSourceIsDirectory(const QString &source, QObject *context,
-                                const std::function<void(bool)> &callback);
+  // on the core/command route. Unknown comes with rclone's error, when the
+  // daemon couldn't say which it is.
+  enum class SourceKind { Folder, File, Unknown };
+  using SourceKindCallback =
+      std::function<void(SourceKind kind, const QString &error)>;
+  void resolveSourceKind(const QString &source, QObject *context,
+                         const SourceKindCallback &callback);
   // The start itself, for the local or remote daemon that's current.
   void beginStart();
   // True when a start answer is to be dropped: the start already ended, or
@@ -180,8 +184,10 @@ private:
   // return to. Never call this from a path a user click can reach.
   QJsonObject postSync(const QString &path, const QJsonObject &payload,
                        QString *error);
+  // timeoutMs of 0 is the usual wait for an rc call.
   void postAsync(const QString &path, const QJsonObject &payload,
-                 QObject *context, const RcCallback &callback);
+                 QObject *context, const RcCallback &callback,
+                 int timeoutMs = 0);
   // The rclone rc command line equivalent to posting payload to endpoint,
   // with the password left out.
   QStringList rcCallForDisplay(const QString &endpoint,
