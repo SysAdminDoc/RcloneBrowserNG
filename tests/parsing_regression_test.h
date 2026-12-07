@@ -19,4 +19,5 @@ private slots:
   void ignoresNonStatsLine();
   void clampsProgressAndFormatsCounts();
   void readsServerSideCopyStats();
+  void aLogLineNamesItsFile();
 };

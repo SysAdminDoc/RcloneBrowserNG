@@ -54,6 +54,12 @@ LogLine ParseLogLine(const QByteArray &raw) {
   return line;
 }
 
+QString LogText(const LogLine &line) {
+  return line.object.isEmpty()
+             ? line.message
+             : QStringLiteral("%1: %2").arg(line.object, line.message);
+}
+
 QString FormatDuration(double seconds) {
   if (seconds <= 0) {
     return QString();

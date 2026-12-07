@@ -252,5 +252,21 @@ void ParsingRegressionTest::readsServerSideCopyStats() {
   QCOMPARE(plain.stats.serverSideCopyBytes, static_cast<qint64>(0));
 }
 
+void ParsingRegressionTest::aLogLineNamesItsFile() {
+  // Issue #21: rclone 1.76.0's JSON line for a file a dry run would copy.
+  // Its text log reads "NOTICE: first.txt: Skipped copy as --dry-run is set
+  // (size 2)", and a card that showed the message alone listed no files.
+  const JobStats::LogLine skipped = JobStats::ParseLogLine(
+      R"JSON({"time":"2026-12-07T12:08:49.9991618-05:00","level":"notice","msg":"Skipped copy as --dry-run is set (size 2)","skipped":"copy","size":2,"object":"first.txt","objectType":"*local.Object","source":"operations/operations.go:2729"})JSON");
+  QCOMPARE(JobStats::LogText(skipped),
+           QStringLiteral("first.txt: Skipped copy as --dry-run is set (size 2)"));
+
+  // A line about the run as a whole has no object to put in front.
+  const JobStats::LogLine whole = JobStats::ParseLogLine(
+      R"JSON({"level":"info","msg":"There was nothing to transfer"})JSON");
+  QCOMPARE(JobStats::LogText(whole),
+           QStringLiteral("There was nothing to transfer"));
+}
+
 QTEST_APPLESS_MAIN(ParsingRegressionTest)
 #include "parsing_regression_test.moc"

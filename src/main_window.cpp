@@ -3787,6 +3787,7 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
   bool hasHooks =
       !heartbeatUrl.isEmpty() || !postCommand.isEmpty() || !webhookUrl.isEmpty();
   if (!args.isEmpty() && hasHooks) {
+    const auto viaRc = [=]() {
     rcEngine()->runCommand(
         args, this, [=](const RcloneRcEngine::StartedJob &job) {
           if (job.jobId >= 0) {
@@ -3821,6 +3822,16 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
                                 backupDirTemplate, backupRetainCount,
                                 verifyAfter);
         });
+    };
+    if (dryrun) {
+      // Its own rclone, so the card lists every file (see addTransfer).
+      addTransferViaProcess(message, source, dest, args, heartbeatUrl,
+                            postCommand, webhookUrl, taskName,
+                            backupDirTemplate, backupRetainCount, false, false,
+                            viaRc);
+      return;
+    }
+    viaRc();
   } else {
     addTransfer(message, source, dest, args, backupDirTemplate,
                 backupRetainCount);
@@ -4146,6 +4157,7 @@ void MainWindow::addTransfer(const QString &message, const QString &source,
     return;
   }
   if (!args.isEmpty()) {
+    const auto viaRc = [=]() {
     rcEngine()->runCommand(
         args, this, [=](const RcloneRcEngine::StartedJob &job) {
           if (job.jobId >= 0) {
@@ -4168,6 +4180,20 @@ void MainWindow::addTransfer(const QString &message, const QString &source,
                                 QString(), QString(), QString(),
                                 backupDirTemplate, backupRetainCount);
         });
+    };
+    if (RcSyncRequest::IsDryRun(args)) {
+      // A dry run on the daemon showed counts and no names (#21): rclone
+      // logs each file it would change, and the daemon's log is where those
+      // lines went. Its own rclone puts every line on the card. That rclone
+      // reads a section's global.dry_run over --dry-run, so when DryRunCheck
+      // finds one the dry run goes to the daemon after all, whose sync/*
+      // calls skip the key.
+      addTransferViaProcess(message, source, dest, args, QString(), QString(),
+                            QString(), QString(), backupDirTemplate,
+                            backupRetainCount, false, false, viaRc);
+      return;
+    }
+    viaRc();
     return;
   }
 
@@ -4329,7 +4355,8 @@ void MainWindow::addTransferViaProcess(
                                        const QString &backupDirTemplate,
                                        int backupRetainCount,
                                        bool verifyAfterTransfer,
-                                       bool vssSnapshot) {
+                                       bool vssSnapshot,
+                                       const std::function<void()> &insteadOfRefusing) {
   // A separate rclone applies a section's global.dry_run over --dry-run,
   // so a dry run it would turn into a real run doesn't start. Anything
   // else goes straight through.
@@ -4340,6 +4367,14 @@ void MainWindow::addTransferViaProcess(
                                    postCommand, webhookUrl, taskName,
                                    backupDirTemplate, backupRetainCount,
                                    verifyAfterTransfer, vssSnapshot);
+          return;
+        }
+        if (insteadOfRefusing) {
+          AppLog::Write(AppLog::Level::Info, "job",
+                        QString("%1: runs on the daemon, since as its own "
+                                "rclone it wouldn't stay dry. %2")
+                            .arg(message, refusal));
+          insteadOfRefusing();
           return;
         }
         AppLog::Write(AppLog::Level::Warning, "job",

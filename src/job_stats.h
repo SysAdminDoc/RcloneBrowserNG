@@ -46,6 +46,11 @@ struct LogLine {
 
 LogLine ParseLogLine(const QByteArray &raw);
 
+// What a person reads for a JSON log line: "object: message", the way
+// rclone's text log puts it, or the message alone when the line isn't about
+// one file or folder.
+QString LogText(const LogLine &line);
+
 // "1h2m3s", "2m3s" or "3s". Empty for a non-positive duration.
 QString FormatDuration(double seconds);
 

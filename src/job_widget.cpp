@@ -200,9 +200,12 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
 
       if (!msg.isEmpty()) {
         mDeleteCapHit = mDeleteCapHit || RcloneExitCode::IsDeleteCapError(msg);
-        ui.output->appendPlainText(msg);
+        // With the file in front, as rclone's text log has it. The message
+        // alone made a dry run a column of "Skipped copy" (#21).
+        const QString shown = JobStats::LogText(parsed);
+        ui.output->appendPlainText(shown);
         if (level == "error" || level == "warning") {
-          Diagnostics::appendLog("job", msg);
+          Diagnostics::appendLog("job", shown);
         }
         if (mTransferDetail.size() < 10000) {
           const QString objectName = parsed.object;

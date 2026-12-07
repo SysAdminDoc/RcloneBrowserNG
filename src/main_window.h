@@ -177,7 +177,10 @@ private:
                              const QString &backupDirTemplate = QString(),
                              int backupRetainCount = 0,
                              bool verifyAfterTransfer = false,
-                             bool vssSnapshot = false);
+                             bool vssSnapshot = false,
+                             // Called, when set, for a dry run DryRunCheck
+                             // won't run as a process, in place of refusing.
+                             const std::function<void()> &insteadOfRefusing = {});
   // addTransferViaProcess once DryRunCheck has passed a dry run.
   void launchTransferViaProcess(const QString &message, const QString &source,
                                 const QString &dest, const QStringList &args,

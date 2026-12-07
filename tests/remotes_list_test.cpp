@@ -1,8 +1,10 @@
 #include "combine_remote_dialog.h"
 #include "item_model.h"
 #include "job_history.h"
+#include "job_widget.h"
 #include "test_rclone.h"
 #include "main_window.h"
+#include "rc_job_widget.h"
 #include "rclone_security_floor.h"
 #include "remote_daemon.h"
 #include "remote_widget.h"
@@ -19,6 +21,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -92,6 +95,54 @@ private:
     settings.setValue("Settings/rcloneConf", path);
     settings.sync();
     SetRcloneConf(path);
+  }
+
+  // The card a transfer gets, started the way the remote browser, the job
+  // history and a task without hooks start one. Null when none came in two
+  // minutes.
+  QWidget *startCard(MainWindow *window, const QString &message,
+                     const QStringList &args, const QString &source,
+                     const QString &dest) {
+    if (!QMetaObject::invokeMethod(window, "addTransfer", Qt::DirectConnection,
+                                   Q_ARG(QString, message),
+                                   Q_ARG(QString, source), Q_ARG(QString, dest),
+                                   Q_ARG(QStringList, args))) {
+      return nullptr;
+    }
+    QWidget *card = nullptr;
+    const bool came = QTest::qWaitFor(
+        [&]() {
+          const auto process = window->findChildren<JobWidget *>();
+          const auto rc = window->findChildren<RcJobWidget *>();
+          card = !process.isEmpty() ? static_cast<QWidget *>(process.first())
+                 : !rc.isEmpty()    ? static_cast<QWidget *>(rc.first())
+                                    : nullptr;
+          return card != nullptr;
+        },
+        120000);
+    return came ? card : nullptr;
+  }
+
+  QWidget *startDryRun(MainWindow *window, const QString &source,
+                       const QString &dest) {
+    return startCard(window, QStringLiteral("Dry-run copy"),
+                     {"copy", "--dry-run", "--verbose", "--use-json-log",
+                      "--stats", "1s", source, dest},
+                     source, dest);
+  }
+
+  QString makeDryRunSource(const QString &name) {
+    const QString source = QDir(mConfigDir.path()).filePath(name);
+    QDir().mkpath(source + "/sub");
+    for (const QString &rel : {QStringLiteral("first.txt"),
+                               QStringLiteral("second.txt"),
+                               QStringLiteral("sub/third.txt")}) {
+      QFile file(source + "/" + rel);
+      if (file.open(QIODevice::WriteOnly)) {
+        file.write(rel.toUtf8());
+      }
+    }
+    return source;
   }
 
   // "one" holds a.txt, "two two" holds Old Photos/b.txt.
@@ -538,6 +589,71 @@ private slots:
       const QString where = outside(remotes->item(i));
       QVERIFY2(where.isEmpty(), qPrintable(where));
     }
+  }
+
+  void aDryRunListsEachFileOnItsCard() {
+    // Issue #21: a dry run's card gave counts and no names. rclone logs
+    // every file it would copy, and on the daemon those lines went to the
+    // daemon's own log, where no card can read them.
+    const QString source = makeDryRunSource("dry-card-src");
+    const QString dest = QDir(mConfigDir.path()).filePath("dry-card-dst");
+    QVERIFY(QDir().mkpath(dest));
+
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    window->show();
+    QWidget *card = startDryRun(window.get(), source, dest);
+    QVERIFY2(card != nullptr, "no card for the dry run");
+    auto *processCard = qobject_cast<JobWidget *>(card);
+    QVERIFY2(processCard != nullptr,
+             "the dry run went to the daemon, where its file lines are lost");
+
+    auto *output = processCard->findChild<QPlainTextEdit *>("output");
+    QVERIFY(output != nullptr);
+    const QStringList names = {"first.txt", "second.txt", "sub/third.txt"};
+    QTRY_VERIFY2_WITH_TIMEOUT(
+        [&]() {
+          const QString text = output->toPlainText();
+          for (const QString &name : names) {
+            if (!text.contains(name)) {
+              return false;
+            }
+          }
+          return text.contains("Skipped copy as --dry-run is set");
+        }(),
+        qPrintable("card said: " + output->toPlainText().right(800)), 120000);
+    QCOMPARE(QDir(dest).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot),
+             QStringList());
+  }
+
+  void aDryRunAConfWouldMakeRealStaysOnTheDaemon() {
+    // As its own rclone a section's global.dry_run = false beats --dry-run
+    // and the run is real. The daemon's sync/* calls skip that key, so such
+    // a dry run stays there and stays dry, file names or not.
+    const QString source = makeDryRunSource("dry-conf-src");
+    QDir root(mConfigDir.path());
+    QVERIFY(root.mkpath("dry-conf-dst"));
+    const QString configPath = root.filePath("dry-conf.conf");
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    config.write("[bk]\ntype = alias\nremote = " + root.path().toUtf8() +
+                 "\nglobal.dry_run = false\n");
+    config.close();
+    switchToConfig(configPath);
+    struct Restore {
+      std::function<void()> fn;
+      ~Restore() { fn(); }
+    } restore{[&]() { switchToConfig(mConfigPath); }};
+
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    window->show();
+    QWidget *card = startDryRun(window.get(), source, "bk:dry-conf-dst");
+    QVERIFY2(card != nullptr, "no card for the dry run");
+    QVERIFY2(qobject_cast<RcJobWidget *>(card) != nullptr,
+             "a dry run the conf turns off ran as its own rclone");
+    QTest::qWait(3000);
+    QCOMPARE(QDir(root.filePath("dry-conf-dst"))
+                 .entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot),
+             QStringList());
   }
 
   void commonRemoteTypesGetTheirOwnIcon() {

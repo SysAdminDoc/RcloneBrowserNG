@@ -32,9 +32,7 @@ LogText Parse(const QString &line) {
   }
   out.level = parsed.level;
   out.stats = parsed.stats.present;
-  out.text = parsed.object.isEmpty()
-                 ? parsed.message
-                 : QStringLiteral("%1: %2").arg(parsed.object, parsed.message);
+  out.text = JobStats::LogText(parsed);
   return out;
 }
 
