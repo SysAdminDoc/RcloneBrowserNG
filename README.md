@@ -216,7 +216,9 @@ NG 2.0.2 and earlier used classic Rclone Browser's `rclone-browser` locations in
 
 *   your preferences, if NG doesn't have any of its own yet
 *   NG's `tasks.json` and `job-history.json`
-*   the tasks in classic's `tasks.bin`, apart from ones NG already has
+*   the tasks in classic's `tasks.bin`, apart from ones NG already has. The Alkl58 version's `tasks.bin` works too, minus its mount and check tasks, since NG doesn't have those kinds of task.
+
+NG 2.1.0 and 2.2.0 couldn't read the extra fields the Alkl58 version saves, so none of its tasks came over. A newer NG imports that file one more time on its next start, and skips any task you already made again with the same name, source and destination.
 
 Classic keeps its `tasks.bin`, since NG only reads it. A `tasks.bin.corrupt` left by NG 2.0.2 gets its old name back, unless classic has already made a new one. The copy happens once. After that a change made in one app doesn't reach the other. Going back to 2.0.2 puts you on the old shared settings again, without any task you made after upgrading.
 

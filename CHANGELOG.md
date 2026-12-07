@@ -1,5 +1,12 @@
 # Change Log
 ## [Unreleased]
+### Bug Fixes
+-   FIXED: The remotes list stayed in one column, so with a dozen or more remotes the last few sat below the bottom of the window. It wraps into columns now, the way the Alkl58 version does. Tile view, which drew every remote zero pixels wide and showed nothing, works again (#16)
+-   FIXED: Tasks from the Alkl58 version's `tasks.bin` never came over. That version saves a few more fields than classic did, NG misread them, and the import gave up. NG reads them now and keeps each task's include and filter rules, `--no-traverse`, the empty folder options and its Google Drive mode (shared with me or trash) by adding them to the task's extra options. Mount and check tasks stay behind, since NG has no task of that kind, and the import summary says how many. If NG 2.1.0 or 2.2.0 already moved your settings over, the next start imports that file once more and skips any task you've made again with the same name, source and destination (#17)
+-   FIXED: A dry run showed totals but not the files. It ran on the daemon, which doesn't pass on rclone's line for each file, so the card couldn't say what would be copied or deleted. Dry runs now run as their own rclone and the card lists every file. Each line on a card like that starts with the file it's about, the way rclone prints it, where it used to give the message alone. When rclone.conf or an `RCLONE_` variable turns `global.dry_run` off, which a separate rclone would obey, the dry run stays on the daemon as before (#21)
+-   FIXED: Building from source on Ubuntu 24.04 failed, because one call needed Qt 6.5 and 24.04 ships Qt 6.4 (#22)
+-   FIXED: Copying a folder could run with no live progress, with "the source is a single file" on its card. Before a transfer starts NG asks rclone whether the source is a folder, and the way it asked made rclone list the whole folder above it. When that listing failed or took more than ten seconds, NG took the folder for a file. It asks now in a way that needs no listing, and a check that fails is no longer read as "a file" (#23)
+-   FIXED: A transfer the daemon can't run natively (a single file, or a run with an option the daemon doesn't have or a `global.` setting in rclone.conf) showed nothing on its card until it finished. It now runs as its own rclone, with live progress and output. Only a remote rclone still runs these the old way (#23)
 
 ## [2.2.0] - 2026-11-16
 ### Features
