@@ -129,6 +129,7 @@ private:
   // Fills the remotes list, from rclone listremotes or from the remote
   // rclone's config/dump.
   void showRemotes(const QVector<RemoteListParser::Remote> &parsed);
+  void layoutRemotes();
   bool shouldHideCryptBackends();
   void hideCryptBackends(const QJsonObject &dump);
   // The engine, made on first use and pointed at the remote rclone when one

@@ -22,6 +22,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QSet>
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -31,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 
 #include <functional>
 #include <memory>
@@ -356,6 +358,185 @@ private slots:
       QVERIFY(notice != nullptr);
       QVERIFY2(notice->text().contains(QLatin1String("2 remotes are hidden")),
                qPrintable(notice->text()));
+    }
+  }
+
+  void fifteenRemotesAllShowInBothLayouts_data() {
+    QTest::addColumn<bool>("tiles");
+    QTest::addColumn<bool>("savedAsTiles");
+    QTest::addColumn<QSize>("windowSize");
+    // The reporter's window, then one too small for a single column or row.
+    QTest::newRow("list") << false << false << QSize(1911, 956);
+    QTest::newRow("tiles") << true << false << QSize(1911, 956);
+    QTest::newRow("tiles-saved") << true << true << QSize(1911, 956);
+    QTest::newRow("list-small") << false << false << QSize(900, 520);
+    QTest::newRow("tiles-small") << true << false << QSize(900, 520);
+  }
+
+  void fifteenRemotesAllShowInBothLayouts() {
+    // Issue #16 follow-up on 2.2.0: 15 remotes, a crypt on each pCloud and
+    // Drive remote, a 1911x956 window. Only the first five rows were drawn,
+    // and the tile button blanked the list.
+    QFETCH(bool, tiles);
+    QFETCH(bool, savedAsTiles);
+    QFETCH(QSize, windowSize);
+    const QString configPath =
+        QDir(mConfigDir.path()).filePath("issue16-fifteen.conf");
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    const QByteArray dir = mConfigDir.path().toUtf8();
+    const QStringList bases = {"peg", "gdgbr", "peh", "pen", "pem", "pec",
+                               "gdher"};
+    QStringList expected;
+    for (const QString &base : bases) {
+      const QByteArray name = base.toUtf8();
+      config.write("[" + name + "]\ntype = " +
+                   (base.startsWith("gd") ? QByteArray("drive\nscope = drive")
+                                          : QByteArray("pcloud")) +
+                   "\n\n[" + name + "_crypt]\ntype = crypt\nremote = " + name +
+                   ":vault\npassword = 3AXGGH8DsHTe5-vwtLbAOA\n\n");
+      expected << base << base + "_crypt";
+    }
+    config.write("[pezall]\ntype = alias\nremote = " + dir + "\n");
+    expected << "pezall";
+    config.close();
+    expected.sort();
+
+    switchToConfig(configPath);
+    struct Restore {
+      std::function<void()> fn;
+      ~Restore() { fn(); }
+    } restore{[&]() {
+      switchToConfig(mConfigPath);
+      QSettings settings;
+      settings.remove("Settings/remotesTileView");
+      settings.sync();
+    }};
+    setHideCryptBackends(false);
+
+    // Every row has to be drawn somewhere a scroll can reach, with room for
+    // its name, and none may sit on top of another.
+    auto checkDrawn = [](QListWidget *remotes, const char *layout) {
+      QList<QRect> seen;
+      for (int i = 0; i < remotes->count(); ++i) {
+        QListWidgetItem *item = remotes->item(i);
+        const QRect rect = remotes->visualItemRect(item);
+        const QString where =
+            QString("%1: %2 at %3,%4 %5x%6")
+                .arg(QLatin1String(layout), item->text())
+                .arg(rect.x())
+                .arg(rect.y())
+                .arg(rect.width())
+                .arg(rect.height());
+        if (rect.width() <
+                remotes->fontMetrics().horizontalAdvance(item->text()) ||
+            rect.height() < remotes->fontMetrics().height()) {
+          return "too small to read, " + where;
+        }
+        for (const QRect &other : seen) {
+          if (other.intersects(rect)) {
+            return "overlaps another remote, " + where;
+          }
+        }
+        seen << rect;
+      }
+      return QString();
+    };
+
+    {
+      // A window opens in the layout the last one was left in.
+      QSettings settings;
+      settings.setValue("Settings/remotesTileView", savedAsTiles);
+      settings.sync();
+    }
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    window->resize(windowSize);
+    window->show();
+    auto *remotes = window->findChild<QListWidget *>("remotes");
+    QVERIFY(remotes != nullptr);
+    QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 15, 120000);
+    QTest::qWait(500);
+    QStringList names = remoteNames(remotes);
+    QCOMPARE(names.size(), 15);
+    names.sort();
+    QCOMPARE(names, expected);
+    QCOMPARE(visibleRemoteCount(remotes), 15);
+
+    if (tiles && !savedAsTiles) {
+      // The button, the way a click reaches it.
+      QToolButton *toggle = nullptr;
+      for (auto *button : window->findChildren<QToolButton *>()) {
+        if (button->accessibleName() == QLatin1String("View mode")) {
+          toggle = button;
+        }
+      }
+      QVERIFY(toggle != nullptr);
+      toggle->click();
+    }
+    QCOMPARE(remotes->viewMode(),
+             tiles ? QListView::IconMode : QListView::ListMode);
+    QApplication::processEvents();
+    remotes->doItemsLayout();
+    QApplication::processEvents();
+
+    const QString grabDir = qEnvironmentVariable("RB_GRAB_DIR");
+    if (!grabDir.isEmpty()) {
+      window->grab().save(QDir(grabDir).filePath(
+          QString("remotes-15-%1.png")
+              .arg(QLatin1String(QTest::currentDataTag()))));
+    }
+
+    const QString problem = checkDrawn(remotes, QTest::currentDataTag());
+    QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+    const QRect viewport = remotes->viewport()->rect();
+    const auto outside = [&](QListWidgetItem *item) {
+      const QRect rect = remotes->visualItemRect(item);
+      if (viewport.contains(rect)) {
+        return QString();
+      }
+      return QString("%1 is outside the list (%2,%3 in %4x%5)")
+          .arg(item->text())
+          .arg(rect.x())
+          .arg(rect.y())
+          .arg(viewport.width())
+          .arg(viewport.height());
+    };
+    QSet<int> columns;
+    QSet<int> rows;
+    for (int i = 0; i < remotes->count(); ++i) {
+      const QRect rect = remotes->visualItemRect(remotes->item(i));
+      columns << rect.x();
+      rows << rect.y();
+    }
+    const QSize cell = remotes->visualItemRect(remotes->item(0)).size();
+
+    if (windowSize.height() > 900) {
+      // A 956-pixel window has room for every one of 15 remotes, as the
+      // classic app shows them, without a scroll.
+      for (int i = 0; i < remotes->count(); ++i) {
+        const QString where = outside(remotes->item(i));
+        QVERIFY2(where.isEmpty(), qPrintable(where));
+      }
+      return;
+    }
+
+    // Too small for one column or one row, so the remotes go on into the
+    // next, and a scroll reaches any the window has no room for.
+    if (tiles) {
+      QVERIFY2(viewport.width() < 15 * cell.width(),
+               "the window is too wide to make the tiles wrap");
+      QVERIFY2(rows.size() > 1, "the tiles stayed in one row");
+    } else {
+      QVERIFY2(viewport.height() < 15 * cell.height(),
+               "the window is too tall to make the list wrap");
+      QVERIFY2(columns.size() > 1, "the list stayed in one column");
+    }
+    for (int i = 0; i < remotes->count(); ++i) {
+      remotes->scrollToItem(remotes->item(i));
+      QApplication::processEvents();
+      const QString where = outside(remotes->item(i));
+      QVERIFY2(where.isEmpty(), qPrintable(where));
     }
   }
 

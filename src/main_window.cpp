@@ -257,23 +257,15 @@ MainWindow::MainWindow(bool initializeRuntime)
     auto settings = GetSettings();
     bool tileMode = settings->value("Settings/remotesTileView", false).toBool();
     viewToggle->setChecked(tileMode);
-    if (tileMode) {
-      ui.remotes->setViewMode(QListView::IconMode);
-      ui.remotes->setResizeMode(QListView::Adjust);
-      ui.remotes->setWordWrap(true);
-    }
+    ui.remotes->setViewMode(tileMode ? QListView::IconMode
+                                     : QListView::ListMode);
+    layoutRemotes();
     QObject::connect(viewToggle, &QToolButton::toggled, this, [this](bool checked) {
       auto s = GetSettings();
       s->setValue("Settings/remotesTileView", checked);
-      if (checked) {
-        ui.remotes->setViewMode(QListView::IconMode);
-        ui.remotes->setResizeMode(QListView::Adjust);
-        ui.remotes->setWordWrap(true);
-      } else {
-        ui.remotes->setViewMode(QListView::ListMode);
-        ui.remotes->setResizeMode(QListView::Fixed);
-        ui.remotes->setWordWrap(false);
-      }
+      ui.remotes->setViewMode(checked ? QListView::IconMode
+                                      : QListView::ListMode);
+      layoutRemotes();
     });
   }
   mRemotesEmptyState = new QLabel(this);
@@ -3365,9 +3357,9 @@ void MainWindow::showRemotes(
     auto *item = new QListWidgetItem(icon, name);
     item->setData(Qt::UserRole, type);
     item->setToolTip(tooltip);
-    item->setSizeHint(QSize(0, displaySize + 14));
     ui.remotes->addItem(item);
   }
+  layoutRemotes();
 
   const bool remoteDaemon = RemoteDaemon::IsEnabled();
   if (ui.remotes->count() == 0) {
@@ -3437,6 +3429,44 @@ void MainWindow::showRemotes(
       addMount(name + ":", defaultMount);
     }
   }
+}
+
+void MainWindow::layoutRemotes() {
+  // Every remote gets the same cell, as wide as the longest name, and the
+  // cells wrap: down a column and on to the next in the list, across a row
+  // and on to the next as tiles. A cell 0 pixels wide drew nothing at all as
+  // a tile (#16), and a list that didn't wrap put the remotes past the
+  // window's height out of sight.
+  const bool tiles = ui.remotes->viewMode() == QListView::IconMode;
+  const QFontMetrics metrics = ui.remotes->fontMetrics();
+  const int iconSide = ui.remotes->iconSize().height();
+  int textWidth = 0;
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    textWidth = qMax(textWidth,
+                     metrics.horizontalAdvance(ui.remotes->item(i)->text()));
+  }
+  // A very long name is shortened in the middle rather than widening every
+  // cell.
+  const int charWidth = qMax(1, metrics.averageCharWidth());
+  textWidth = qBound(charWidth * 6, textWidth,
+                     charWidth * (tiles ? 18 : 32));
+  // The stylesheet pads an item 8 pixels each side and 4 above and below,
+  // and the style leaves a gap between icon and text.
+  const QSize cell =
+      tiles ? QSize(qMax(textWidth, iconSide) + 24,
+                    iconSide + metrics.height() + 22)
+            : QSize(iconSide + textWidth + 36,
+                    qMax(iconSide, metrics.height()) + 14);
+
+  ui.remotes->setMovement(QListView::Static);
+  ui.remotes->setFlow(tiles ? QListView::LeftToRight : QListView::TopToBottom);
+  ui.remotes->setWrapping(true);
+  ui.remotes->setResizeMode(QListView::Adjust);
+  ui.remotes->setWordWrap(false);
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    ui.remotes->item(i)->setSizeHint(cell);
+  }
+  ui.remotes->doItemsLayout();
 }
 
 bool MainWindow::shouldHideCryptBackends() {
