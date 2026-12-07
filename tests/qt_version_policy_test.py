@@ -51,9 +51,13 @@ class QtVersionPolicyTest(unittest.TestCase):
         return validator.evaluate(validator.parse_version(version), today, patched)
 
     def test_accepts_the_recommended_build(self):
-        # 6.12.0 is the recommended version, but only as built with the
-        # qtbase source diffs. The stock binaries are refused below.
-        self.assertEqual(self.reasons(validator.RECOMMENDED, patched=PATCHED_6120), [])
+        # 6.12.1 ships the fixes 6.12.0 only had as source diffs, so the
+        # recommended Qt passes as downloaded, with no patch record.
+        self.assertEqual(self.reasons(validator.RECOMMENDED, MOVED_TO_612), [])
+        self.assertGreaterEqual(
+            validator.parse_version(validator.RECOMMENDED),
+            validator.BRANCHES[(6, 12)]["pending_fix"]["fixed_in"],
+        )
 
     def test_rejects_the_cve_vulnerable_range(self):
         # CVE-2026-6210 and CVE-2026-9499 are fixed in 6.11.1, the HTTP/2
@@ -110,7 +114,7 @@ class QtVersionPolicyTest(unittest.TestCase):
         pending = validator.BRANCHES[(6, 12)]["pending_fix"]
         self.assertEqual(set(pending["cves"]), PATCHED_6120)
         self.assertEqual({patch["cve"] for patch in builder.PATCHES}, PATCHED_6120)
-        self.assertEqual(builder.QT_VERSION, validator.RECOMMENDED)
+        self.assertEqual(builder.QT_VERSION, "6.12.0")
         self.assertLess(
             validator.parse_version(builder.QT_VERSION), pending["fixed_in"]
         )
@@ -244,11 +248,11 @@ class QtVersionPolicyTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             builder.write_record(Path(tmp))
-            good = run("--version", validator.RECOMMENDED, "--qt-prefix", tmp)
+            good = run("--version", "6.12.0", "--qt-prefix", tmp)
         self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertEqual(run("--version", "6.12.1").returncode, 0)
+        self.assertEqual(run("--version", validator.RECOMMENDED).returncode, 0)
 
-        for version in ("6.8.8", "6.11.2", validator.RECOMMENDED):
+        for version in ("6.8.8", "6.11.2", "6.12.0"):
             with self.subTest(version=version):
                 bad = run("--version", version)
                 self.assertEqual(bad.returncode, 1)

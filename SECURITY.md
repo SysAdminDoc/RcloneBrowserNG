@@ -34,7 +34,7 @@ This allows private discussion and coordinated disclosure. You will receive an a
 
 ## Qt branch policy
 
-Release builds ship **Qt 6.12.0**, built from source with two security fixes that have no 6.12 binary yet. Revisit this on **2027-04-01**.
+Release builds ship **Qt 6.12.1**. Revisit this on **2027-04-01**.
 
 Two things have to be true of the Qt a release is built with, and both are enforced by `scripts/validate_qt_version.py`, which every release script calls:
 
@@ -43,9 +43,9 @@ Two things have to be true of the Qt a release is built with, and both are enfor
 
 Qt 6.12 is the current LTS. It came out on 2026-09-30 and gets open-source patches until 2027-04-01 (endoflife.date, checked 2026-11-15). endoflife.date ends 6.11's support on the day 6.12 shipped. 6.11.3 still followed on 2026-10-26 as the branch's last release, and the validator refuses it with the rest of 6.11.
 
-Two fixes don't have a binary yet. CVE-2026-116337 (memory exhaustion from an HTTP reply's status line or headers, reachable through the remote daemon and the GitHub update check) and CVE-2026-105943 (on Windows, NTLM single sign-on that doesn't pass the server's SPN) are fixed in 6.12.1. On 2026-11-15 download.qt.io had no 6.12.1 binaries, but it did publish the qtbase source diffs for 6.12, on 2026-11-09 and 2026-11-13.
+Two qtbase fixes the app needs aren't in 6.12.0. CVE-2026-116337 (memory exhaustion from an HTTP reply's status line or headers, reachable through the remote daemon and the GitHub update check) and CVE-2026-105943 (on Windows, NTLM single sign-on that doesn't pass the server's SPN) are fixed in 6.12.1. Qt published the qtbase source diffs for 6.12 on 2026-11-09 and 2026-11-13, and the 6.12.1 binaries reached download.qt.io on 2026-11-23. On 2026-12-07 every source change in those diffs was already in the 6.12.1 qtbase source.
 
-`scripts/build_patched_qt.py` builds qtbase 6.12.0 from the release sources with those three diffs. It checks the source archive and each diff against a SHA-256 pinned in the script before using them, and it leaves `qt-security-patches.json` in the install listing what went in. The validator reads that file through qmake and refuses a 6.12.0 that doesn't have both fixes, so the stock 6.12.0 binaries can't ship. 6.12.1 passes as it is once it's out. The app links only qtbase modules (Core, Gui, Widgets and Network). The script also builds Qt SVG 6.12.0 from its unchanged release source, because the package ships Qt SVG's image and icon plugins so `.svg` files preview in the remote browser. The script runs on Linux and macOS too, with the compiler on PATH.
+Releases 2.1.0 and 2.2.0 came out before 6.12.1, so they shipped a qtbase 6.12.0 that `scripts/build_patched_qt.py` builds from the release sources with those three diffs. The script checks the source archive and each diff against a SHA-256 pinned in it before using them, and it leaves `qt-security-patches.json` in the install listing what went in. The validator reads that file through qmake and refuses a 6.12.0 that doesn't have both fixes, so the stock 6.12.0 binaries can't ship. 6.12.1 passes as it is. The script still works for anyone who has to stay on 6.12.0. The app links only qtbase modules (Core, Gui, Widgets and Network), and the script also builds Qt SVG 6.12.0 from its unchanged release source, because the package ships Qt SVG's image and icon plugins so `.svg` files preview in the remote browser. It runs on Linux and macOS too, with the compiler on PATH.
 
 Qt 6.8 LTS was the obvious choice before 6.12, but it was never usable here. Its open-source window closed on 2025-04-02, and the public archive at download.qt.io carries 6.8 only up to **6.8.5** (checked 2026-11-15). The 6.8.8 that fixes the first two CVEs is available to commercial licensees only. Building a release from open-source 6.8 means shipping a known-vulnerable QtSvg.
 

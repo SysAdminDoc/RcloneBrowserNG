@@ -8,6 +8,9 @@
 -   FIXED: Copying a folder could run with no live progress, with "the source is a single file" on its card. Before a transfer starts NG asks rclone whether the source is a folder, and the way it asked made rclone list the whole folder above it. When that listing failed or took more than ten seconds, NG took the folder for a file. It asks now in a way that needs no listing, and a check that fails is no longer read as "a file" (#23)
 -   FIXED: A transfer the daemon can't run natively (a single file, or a run with an option the daemon doesn't have or a `global.` setting in rclone.conf) showed nothing on its card until it finished. It now runs as its own rclone, with live progress and output. Only a remote rclone still runs these the old way (#23)
 
+### Build & Compatibility
+-   CHANGED: Windows builds ship Qt 6.12.1. It has the two Qt security fixes (CVE-2026-116337 and CVE-2026-105943) that 2.1.0 and 2.2.0 got from a Qt 6.12.0 rebuilt with Qt's published patches, plus the rest of Qt's 6.12.1 fixes. The release script and the CodeQL scan default to it, and the Qt check passes it as downloaded
+
 ## [2.2.0] - 2026-11-16
 ### Features
 -   NEW: When the app starts and can't find rclone, it offers to download it. It fetches the current release from rclone.org, checks the zip against rclone's published SHA-256 list and saves `rclone.exe` next to the app, then starts using it right away. If the app is installed under Program Files, Windows asks for permission once and a small administrator step copies the file in after checking it again. If that's declined, rclone goes to your own app data folder and the app tells you where. On macOS, Linux and BSD it always goes in the app data folder. "Choose rclone..." opens Preferences instead, and "Not now" leaves a hint in the status bar. The Windows uninstaller removes a downloaded `rclone.exe` along with the app

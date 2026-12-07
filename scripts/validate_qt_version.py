@@ -19,10 +19,11 @@ is not a usable release branch for this project.
 Checked 2026-11-15: endoflife.date ends 6.11's support on 2026-09-30, and
 6.11.3 (2026-10-26) was its last release. 6.12 LTS (released 2026-09-30,
 open-source patches until 2027-04-01) is the branch to ship from. Two qtbase
-fixes the app reaches have no 6.12 binary yet: CVE-2026-116337 (memory
-exhaustion from an HTTP reply's status line or headers) and CVE-2026-105943
-(NTLM single sign-on on Windows without the server's SPN). They ship in
-6.12.1, and download.qt.io publishes both as 6.12 source diffs until then.
+fixes the app reaches are not in 6.12.0: CVE-2026-116337 (memory exhaustion
+from an HTTP reply's status line or headers) and CVE-2026-105943 (NTLM single
+sign-on on Windows without the server's SPN). 6.12.1 ships them; its binaries
+reached download.qt.io on 2026-11-23, and on 2026-12-07 every source hunk of
+the three published 6.12 diffs reverse-applied cleanly to its qtbase source.
 A 6.12.0 passes only when scripts/build_patched_qt.py built it with those
 diffs, which it records in qt-security-patches.json at the Qt prefix.
 
@@ -47,10 +48,10 @@ import sys
 # Per-branch policy. `patched_from` is the first patch on that branch carrying
 # the fix for every CVE in CVES, or None when no such patch was ever published
 # openly. `oss_support_ends` is when open-source patches stop, from
-# endoflife.date. `pending_fix`, when present, covers vulnerabilities whose
-# fixed binary release isn't out yet: builds below `fixed_in` are refused
-# unless their Qt prefix records a build with the source diffs for every CVE
-# in `cves`.
+# endoflife.date. `pending_fix`, when present, covers vulnerabilities fixed
+# later on the branch that Qt also published as source diffs: builds below
+# `fixed_in` are refused unless their Qt prefix records a build with the
+# source diffs for every CVE in `cves`.
 BRANCHES = {
     (6, 5): {"patched_from": None, "oss_support_ends": date(2023, 10, 9)},
     (6, 6): {"patched_from": None, "oss_support_ends": date(2024, 4, 2)},
@@ -77,9 +78,9 @@ BRANCHES = {
 }
 
 # The branch the project ships from today, and when that choice must be
-# revisited. Keep in step with SECURITY.md. Until 6.12.1 ships, this version
-# passes only as built by scripts/build_patched_qt.py.
-RECOMMENDED = "6.12.0"
+# revisited. Keep in step with SECURITY.md. 6.12.1 passes as shipped; a
+# 6.12.0 needs the record scripts/build_patched_qt.py writes.
+RECOMMENDED = "6.12.1"
 REVISIT_ON = date(2027, 4, 1)
 
 CVES = "CVE-2026-6210, CVE-2026-9499, CVE-2026-95620, CVE-2026-96432"
@@ -196,8 +197,8 @@ def evaluate(
         else:
             print(
                 f"NOTE: Qt {major}.{minor}.{patch} was built with the qtbase "
-                f"source diffs for {', '.join(pending['cves'])}. Move to "
-                f"{fixed_in} once it ships.",
+                f"source diffs for {', '.join(pending['cves'])}. Qt "
+                f"{fixed_in} ships both, so move to it when you can.",
                 file=sys.stderr,
             )
 
