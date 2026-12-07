@@ -22,6 +22,7 @@ struct IdentityMigrationResult {
   int settingsCopied = 0;
   QStringList filesCopied;
   int classicTasksImported = 0;
+  int classicTasksSkipped = 0;
   bool restoredClassicTasksFile = false;
   QString classicTasksError;
 
@@ -43,7 +44,9 @@ struct IdentityMigrationResult {
 // - a tasks.bin.corrupt that NG 2.0.2 renamed is put back as tasks.bin when
 //   classic has not written a new one since.
 //
-// A marker in `settings` makes later starts skip all of it.
+// A marker in `settings` makes later starts skip all of it, except that a
+// profile migrated before NG could read the Alkl58 fork's tasks.bin gets
+// that file imported once more (kClassicTasksLayoutKey).
 IdentityMigrationResult MigrateFromSharedIdentity(
     QSettings &legacySettings, QSettings &settings,
     const QString &legacyDataDir, const QString &dataDir,
@@ -56,3 +59,7 @@ IdentityMigrationResult RunSharedIdentityMigration();
 // Sized in the header: Qt 6.4's QAnyStringView can't take an array whose
 // length the compiler can't see, which broke the build on Ubuntu 24.04.
 inline constexpr char kIdentityMigrationKey[] = "Migration/sharedIdentity";
+// Set once classic's tasks have been imported by a build that reads the
+// Alkl58 fork's tasks.bin. A profile migrated before that has the first key
+// only and gets that one file imported on its next start.
+inline constexpr char kClassicTasksLayoutKey[] = "Migration/classicTasksLayout";

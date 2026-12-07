@@ -27,8 +27,11 @@ QString taskKey(const JobOptions *task) {
          task->dest;
 }
 
+// onlyForkLayout: import only a tasks.bin in a classic fork's own layout
+// (record versions 4 to 8), the one file NG up to 2.2.0 could never read.
 void importClassicTasks(const QDir &legacyDir, const QDir &dataDir,
-                        IdentityMigrationResult *result) {
+                        IdentityMigrationResult *result,
+                        bool onlyForkLayout = false) {
   const QString classicPath = legacyDir.filePath(kClassicTasksFile);
   const QString renamedPath = classicPath + ".corrupt";
   // NG 2.0.2 renamed a tasks.bin it could not read, which took classic's
@@ -55,6 +58,13 @@ void importClassicTasks(const QDir &legacyDir, const QDir &dataDir,
     ClearJobOptionsList(&classic.tasks);
     return;
   }
+  if (onlyForkLayout && classic.classicRecordVersion < 4) {
+    // Imported fine the first time. Importing again would bring back any
+    // of those tasks deleted in NG since.
+    ClearJobOptionsList(&classic.tasks);
+    return;
+  }
+  result->classicTasksSkipped = classic.skippedClassicTasks;
   if (classic.tasks.isEmpty()) {
     return;
   }
@@ -136,6 +146,11 @@ QString IdentityMigrationResult::summary() const {
     parts << QString("imported %1 classic RcloneBrowser task(s)")
                  .arg(classicTasksImported);
   }
+  if (classicTasksSkipped > 0) {
+    parts << QString("left out %1 classic mount or check task(s), which NG "
+                     "has no task type for")
+                 .arg(classicTasksSkipped);
+  }
   if (!classicTasksError.isEmpty()) {
     parts << QString("left classic tasks.bin untouched: %1")
                  .arg(classicTasksError);
@@ -152,8 +167,24 @@ IdentityMigrationResult MigrateFromSharedIdentity(
     const QString &legacyDataDir, const QString &dataDir,
     const IdentityMigrationOptions &options) {
   IdentityMigrationResult result;
+  const QDir legacyDir(legacyDataDir);
+  const QDir targetDir(dataDir);
+  const bool distinct =
+      !legacyDataDir.isEmpty() && !dataDir.isEmpty() &&
+      QDir::cleanPath(legacyDir.absolutePath())
+              .compare(QDir::cleanPath(targetDir.absolutePath()),
+                       Qt::CaseInsensitive) != 0;
+
   if (settings.contains(kIdentityMigrationKey)) {
     result.alreadyDone = true;
+    if (!settings.contains(kClassicTasksLayoutKey)) {
+      // Migrated by a build that could not read Alkl58's tasks.bin (#17).
+      if (options.importClassicTasks && distinct && legacyDir.exists()) {
+        importClassicTasks(legacyDir, targetDir, &result, true);
+      }
+      settings.setValue(kClassicTasksLayoutKey, 1);
+      settings.sync();
+    }
     return result;
   }
 
@@ -165,13 +196,6 @@ IdentityMigrationResult MigrateFromSharedIdentity(
     }
   }
 
-  const QDir legacyDir(legacyDataDir);
-  const QDir targetDir(dataDir);
-  const bool distinct =
-      !legacyDataDir.isEmpty() && !dataDir.isEmpty() &&
-      QDir::cleanPath(legacyDir.absolutePath())
-              .compare(QDir::cleanPath(targetDir.absolutePath()),
-                       Qt::CaseInsensitive) != 0;
   if (distinct && legacyDir.exists() &&
       (options.copyDataFiles || options.importClassicTasks)) {
     QDir().mkpath(targetDir.absolutePath());
@@ -190,6 +214,7 @@ IdentityMigrationResult MigrateFromSharedIdentity(
 
   settings.setValue(kIdentityMigrationKey,
                     QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+  settings.setValue(kClassicTasksLayoutKey, 1);
   settings.sync();
   return result;
 }

@@ -1,11 +1,14 @@
 #include "app_identity.h"
 #include "identity_migration.h"
 #include "job_options_store.h"
+#include "utils.h"
 
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
+#include <QHash>
+#include <QPair>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -29,14 +32,9 @@ JobOptions *makeTask(const QString &description, const QString &source,
 
 // Writes tasks the way classic RcloneBrowser 1.8 does: one record after
 // another with no header, class version 3 (or 2, from before tasks had ids).
-void writeClassicTasks(const QString &path, const QList<JobOptions *> &tasks,
-                       qint32 version = 3) {
-  QFile file(path);
-  QVERIFY(file.open(QIODevice::WriteOnly));
-  QDataStream stream(&file);
-  stream.setVersion(QDataStream::Qt_5_2);
-  for (const JobOptions *jo : tasks) {
-    stream << jo->myName() << version << jo->description
+void writeClassicRecord(QDataStream &stream, const JobOptions *jo,
+                        qint32 version) {
+  stream << jo->myName() << version << jo->description
            << static_cast<quint32>(jo->jobType)
            << static_cast<quint32>(jo->operation) << jo->sync
            << static_cast<quint32>(jo->syncTiming) << jo->skipNewer
@@ -49,10 +47,120 @@ void writeClassicTasks(const QString &path, const QList<JobOptions *> &tasks,
            << jo->deleteExcluded << jo->excluded << jo->extra
            << jo->DriveSharedWithMe << jo->source << jo->dest
            << jo->isFolder;
-    if (version >= 3) {
-      stream << jo->uniqueId;
-    }
+  if (version >= 3) {
+    stream << jo->uniqueId;
   }
+}
+
+void writeClassicTasks(const QString &path, const QList<JobOptions *> &tasks,
+                       qint32 version = 3) {
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QDataStream stream(&file);
+  stream.setVersion(QDataStream::Qt_5_2);
+  for (const JobOptions *jo : tasks) {
+    writeClassicRecord(stream, jo, version);
+  }
+}
+
+// The fields Alkl58's RcloneBrowser fork adds after classic's version 3.
+struct ForkFields {
+  QString remoteMode;
+  QString remoteType;
+  QString mountVolume;
+  QString mountScript;
+  QString included;
+  QString filtered;
+  bool noTraverse = false;
+  bool createEmptySrcDirs = false;
+  bool deleteEmptySrcDirs = false;
+};
+
+// Writes tasks the way that fork does today (its classVersion 8, from
+// operator<< in src/list_of_job_options.cpp there), the tasks.bin
+// classic users of 2026 have.
+void writeAlkl58Tasks(const QString &path,
+                      const QList<QPair<JobOptions *, ForkFields>> &tasks) {
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QDataStream stream(&file);
+  stream.setVersion(QDataStream::Qt_5_2);
+  for (const auto &task : tasks) {
+    const ForkFields &f = task.second;
+    writeClassicRecord(stream, task.first, 8);
+    stream << f.remoteMode << f.remoteType << true /* mountReadOnly */
+           << quint32(2) /* mountCacheLevel Writes */ << f.mountVolume
+           << false /* mountAutoStart */ << QString("5582") /* mountRcPort */
+           << f.mountScript << true /* mountWinDriveMode */ << f.included
+           << f.noTraverse << f.createEmptySrcDirs << f.filtered
+           << f.deleteEmptySrcDirs;
+  }
+}
+
+// That fork's operations past Sync, which NG has no task for.
+constexpr quint32 kAlkl58Mount = 4;
+constexpr quint32 kAlkl58Check = 5;
+
+// Three transfer tasks covering what the fork stores past version 3, and a
+// mount and a check task between them.
+void writeAlkl58Profile(const QString &path) {
+  JobOptions *photos = makeTask("Photos", "C:/Pictures", "gdrive:Photos");
+  photos->extra = "--fast-list";
+  ForkFields photosFields;
+  photosFields.remoteType = "drive";
+  photosFields.remoteMode = "shared";
+  photosFields.included = "*.jpg\n\n*.png\n";
+  photosFields.noTraverse = true;
+
+  JobOptions *mount = makeTask("Mount", "gdrive:", "X:");
+  mount->operation = static_cast<JobOptions::Operation>(kAlkl58Mount);
+  ForkFields mountFields;
+  mountFields.remoteType = "drive";
+  mountFields.remoteMode = "main";
+  mountFields.mountVolume = "Cloud drive";
+  mountFields.mountScript = "C:/scripts/after mount.cmd";
+
+  JobOptions *trash = makeTask("Trash", "gdrive:", "D:/Drive trash");
+  trash->operation = JobOptions::Sync;
+  trash->DriveSharedWithMe = true; // from before the fork had modes
+  ForkFields trashFields;
+  trashFields.remoteType = "drive";
+  trashFields.remoteMode = "trash";
+  trashFields.filtered = "- *.tmp\n+ My \"Docs\"/**";
+  trashFields.createEmptySrcDirs = true;
+  trashFields.deleteEmptySrcDirs = true;
+
+  JobOptions *check = makeTask("Check", "C:/Music", "pcloud:Music");
+  check->operation = static_cast<JobOptions::Operation>(kAlkl58Check);
+
+  JobOptions *music = makeTask("Music", "C:/Music", "pcloud:Music");
+  music->DriveSharedWithMe = true; // ignored by the fork off Google Drive
+  ForkFields musicFields;
+  musicFields.remoteType = "pcloud";
+
+  writeAlkl58Tasks(path, {{photos, photosFields},
+                          {mount, mountFields},
+                          {trash, trashFields},
+                          {check, ForkFields()},
+                          {music, musicFields}});
+  QList<JobOptions *> all{photos, mount, trash, check, music};
+  ClearJobOptionsList(&all);
+}
+
+// The tasks in tasks.json by description. The caller clears the list.
+QHash<QString, JobOptions *> tasksIn(const QString &jsonPath,
+                                     QList<JobOptions *> *owned) {
+  QHash<QString, JobOptions *> byName;
+  QFile file(jsonPath);
+  if (!file.open(QIODevice::ReadOnly)) {
+    return byName;
+  }
+  JobOptionsStoreLoadResult loaded = ReadJobOptionsStoreJson(&file);
+  *owned = loaded.tasks;
+  for (JobOptions *task : loaded.tasks) {
+    byName.insert(task->description, task);
+  }
+  return byName;
 }
 
 void writeJsonTasks(const QString &path, const QList<JobOptions *> &tasks) {
@@ -402,6 +510,112 @@ private slots:
     QVERIFY(result.fromLegacyFile);
     QVERIFY(result.error.isEmpty());
     QCOMPARE(result.tasks.size(), 2);
+    ClearJobOptionsList(&result.tasks);
+  }
+
+  void importsTheAlkl58ForksTasks() {
+    // #17: classic users on Alkl58's fork had to make every task again,
+    // because NG read that fork's version 4 to 8 fields as its own.
+    Profiles p;
+    writeAlkl58Profile(p.legacyFile("tasks.bin"));
+    const QByteArray before = fileHash(p.legacyFile("tasks.bin"));
+
+    const IdentityMigrationResult result = p.migrate();
+
+    QVERIFY2(result.classicTasksError.isEmpty(),
+             qPrintable(result.classicTasksError));
+    QCOMPARE(result.classicTasksImported, 3);
+    QCOMPARE(result.classicTasksSkipped, 2);
+    QVERIFY(result.summary().contains("left out 2 classic mount or check"));
+    QCOMPARE(fileHash(p.legacyFile("tasks.bin")), before);
+
+    QList<JobOptions *> owned;
+    const auto tasks = tasksIn(p.dataFile("tasks.json"), &owned);
+    QCOMPARE(tasks.size(), 3);
+    QVERIFY(tasks.contains("Photos") && tasks.contains("Trash") &&
+            tasks.contains("Music"));
+
+    const JobOptions *photos = tasks.value("Photos");
+    QCOMPARE(photos->operation, JobOptions::Copy);
+    QCOMPARE(photos->source, QString("C:/Pictures"));
+    QCOMPARE(photos->dest, QString("gdrive:Photos"));
+    QVERIFY(photos->DriveSharedWithMe);
+    QCOMPARE(SplitRcloneOptions(photos->extra),
+             QStringList({"--fast-list", "--no-traverse", "--include",
+                          "*.jpg", "--include", "*.png"}));
+
+    const JobOptions *trash = tasks.value("Trash");
+    QCOMPARE(trash->operation, JobOptions::Sync);
+    QVERIFY(!trash->DriveSharedWithMe);
+    QCOMPARE(SplitRcloneOptions(trash->extra),
+             QStringList({"--create-empty-src-dirs", "--delete-empty-src-dirs",
+                          "--filter", "- *.tmp", "--filter",
+                          "+ My \"Docs\"/**", "--drive-trashed-only"}));
+
+    const JobOptions *music = tasks.value("Music");
+    QVERIFY(!music->DriveSharedWithMe);
+    QVERIFY(music->extra.isEmpty());
+    ClearJobOptionsList(&owned);
+  }
+
+  void importsTheAlkl58ForksTasksOnceMoreAfterAnOlderNg() {
+    // 2.1.0 and 2.2.0 migrated these profiles but could not read the file.
+    Profiles p;
+    p.current->setValue(kIdentityMigrationKey, "2026-11-18T16:00:00Z");
+    QDir().mkpath(p.dataDir);
+    QList<JobOptions *> remade{makeTask("Photos", "C:/Pictures", "gdrive:Photos"),
+                               makeTask("Made in NG", "C:/NG", "b2:ng")};
+    writeJsonTasks(p.dataFile("tasks.json"), remade);
+    ClearJobOptionsList(&remade);
+    writeAlkl58Profile(p.legacyFile("tasks.bin"));
+
+    const IdentityMigrationResult result = p.migrate();
+
+    QVERIFY(result.alreadyDone);
+    QVERIFY2(result.classicTasksError.isEmpty(),
+             qPrintable(result.classicTasksError));
+    // Photos was made again by hand with the same source and destination.
+    QCOMPARE(result.classicTasksImported, 2);
+    QCOMPARE(descriptionsIn(p.dataFile("tasks.json")),
+             QStringList({"Made in NG", "Music", "Photos", "Trash"}));
+    QVERIFY(p.current->contains(kClassicTasksLayoutKey));
+
+    const IdentityMigrationResult again = p.migrate();
+    QVERIFY(again.alreadyDone);
+    QVERIFY(!again.changedAnything());
+    QCOMPARE(descriptionsIn(p.dataFile("tasks.json")),
+             QStringList({"Made in NG", "Music", "Photos", "Trash"}));
+  }
+
+  void doesNotImportAClassicFileTheFirstMigrationRead() {
+    // A version 3 tasks.bin was imported back then. Its tasks may have been
+    // deleted in NG since, and must not come back.
+    Profiles p;
+    p.current->setValue(kIdentityMigrationKey, "2026-11-18T16:00:00Z");
+    QList<JobOptions *> classic{makeTask("Deleted in NG", "C:/a", "b2:a")};
+    writeClassicTasks(p.legacyFile("tasks.bin"), classic);
+    ClearJobOptionsList(&classic);
+
+    const IdentityMigrationResult result = p.migrate();
+
+    QVERIFY(result.alreadyDone);
+    QCOMPARE(result.classicTasksImported, 0);
+    QVERIFY(!QFile::exists(p.dataFile("tasks.json")));
+    QVERIFY(p.current->contains(kClassicTasksLayoutKey));
+  }
+
+  void loadReadsAnAlkl58TasksBin() {
+    // A portable copy sharing its folder with the fork's portable build.
+    QTemporaryDir dir;
+    const QString json = dir.filePath("tasks.json");
+    const QString bin = dir.filePath("tasks.bin");
+    writeAlkl58Profile(bin);
+
+    SavedTasksLoadResult result = LoadSavedTasks(json, bin);
+
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    QVERIFY(result.loaded);
+    QCOMPARE(result.tasks.size(), 3);
     ClearJobOptionsList(&result.tasks);
   }
 };

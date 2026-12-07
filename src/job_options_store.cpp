@@ -107,8 +107,119 @@ QDataStream &operator<<(QDataStream &stream, const JobOptions &jo) {
   return stream;
 }
 
+// A tasks.bin with no header was written by classic RcloneBrowser (or by an
+// NG from before the header, which matches classic up to version 3). Classic
+// forks went on adding fields after version 3 that NG never had, so from
+// version 4 on the same number means a different record. Alkl58's fork, the
+// classic most people still run, writes version 8
+// (src/list_of_job_options.cpp there):
+//   4: remoteMode, remoteType
+//   5: mountReadOnly, mountCacheLevel, mountVolume, mountAutoStart,
+//      mountRcPort, mountScript, mountWinDriveMode
+//   6: included
+//   7: noTraverse, createEmptySrcDirs
+//   8: filtered, deleteEmptySrcDirs
+// NG put its header on tasks.bin three days before its own first version 4
+// record, and added Bisync after that, so a header-less record is always
+// this layout, and an operation past Sync is classic's Mount, Check or
+// CryptCheck, never NG's Bisync.
+enum class RecordLayout { Ng, Classic };
+constexpr qint32 kClassicMaxVersion = 8;
+
+// Quoted for SplitRcloneOptions (QProcess::splitCommand), which reads three
+// quotes in a row inside a quoted argument as one literal quote.
+QString quoteOption(const QString &value) {
+  QString escaped = value;
+  escaped.replace(QLatin1Char('"'), QStringLiteral("\"\"\""));
+  return QLatin1Char('"') + escaped + QLatin1Char('"');
+}
+
+// Reads the fields classic added after version 3 and turns the ones a
+// transfer task uses into what NG has for them, the way classic's own
+// getOptions() turned them into rclone flags.
+void readClassicFields(QDataStream &stream, JobOptions &jo, qint32 version) {
+  QString remoteMode;
+  QString remoteType;
+  QString included;
+  QString filtered;
+  bool noTraverse = false;
+  bool createEmptySrcDirs = false;
+  bool deleteEmptySrcDirs = false;
+  if (version >= 4) {
+    stream >> remoteMode >> remoteType;
+  }
+  if (version >= 5) {
+    // Mount settings. NG keeps no mount tasks, so only skip past them.
+    bool readOnly = false;
+    quint32 cacheLevel = 0;
+    QString volume;
+    bool autoStart = false;
+    QString rcPort;
+    QString script;
+    bool winDriveMode = false;
+    stream >> readOnly >> cacheLevel >> volume >> autoStart >> rcPort >>
+        script >> winDriveMode;
+  }
+  if (version >= 6) {
+    stream >> included;
+  }
+  if (version >= 7) {
+    stream >> noTraverse >> createEmptySrcDirs;
+  }
+  if (version >= 8) {
+    stream >> filtered >> deleteEmptySrcDirs;
+  }
+  if (version < 4) {
+    return;
+  }
+
+  QStringList options;
+  if (noTraverse) {
+    options << QStringLiteral("--no-traverse");
+  }
+  if (createEmptySrcDirs) {
+    options << QStringLiteral("--create-empty-src-dirs");
+  }
+  if (deleteEmptySrcDirs) {
+    options << QStringLiteral("--delete-empty-src-dirs");
+  }
+  // rclone groups filter flags by kind, so these work the same after the
+  // task's excluded lines as they did before them in classic.
+  const auto addRules = [&options](const QString &flag, const QString &lines) {
+    for (const QString &line : lines.split(QLatin1Char('\n'))) {
+      const QString rule = line.trimmed();
+      if (!rule.isEmpty()) {
+        options << flag + QLatin1Char(' ') + quoteOption(rule);
+      }
+    }
+  };
+  addRules(QStringLiteral("--include"), included);
+  addRules(QStringLiteral("--filter"), filtered);
+
+  // Classic used "shared with me" only for Drive remotes, and from version 4
+  // on remoteMode decides it. An empty mode is a task from before modes.
+  if (remoteType != QLatin1String("drive")) {
+    jo.DriveSharedWithMe = false;
+  } else if (remoteMode == QLatin1String("shared")) {
+    jo.DriveSharedWithMe = true;
+  } else if (remoteMode == QLatin1String("trash")) {
+    jo.DriveSharedWithMe = false;
+    options << QStringLiteral("--drive-trashed-only");
+  } else if (remoteMode == QLatin1String("main")) {
+    jo.DriveSharedWithMe = false;
+  }
+
+  if (!options.isEmpty()) {
+    const QString extra = jo.extra.trimmed();
+    jo.extra = (extra.isEmpty() ? QString() : extra + QLatin1Char('\n')) +
+               options.join(QLatin1Char('\n'));
+  }
+}
+
 void readJobOptions(QDataStream &stream, JobOptions &jo,
-                    const QString &prefetchedName = QString()) {
+                    const QString &prefetchedName = QString(),
+                    RecordLayout layout = RecordLayout::Ng,
+                    qint32 *recordVersion = nullptr) {
   QString actualName = prefetchedName;
   if (actualName.isEmpty()) {
     stream >> actualName;
@@ -119,8 +230,13 @@ void readJobOptions(QDataStream &stream, JobOptions &jo,
 
   qint32 actualVersion = 0;
   stream >> actualVersion;
-  if (actualVersion > JobOptions::classVersion) {
+  if (actualVersion > (layout == RecordLayout::Classic
+                           ? kClassicMaxVersion
+                           : JobOptions::classVersion)) {
     throw SerializationException("stored version is newer");
+  }
+  if (recordVersion) {
+    *recordVersion = actualVersion;
   }
 
   stream >> jo.description >> jo.jobType >> jo.operation >> jo.sync >>
@@ -132,7 +248,15 @@ void readJobOptions(QDataStream &stream, JobOptions &jo,
       jo.lowLevelRetries >> jo.deleteExcluded >> jo.excluded >> jo.extra >>
       jo.DriveSharedWithMe >> jo.source >> jo.dest;
 
-  if (actualVersion >= 2) {
+  if (layout == RecordLayout::Classic) {
+    if (actualVersion >= 2) {
+      stream >> jo.isFolder;
+    }
+    if (actualVersion >= 3) {
+      stream >> jo.uniqueId;
+    }
+    readClassicFields(stream, jo, actualVersion);
+  } else if (actualVersion >= 2) {
     stream >> jo.isFolder;
     if (actualVersion >= 3) {
       stream >> jo.uniqueId;
@@ -166,19 +290,28 @@ void readJobOptions(QDataStream &stream, JobOptions &jo,
   }
 }
 
-bool readOneTask(QDataStream &stream, QList<JobOptions *> *tasks,
-                 QString *error, const QString &prefetchedName = QString()) {
+bool readOneTask(QDataStream &stream, JobOptionsStoreLoadResult *result,
+                 RecordLayout layout,
+                 const QString &prefetchedName = QString()) {
   auto jo = new JobOptions();
+  qint32 version = 0;
   try {
-    readJobOptions(stream, *jo, prefetchedName);
+    readJobOptions(stream, *jo, prefetchedName, layout, &version);
   } catch (SerializationException &e) {
     delete jo;
-    if (error) {
-      *error = e.Message;
-    }
+    result->error = e.Message;
     return false;
   }
-  tasks->append(jo);
+  if (layout == RecordLayout::Classic) {
+    result->classicRecordVersion = qMax(result->classicRecordVersion, version);
+    if (jo->operation > JobOptions::Sync) {
+      // Classic's mount and check tasks. NG has no task of either kind.
+      delete jo;
+      ++result->skippedClassicTasks;
+      return true;
+    }
+  }
+  result->tasks.append(jo);
   return true;
 }
 } // namespace
@@ -217,7 +350,7 @@ JobOptionsStoreLoadResult ReadJobOptionsStore(QIODevice *device) {
     }
 
     for (qint32 i = 0; i < taskCount; i++) {
-      if (!readOneTask(stream, &result.tasks, &result.error)) {
+      if (!readOneTask(stream, &result, RecordLayout::Ng)) {
         ClearJobOptionsList(&result.tasks);
         return result;
       }
@@ -226,13 +359,13 @@ JobOptionsStoreLoadResult ReadJobOptionsStore(QIODevice *device) {
   }
 
   result.migratedFromLegacy = true;
-  if (!readOneTask(stream, &result.tasks, &result.error, first)) {
+  if (!readOneTask(stream, &result, RecordLayout::Classic, first)) {
     ClearJobOptionsList(&result.tasks);
     return result;
   }
 
   while (!stream.atEnd()) {
-    if (!readOneTask(stream, &result.tasks, &result.error)) {
+    if (!readOneTask(stream, &result, RecordLayout::Classic)) {
       ClearJobOptionsList(&result.tasks);
       return result;
     }

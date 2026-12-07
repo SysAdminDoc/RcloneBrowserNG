@@ -7,6 +7,11 @@ struct JobOptionsStoreLoadResult {
   QList<JobOptions *> tasks;
   QString error;
   bool migratedFromLegacy = false;
+  // For a header-less (classic) tasks.bin: the highest record version in it,
+  // 4 and up meaning a classic fork's own fields (Alkl58's), and the mount
+  // and check tasks left out because NG has no task of that kind.
+  qint32 classicRecordVersion = 0;
+  int skippedClassicTasks = 0;
 };
 
 JobOptionsStoreLoadResult ReadJobOptionsStore(QIODevice *device);
