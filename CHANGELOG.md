@@ -1,4 +1,6 @@
 # Change Log
+## [Unreleased]
+
 ## [2.2.1] - 2026-12-07
 ### Bug Fixes
 -   FIXED: The remotes list stayed in one column, so with a dozen or more remotes the last few sat below the bottom of the window. It wraps into columns now, the way the Alkl58 version does. Tile view, which drew every remote zero pixels wide and showed nothing, works again (#16)
