@@ -409,7 +409,7 @@ void RcloneRcEngine::finishStart(bool ok, const QString &error) {
 }
 
 void RcloneRcEngine::runCommand(const QStringList &args, QObject *context,
-                                JobCallback callback) {
+                                JobCallback callback, Fallback fallback) {
   if (args.isEmpty()) {
     if (callback) {
       StartedJob failed;
@@ -421,7 +421,8 @@ void RcloneRcEngine::runCommand(const QStringList &args, QObject *context,
 
   const QPointer<QObject> contextGuard(context);
   ensureStartedAsync(
-      context, [this, args, contextGuard, callback = std::move(callback)](
+      context, [this, args, contextGuard, fallback,
+                callback = std::move(callback)](
                    bool ok, const QString &startError) mutable {
         if (!ok) {
           if (callback) {
@@ -431,12 +432,12 @@ void RcloneRcEngine::runCommand(const QStringList &args, QObject *context,
           }
           return;
         }
-        startTransfer(args, contextGuard, std::move(callback));
+        startTransfer(args, contextGuard, std::move(callback), fallback);
       });
 }
 
 void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
-                                   JobCallback callback) {
+                                   JobCallback callback, Fallback fallback) {
   const QString group = nextGroup();
   const RcSyncRequest::Request request =
       RcSyncRequest::Build(args, group, mOptionIndex);
@@ -445,13 +446,13 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
     // Deleting, purging and anything carrying a flag this rclone does not
     // expose over the API all land here. Running the CLI inside the daemon
     // still works; it just has no stats group of its own.
-    startCommandRoute(args, request.reason, context, callback);
+    startCommandRoute(args, request.reason, context, callback, fallback);
     return;
   }
   if (!mEndpoints.contains(request.endpoint)) {
     const QString reason =
         QString("this rclone has no %1").arg(request.endpoint);
-    startCommandRoute(args, reason, context, callback);
+    startCommandRoute(args, reason, context, callback, fallback);
     return;
   }
   // The daemon ran the pair with its --compare-dest and dropped the task's
@@ -459,19 +460,20 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
   const QString conflict = RcSyncRequest::DaemonConflictReason(
       request.payload.value(QLatin1String("_config")).toObject(), mDaemonMain);
   if (!conflict.isEmpty()) {
-    startCommandRoute(args, conflict, context, callback);
+    startCommandRoute(args, conflict, context, callback, fallback);
     return;
   }
 
   const QPointer<QObject> contextGuard(context);
   resolveSourceKind(
       request.source, context,
-      [this, args, request, contextGuard, callback = std::move(callback)](
-          SourceKind kind, const QString &checkError) mutable {
+      [this, args, request, contextGuard, fallback,
+       callback = std::move(callback)](SourceKind kind,
+                                       const QString &checkError) mutable {
         if (kind == SourceKind::File) {
           const QString reason = QStringLiteral(
               "the source is a single file, which sync/* cannot take");
-          startCommandRoute(args, reason, contextGuard, callback);
+          startCommandRoute(args, reason, contextGuard, callback, fallback);
           return;
         }
         if (kind == SourceKind::Unknown) {
@@ -481,7 +483,7 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
           const QString reason =
               QString("rclone couldn't say whether the source is a folder (%1)")
                   .arg(checkError);
-          startCommandRoute(args, reason, contextGuard, callback);
+          startCommandRoute(args, reason, contextGuard, callback, fallback);
           return;
         }
         // A dry run stays on sync/*, which skips every global. option,
@@ -509,7 +511,7 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
                                       : static_cast<QObject *>(this);
         postAsync(
             "config/dump", QJsonObject(), owner,
-            [this, args, request, contextGuard, environment,
+            [this, args, request, contextGuard, environment, fallback,
              callback = std::move(callback)](const QJsonObject &dump,
                                              const QString &error) {
               if (!error.isEmpty()) {
@@ -519,13 +521,15 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
                     QString("config/dump failed (%1), so rclone.conf can't be "
                             "checked for global. options")
                         .arg(error);
-                startCommandRoute(args, reason, contextGuard, callback);
+                startCommandRoute(args, reason, contextGuard, callback,
+                                  fallback);
                 return;
               }
               const QString reason =
                   RcSyncRequest::ConfigGlobalsReason(dump, environment);
               if (!reason.isEmpty()) {
-                startCommandRoute(args, reason, contextGuard, callback);
+                startCommandRoute(args, reason, contextGuard, callback,
+                                  fallback);
                 return;
               }
               startSync(args, request, contextGuard, callback);
@@ -680,7 +684,21 @@ QString RcloneRcEngine::nextGroup() {
 void RcloneRcEngine::startCommandRoute(const QStringList &args,
                                        const QString &routeNote,
                                        QObject *context,
-                                       const JobCallback &callback) {
+                                       const JobCallback &callback,
+                                       Fallback fallback) {
+  if (fallback == Fallback::OwnProcess && !isRemote()) {
+    // The caller runs it as a process of its own and checks a dry run for
+    // global.dry_run there (DryRunCheck).
+    Diagnostics::appendLog("rc-engine",
+                           QString("own process route: %1").arg(routeNote));
+    if (callback) {
+      StartedJob own;
+      own.ownProcess = true;
+      own.routeNote = routeNote;
+      callback(own);
+    }
+    return;
+  }
   Diagnostics::appendLog("rc-engine",
                          QString("core/command route: %1").arg(routeNote));
   if (!RcSyncRequest::IsDryRun(args)) {

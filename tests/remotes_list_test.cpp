@@ -656,6 +656,29 @@ private slots:
              QStringList());
   }
 
+  void aSingleFileCopyShowsItsProgressAsItGoes() {
+    // Issue #23: a run the daemon's sync/* calls can't take, a single file
+    // here, went to core/command, whose card stays blank until the run is
+    // over. On this PC it runs as its own rclone, which the card follows.
+    const QString source = makeDryRunSource("own-card-src");
+    const QString dest = QDir(mConfigDir.path()).filePath("own-card-dst");
+    QVERIFY(QDir().mkpath(dest));
+
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    window->show();
+    const QString file = source + "/first.txt";
+    QWidget *card = startCard(window.get(), QStringLiteral("Copy first.txt"),
+                              {"copy", "--verbose", "--use-json-log",
+                               "--stats", "1s", file, dest},
+                              file, dest);
+    QVERIFY2(card != nullptr, "no card for the copy");
+    QVERIFY2(qobject_cast<JobWidget *>(card) != nullptr,
+             "a single file's copy went to core/command, which shows nothing "
+             "until it's done");
+    QTRY_COMPARE_WITH_TIMEOUT(QDir(dest).entryList(QDir::Files),
+                              QStringList() << "first.txt", 120000);
+  }
+
   void commonRemoteTypesGetTheirOwnIcon() {
     // These all showed the grey question mark, including alias and webdav,
     // which most setups have.

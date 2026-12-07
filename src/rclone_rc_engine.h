@@ -56,8 +56,7 @@ public:
     QJsonObject payload;
     int attempts = 1;
     qint64 retrySleepMs = 0;
-    // Why a transfer went to core/command, where the card has no live
-    // progress to show. Empty when it took sync/*.
+    // Why a transfer couldn't take sync/*. Empty when it did.
     QString routeNote;
     // The daemon's own settings (options/get's "main") when it connected,
     // which a sync/* call takes for anything its _config leaves out, the
@@ -67,14 +66,29 @@ public:
     // The engine kept the job from starting on purpose (a dry run the CLI
     // would run for real), so the caller must not run it another way.
     bool refused = false;
+    // Nothing was started: the run can't take sync/* and the caller asked
+    // for such a run back (Fallback::OwnProcess). routeNote says why.
+    bool ownProcess = false;
   };
 
   using JobCallback = std::function<void(const StartedJob &job)>;
   using ResubmitCallback =
       std::function<void(int jobId, const QString &error)>;
 
+  // Where a transfer that can't take sync/* goes.
+  enum class Fallback {
+    // core/command: a separate rclone the daemon starts, whose results
+    // show only once it's done.
+    DaemonCommand,
+    // Back to the caller unstarted, to run as a process of this app that
+    // it can watch as it goes. A remote daemon's runs can't come back to
+    // this PC, so they take core/command either way.
+    OwnProcess,
+  };
+
   void runCommand(const QStringList &args, QObject *context,
-                  JobCallback callback);
+                  JobCallback callback,
+                  Fallback fallback = Fallback::DaemonCommand);
   // Deletes every item in the plan through one job/batch call. A job id of
   // -1 means the batch couldn't be used (an older rclone, or an option it
   // can't carry), and error says why, so the caller can fall back to one
@@ -148,9 +162,10 @@ private:
   // startCommand for a transfer that can't take sync/*, first checking a dry
   // run for a global.dry_run the CLI would apply over --dry-run.
   void startCommandRoute(const QStringList &args, const QString &routeNote,
-                         QObject *context, const JobCallback &callback);
+                         QObject *context, const JobCallback &callback,
+                         Fallback fallback);
   void startTransfer(const QStringList &args, QObject *context,
-                     JobCallback callback);
+                     JobCallback callback, Fallback fallback);
   void startSync(const QStringList &args,
                  const RcSyncRequest::Request &request, QObject *context,
                  const JobCallback &callback);

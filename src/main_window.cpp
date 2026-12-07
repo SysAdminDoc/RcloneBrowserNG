@@ -3817,11 +3817,18 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
             }
             return;
           }
+          if (job.ownProcess) {
+            // Its own rclone, so the card shows the run as it goes (#23).
+            AppLog::Write(AppLog::Level::Info, "job",
+                          QString("%1: runs as its own rclone because %2.")
+                              .arg(message, job.routeNote));
+          }
           addTransferViaProcess(message, source, dest, args, heartbeatUrl,
                                 postCommand, webhookUrl, taskName,
                                 backupDirTemplate, backupRetainCount,
                                 verifyAfter);
-        });
+        },
+        RcloneRcEngine::Fallback::OwnProcess);
     };
     if (dryrun) {
       // Its own rclone, so the card lists every file (see addTransfer).
@@ -4176,10 +4183,17 @@ void MainWindow::addTransfer(const QString &message, const QString &source,
             setStatusMessage(QString("%1 didn't start.").arg(message));
             return;
           }
+          if (job.ownProcess) {
+            // Its own rclone, so the card shows the run as it goes (#23).
+            AppLog::Write(AppLog::Level::Info, "job",
+                          QString("%1: runs as its own rclone because %2.")
+                              .arg(message, job.routeNote));
+          }
           addTransferViaProcess(message, source, dest, args, QString(),
                                 QString(), QString(), QString(),
                                 backupDirTemplate, backupRetainCount);
-        });
+        },
+        RcloneRcEngine::Fallback::OwnProcess);
     };
     if (RcSyncRequest::IsDryRun(args)) {
       // A dry run on the daemon showed counts and no names (#21): rclone

@@ -480,6 +480,38 @@ private slots:
              qPrintable("the note was: " + job.routeNote));
   }
 
+  // The other half of #23: a run that can't take sync/* went to
+  // core/command, whose card shows nothing until the run is over. A caller
+  // on the daemon's own PC can ask for the run back and start it as a
+  // process it can watch.
+  void aRunSyncCantTakeComesBackWhenAskedFor() {
+    const QString source = makeTree("src-ownprocess");
+    const QString dest = QDir(mDir.path()).filePath("dst-ownprocess");
+
+    RcloneRcEngine engine;
+    QStringList args;
+    args << "copy" << "--verbose" << (source + "/keep.txt") << dest;
+
+    RcloneRcEngine::StartedJob job;
+    bool called = false;
+    engine.runCommand(
+        args, this,
+        [&](const RcloneRcEngine::StartedJob &started) {
+          job = started;
+          called = true;
+        },
+        RcloneRcEngine::Fallback::OwnProcess);
+    QVERIFY(QTest::qWaitFor([&]() { return called; }, 60000));
+    QVERIFY2(job.ownProcess, qPrintable("error: " + job.error));
+    QCOMPARE(job.jobId, -1);
+    QVERIFY(!job.refused);
+    QVERIFY2(job.routeNote.contains("single file"),
+             qPrintable("the note was: " + job.routeNote));
+    // The daemon was left out of it.
+    QTest::qWait(1500);
+    QCOMPARE(filesUnder(dest), QStringList());
+  }
+
   // The dual-pane view's local side is the on-the-fly ":local" remote, so its
   // transfers start with a colon. Read as a local file name that doesn't
   // exist, a folder there went to core/command and lost its live progress.
