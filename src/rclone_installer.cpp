@@ -40,7 +40,9 @@ namespace {
 constexpr qint64 kMaxDownload = 512LL * 1024 * 1024;
 constexpr int kTransferTimeoutMs = 30000;
 constexpr int kExtractTimeoutMs = 120000;
+#if defined(Q_OS_WIN32)
 constexpr int kHelperTimeoutMs = 60000;
+#endif
 
 QString &HelperOverride() {
   static QString path;

@@ -10,6 +10,7 @@ void Repolish(QWidget *widget);
 void SetCard(QWidget *widget);
 void SetToolbarSurface(QWidget *widget);
 void SetActionBar(QWidget *widget);
+void SetContentSurface(QWidget *widget);
 void SetEmptyState(QLabel *label, const QString &title,
                    const QString &detail = QString());
 void SetNotice(QLabel *label, const QString &text);

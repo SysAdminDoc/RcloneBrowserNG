@@ -157,19 +157,41 @@ MainWindow::MainWindow(bool initializeRuntime)
     this->setWindowTitle("Rclone Browser NG");
   }
 
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+  // Remote-provider artwork is supplied as separate light and dark assets.
+  // Refresh existing items when macOS changes appearance; rebuilding the
+  // remote list would unnecessarily discard its current selection/state.
+  QObject::connect(QGuiApplication::styleHints(),
+                   &QStyleHints::colorSchemeChanged, this,
+                   [this](Qt::ColorScheme scheme) {
+                     const QString suffix =
+                         scheme == Qt::ColorScheme::Dark ? "_inv" : "";
+                     for (int i = 0; i < ui.remotes->count(); ++i) {
+                       QListWidgetItem *item = ui.remotes->item(i);
+                       const QString type = item->data(Qt::UserRole).toString();
+                       const QString iconType = QString(type).replace(' ', '_');
+                       const QString path = ":/remotes/images/" + iconType +
+                                            suffix + ".png";
+                       const QString fallback = ":/remotes/images/unknown" +
+                                                suffix + ".png";
+                       item->setIcon(QIcon(QFile::exists(path) ? path : fallback));
+                     }
+                   });
+#endif
+
   {
     auto settings = GetSettings();
     bool explicitDark = settings->value("Settings/darkMode").toBool();
     bool systemDark = false;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     systemDark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    systemDark = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
 #endif
 #if defined(Q_OS_MACOS)
-    // On macOS 11+ (our deployment target), Qt respects the system dark
-    // mode natively, so the native style stays.
+    // Keep native controls while matching app-owned surfaces to macOS.
     Q_UNUSED(explicitDark);
-    Q_UNUSED(systemDark);
-    UiPolish::ApplyApplicationStyle(false);
+    UiPolish::ApplyApplicationStyle(systemDark);
 #else
     // One path for both themes: Fusion, a palette and a stylesheet built
     // from the same tokens (see interface_polish.cpp).
@@ -181,6 +203,14 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.tabs->setDocumentMode(true);
   ui.jobsArea->setFrameShape(QFrame::NoFrame);
   ui.tasksArea->setFrameShape(QFrame::NoFrame);
+  UiPolish::SetContentSurface(ui.jobsArea);
+  UiPolish::SetContentSurface(ui.jobsArea->viewport());
+  UiPolish::SetContentSurface(ui.jobsArea->widget());
+  UiPolish::SetContentSurface(ui.tasksArea);
+  UiPolish::SetContentSurface(ui.tasksArea->viewport());
+  UiPolish::SetContentSurface(ui.tasksArea->widget());
+  UiPolish::SetContentSurface(ui.tasksListWidget);
+  UiPolish::SetContentSurface(ui.tasksListWidget->viewport());
   ui.verticalLayout->setContentsMargins(12, 12, 12, 12);
   ui.verticalLayout_2->setContentsMargins(12, 12, 12, 12);
   ui.verticalLayout_4->setContentsMargins(0, 0, 0, 0);
@@ -3321,8 +3351,12 @@ void MainWindow::showRemotes(
     // is dark - covers the app's own dark mode AND OS-level dark
     // themes (Windows 10/11, macOS Mojave+), which the old
     // setting-based check missed
-    bool darkUi =
-        qApp->palette().color(QPalette::Base).lightness() < 128;
+    bool darkUi = false;
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    darkUi = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    darkUi = qApp->palette().color(QPalette::Base).lightness() < 128;
+#endif
     QString img_add = darkUi ? "_inv" : "";
 
 #if !defined(Q_OS_MACOS)
