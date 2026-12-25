@@ -95,20 +95,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: each sync, copy or move keeps a report in the app data folder (CLI `--combined`, rc `combined` on rclone 1.76.0 and later); the job card's "Changes" view lists added, replaced, deleted and failed files with a filter; reports are pruned with job history; with an older rc daemon the view says the report needs rclone 1.76.0.
   Complexity: M
 
-- [ ] P2 — Add "Download rclone" to Preferences
-  Why: after "Not now" the only way back to the download is restarting the app, and a deleted or broken rclone can't be replaced without finding a binary by hand.
-  Evidence (Verified): the "Not now" status in `src/main_window.cpp` (`offerRcloneDownload`) says "restart the app to download it"; `src/preferences_dialog.cpp` has no download entry; `RcloneInstaller::RunDownload` already takes any parent and folder.
-  Touches: `src/preferences_dialog.{ui,cpp}`, `src/main_window.cpp`, `tests/accessibility_smoke_test.cpp`
-  Acceptance: Preferences shows "Download rclone" beside the rclone path; it runs the same download into the app folder (or the per-user folder), fills the path field, and the remotes load after OK; the "Not now" status points to Preferences instead of a restart.
-  Complexity: S
-
-- [ ] P2 — Send the rclone download through the proxy, with GitHub as a second source
-  Why: on a network that needs a proxy, or one that blocks downloads.rclone.org, the download fails even when a proxy is saved in Preferences.
-  Evidence (Verified): `src/rclone_installer.cpp` has no proxy handling, while `src/main_window.cpp:673-680` saves `useProxy`, `http_proxy`, `https_proxy`, `no_proxy` and `socksProxy`; `Download::Source` holds one base URL; `github.com/rclone/rclone/releases/download/v1.76.0/SHA256SUMS` serves the same signed list.
-  Touches: `src/rclone_installer.{h,cpp}`, `tests/rclone_installer_test.cpp`
-  Acceptance: with a proxy saved, every download request goes through it (a local proxy stub in the test sees them), and the system proxy is used otherwise; when rclone.org can't be reached or answers 404, the download tries the GitHub release once with the same checks, the signature check from the P1 item included.
-  Complexity: S
-
 - [ ] P2 — Offer to install WinFsp when a mount needs it
   Why: mounting on Windows without WinFsp opens the WinFsp download page in a browser and stops, so a new user still has to find, download and run an installer by hand before the mount works.
   Evidence (Verified): `src/main_window.cpp:5244-5254` shows "WinFsp required" and calls `QDesktopServices::openUrl(WinFspFloor::kDownloadUrl)`; `src/winfsp_floor.cpp` already knows the minimum safe WinFsp version.
@@ -283,27 +269,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 
 ### P1
 
-- [ ] P1 — Raise the rclone floor to 1.76.1
-  Why: rclone v1.76.1 (2026-12-09) fixed 13 advisories, all listed as affecting `<= 1.76.0`, and the floor still accepts 1.76.0. Three of them reach the app's own features: serve s3 (GHSA-4676-56q3-3xcf), serving local paths over webdav or ftp (GHSA-m37p-m8f8-xmgf), and seafile or gofile remotes whose config values can add lines to rclone.conf (GHSA-3q5q-6wjr-539h, high).
-  Evidence (Verified): `src/rclone_security_floor.cpp:10-11` (`kMinimumVersion` "1.76.0", `kReviewedDate` "2026-11-15") and `RcloneSecurityFloor::AdvisorySummary` (:48); rclone's GitHub advisories, published 2026-12-09 at 15:23-15:24 EST; the v1.76.1 release.
-  Touches: `src/rclone_security_floor.{h,cpp}`, `tests/rclone_security_floor_test.cpp` (the 1.76.0 rows move below the floor)
-  Acceptance: 1.76.0 and its betas warn, and 1.76.1 and newer don't. The advisory summary names the three advisories above. `kReviewedDate` is 2026-12-24 or later, and `scripts/release_check.py`'s floor-age check passes.
-  Complexity: S
-
-- [ ] P1 — Tell Google Drive users when a remote relies on rclone's shared client ID
-  Why: rclone's Drive docs (v1.76.1 and master) say the shared client_id "is being retired and will stop working during 2026" and that making your own "is now required". A Drive remote set up with the defaults has an empty `client_id` and will start failing with an auth error the app can't explain. Rclone Manager v0.3.9 (2026-12-21) shipped a notice for this.
-  Evidence: rclone `docs/content/drive.md` at v1.76.1 and master (Verified). A case-insensitive Grep of `src/` for `client_id|clientId` finds nothing (Verified). `MainWindow::rcloneListRemotes` (`src/main_window.cpp:3168`) already reads `config dump`/`config/dump` for the crypt-backend check (Verified). What the failure looks like on a live remote (Needs live validation).
-  Touches: `src/main_window.cpp` (`rcloneListRemotes`), a small `src/drive_client_id.{h,cpp}` with `tests/drive_client_id_test.cpp`, README
-  Acceptance: a `type = drive` remote with an empty `client_id` and no `service_account_file` gets a one-line notice in the remotes list that links rclone's "Making your own client_id" section. Remotes with their own client_id or a service account (`service_account_file` or `service_account_credentials`) get no notice. Secret values from the dump are never logged. The test covers all three cases, locally and on a remote daemon.
-  Complexity: S
-
-- [ ] P1 — Raise the WinFsp floor to the WinFsp 2026 stable release
-  Why: WinFsp 2026 (v2.2, 2.2.26323) came out on 2026-11-19 with one more vulnerability fix than Beta5 ("Fixes vulnerability reported by Opr4."), and winget's `WinFsp.WinFsp` now installs it. The floor still names Beta5. The install advice says winget and winfsp.dev offer only WinFsp 2025, and the version warning calls Beta5 the only build with every fix.
-  Evidence (Verified): `src/winfsp_floor.h:14-27` (`kMinimumVersion` "2.2.26286", `kRecommendedRelease` "WinFsp 2026 Beta5", `kDownloadUrl` for v2.2B5, `kReviewedDate` "2026-11-15", and the winget comment at :17-20). `WinFspFloor::Warning` (`src/winfsp_floor.cpp:23-40`) and `WinFspFloor::InstallAdvice` (:42-46). WinFsp's v2.2 and v2.2B5 release notes. `winget show WinFsp.WinFsp` on 2026-12-24 reported Version 2.2.26323, Release Date 2026-11-19.
-  Touches: `src/winfsp_floor.{h,cpp}`, `tests/winfsp_floor_test.cpp`, README's WinFsp line
-  Acceptance: 2.2.26286 warns and 2.2.26323 doesn't. Both texts recommend WinFsp 2026, link the v2.2 release, drop the beta wording, and say winget now installs it.
-  Complexity: S
-
 ### P2
 
 - [ ] P2 — Stop a native bisync without forcing `--resync`
@@ -314,13 +279,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
   Complexity: M
 
 ### P3
-
-- [ ] P3 — Let users clear job history
-  Why: job history keeps up to 200 runs with their arguments and per-file detail. The dialog can view, export, restart and dry-run a row, but it can't remove one or clear the list. RcloneExplorer v5.6.0 (2026-12-19) added a persistent transfer history with Clear, and Airclone v1.1.0 (2026-12-14) added "Clear completed" to its transfer list.
-  Evidence (Verified): `JobHistoryStore::Append` (`src/job_history.h`, `maxEntries = 200`); `JobHistoryEntry::args` and `transferDetail`. `MainWindow::showJobHistory` (`src/main_window.cpp:4657`) has View Detail, Export Detail, Restart and Dry Run buttons. `src/job_history.cpp` removes entries only when it trims the oldest one (:196).
-  Touches: `src/job_history.{h,cpp}`, `src/main_window.cpp` (`showJobHistory`), `tests/job_history_test.cpp`
-  Acceptance: "Remove" and "Clear History" act at once and report in the status bar (no confirmation dialog, per project policy). They rewrite the store the way `Append` does, and the test covers both.
-  Complexity: S
 
 ### Notes on existing items (2026-12-24)
 

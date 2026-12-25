@@ -28,11 +28,16 @@
 -   ADDED: A saved Copy or Sync task can go to more than one destination. List the others under "Also to" in the transfer dialog and each one runs as its own job with the same source and options, with its own card and history row. Scheduled runs go through them in order, and Copy Command and Export as script include every destination. A task file that uses this is saved in a newer format, which older versions won't open.
 -   ADDED: On Windows the mount dialog can mount a remote as a network drive, offers the drive letters nothing is using yet, and sets the label Explorer shows for the drive. Some programs only treat a drive as a share when it's a network drive. A network drive needs a drive letter, so the dialog won't mount one on a folder. Asked for on the original Rclone Browser (kapitainsky/RcloneBrowser#210).
 -   ADDED: A Windows mount card's details show what's still waiting to upload and how big the VFS cache is, read again every 10 seconds while the details are open, and a Refresh listing button re-reads every folder of the remote so a big folder opens fast the first time. The warning before unmounting with uploads waiting gives the same numbers (mmozeiko#132).
+-   ADDED: The Remotes page names any Google Drive remote that still uses rclone's shared client ID, which Google is retiring during 2026, and links rclone's guide to making your own. A remote with its own client ID, a service account or env_auth isn't listed.
+-   ADDED: Download rclone in Preferences, next to the rclone path. It runs the same checked download as the startup offer and fills in the path, so after "Not now" you no longer have to restart the app to get it.
+-   ADDED: The Job History window can remove the selected run or clear them all, right away. Remove keeps any run that another copy of the app or a scheduled task added while the window was open.
 
 ### Security
 -   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
 -   SECURITY: The remote control login no longer shows up on rclone's command line or in a copied mount command.
 -   SECURITY: The app no longer uses HTTP/2, which keeps a Qt memory bug (CVE-2026-134946) out of reach.
+-   SECURITY: rclone 1.76.0 now gets the security warning. rclone 1.76.1 fixed 13 advisories that all affect 1.76.0, and the warning names the three that touch what this app does: serving a local folder over WebDAV or FTP, serve s3, and Seafile or Gofile remotes.
+-   SECURITY: The WinFsp warning asks for the stable WinFsp 2026 (2.2.26323), which has one more security fix than 2026 Beta5.
 
 ### Bug Fixes
 -   FIXED: A running serve now has a card in the Jobs tab with its address, its login and a Stop button.
@@ -59,6 +64,7 @@
 -   FIXED: A task or default options holding `--log-file` left the job card empty for the whole run, with no size, speed, time left, errors or output, because rclone sent its whole log to the file. The card now writes the log file itself, appending as rclone does, and shows the run as usual. If the file can't be opened, the card says so and the transfer still runs. First reported on the original Rclone Browser (kapitainsky/RcloneBrowser#142)
 -   FIXED: Config, Create remote and Reconnect could do nothing you could see. When rclone stopped with an error, say on an rclone.conf it couldn't read, its window closed with it. The window now stays open showing the error until you press a key. A missing or unrunnable rclone gets a message naming the path and the reason, and so does a terminal that won't start. On Linux a terminal named in `$TERMINAL` gets the right flag for it (it always got `-e`), and xfce4-terminal and mate-terminal get `-x`, since their `-e` takes the whole command as one string. First reported on the original Rclone Browser (kapitainsky/RcloneBrowser#239, #104, #163 and #172)
 -   FIXED: The Limit in the status bar is one limit for every running transfer. Each job used to get the whole Limit, so three uploads at 5M moved 15M. A new Limit now reaches transfers that are already running too, and a task with a bandwidth limit of its own keeps it. Copied and exported task commands still carry the Limit as their own flag. Asked for on the original Rclone Browser (kapitainsky/RcloneBrowser#116)
+-   FIXED: Downloading rclone from inside the app goes through the proxy saved in Preferences now, and tries rclone's GitHub releases when downloads.rclone.org doesn't answer. Both get the same signature and hash checks.
 
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
