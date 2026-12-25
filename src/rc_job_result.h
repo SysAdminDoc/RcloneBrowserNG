@@ -61,6 +61,15 @@ QString DeleteCapLine(const QString &text);
 // were retried away and don't count.
 int ExitCodeFromLog(const QString &log);
 
+// A finished core/command job's answer with the child's log put back for
+// a task whose own --log-file took all of it, which leaves the answer's
+// result empty: the file's text from offset on, or from its start when
+// it's now shorter than that. status comes back as it was when its
+// result isn't empty or logFile is empty. *unreadable is set when the
+// log is on a remote daemon (offset -1) or the file can't be opened.
+QJsonObject WithChildLog(const QJsonObject &status, const QString &logFile,
+                         qint64 offset, bool *unreadable);
+
 // A sync/* job run with --error-on-no-transfer that copied nothing reports
 // plain success, where the process route exits 9. Returns 9 for that case
 // (exit 0, no transfers, the flag on in args), else exitCode.

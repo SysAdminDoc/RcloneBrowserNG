@@ -74,6 +74,13 @@ public:
     // Nothing was started: the run can't take sync/* and the caller asked
     // for such a run back (Fallback::OwnProcess). routeNote says why.
     bool ownProcess = false;
+    // A core/command task's own --log-file, which takes the child rclone's
+    // whole log, so the job's result comes back empty. logFileOffset is
+    // the file's size before the run on a daemon this app started, where
+    // the job card reads this run's part of it, and -1 on a remote one,
+    // whose files this app can't read.
+    QString logFile;
+    qint64 logFileOffset = -1;
   };
 
   using JobCallback = std::function<void(const StartedJob &job)>;

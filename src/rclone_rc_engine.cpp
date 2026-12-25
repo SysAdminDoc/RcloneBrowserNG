@@ -45,6 +45,26 @@ QJsonObject coreCommandPayload(const QStringList &args,
   return payload;
 }
 
+// The --log-file rclone would use: the last one, written as two words or
+// with "=", and none after "--" (JobStats::TakeLogFile reads it the
+// same way for the process route).
+QString lastLogFile(const QStringList &args) {
+  static const QString kFlag = QStringLiteral("--log-file");
+  QString path;
+  for (qsizetype i = 0; i < args.size(); ++i) {
+    const QString &arg = args.at(i);
+    if (arg == QLatin1String("--")) {
+      break;
+    }
+    if (arg == kFlag && i + 1 < args.size()) {
+      path = args.at(++i);
+    } else if (arg.startsWith(kFlag + QChar('='))) {
+      path = arg.mid(kFlag.size() + 1);
+    }
+  }
+  return path;
+}
+
 } // namespace
 
 RcloneRcEngine::RcloneRcEngine(QObject *parent)
@@ -823,16 +843,29 @@ void RcloneRcEngine::startCommand(const QStringList &args,
   payload.insert("returnType", "COMBINED_OUTPUT");
   payload.insert("_async", true);
 
+  // rclone appends to a --log-file, so this run's part starts at the
+  // size the file has now. The daemon this app started shares its
+  // working folder, which a relative path is taken from.
+  QString logFile = lastLogFile(args);
+  qint64 logFileOffset = -1;
+  if (!logFile.isEmpty() && !isRemote()) {
+    const QFileInfo info(logFile);
+    logFile = info.absoluteFilePath();
+    logFileOffset = info.exists() ? info.size() : 0;
+  }
   const QStringList display = rcCommandForDisplay(args);
   postAsync("core/command", payload, context,
-            [callback, display, routeNote](const QJsonObject &response,
-                                           const QString &error) {
+            [callback, display, routeNote, logFile,
+             logFileOffset](const QJsonObject &response,
+                            const QString &error) {
               if (!callback) {
                 return;
               }
               StartedJob job;
               job.displayCommand = display;
               job.routeNote = routeNote;
+              job.logFile = logFile;
+              job.logFileOffset = logFileOffset;
               if (!error.isEmpty()) {
                 job.error = error;
                 callback(job);

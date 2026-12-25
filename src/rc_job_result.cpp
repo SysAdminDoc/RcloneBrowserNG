@@ -6,6 +6,7 @@
 #include "rclone_number.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QRegularExpression>
@@ -182,6 +183,29 @@ QString DeleteCapLine(const QString &text) {
     }
   }
   return QString();
+}
+
+QJsonObject WithChildLog(const QJsonObject &status, const QString &logFile,
+                         qint64 offset, bool *unreadable) {
+  *unreadable = false;
+  const QJsonObject output = status.value("output").toObject();
+  if (logFile.isEmpty() || !output.value("error").isBool() ||
+      !output.value("result").toString().trimmed().isEmpty()) {
+    return status;
+  }
+  QFile file(logFile);
+  if (offset < 0 || !file.open(QIODevice::ReadOnly)) {
+    *unreadable = true;
+    return status;
+  }
+  if (file.size() >= offset) {
+    file.seek(offset);
+  }
+  QJsonObject withLog = output;
+  withLog.insert("result", QString::fromUtf8(file.readAll()));
+  QJsonObject out = status;
+  out.insert("output", withLog);
+  return out;
 }
 
 int ExitCodeFromLog(const QString &log) {

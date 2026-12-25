@@ -359,8 +359,22 @@ void RcJobWidget::poll() {
                                     : mAttemptClock.elapsed() / 1000.0;
                 mJobEndTime = status.value("endTime").toString();
                 showElapsed();
+                // A task with its own --log-file sends the child's whole
+                // log there, and core/command hands back nothing to read
+                // the exit code from (measured on v1.76.1).
+                bool logUnreadable = false;
+                const QJsonObject answer = RcJobResult::WithChildLog(
+                    status, mLogFile, mLogFileOffset, &logUnreadable);
                 const RcJobResult::Result result =
-                    RcJobResult::Read(status, mBatchLabels);
+                    RcJobResult::Read(answer, mBatchLabels);
+                if (logUnreadable) {
+                  ui.output->appendPlainText(
+                      QString("This run wrote its log to its own --log-file "
+                              "(%1), which this app can't read from here, "
+                              "so the exit code below comes from a run with "
+                              "no log.")
+                          .arg(mLogFile));
+                }
                 // One append: a long run's log line by line stalls the window.
                 if (!result.output.isEmpty()) {
                   ui.output->appendPlainText(result.output.join(QChar('\n')));
@@ -621,6 +635,8 @@ void RcJobWidget::setStartedJob(const RcloneRcEngine::StartedJob &job) {
   mAttempts = qMax(1, job.attempts);
   mRetrySleepMs = qMax<qint64>(0, job.retrySleepMs);
   mDaemonMain = job.daemonMain;
+  mLogFile = job.logFile;
+  mLogFileOffset = job.logFileOffset;
   mTrackDeletes = mAttempts > 1 && !mRetryEndpoint.isEmpty() &&
                   mRetryEndpoint != QLatin1String("sync/bisync");
   if (!job.routeNote.isEmpty()) {

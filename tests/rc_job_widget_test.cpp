@@ -2288,6 +2288,55 @@ private slots:
              qPrintable(run.output));
   }
 
+  // A task with its own --log-file sends the child rclone's whole log
+  // there, and core/command hands back an empty result. The CLI exits 3
+  // on a missing source (measured on v1.76.1), and the card reads that
+  // from this run's part of the file. A usage error an earlier run left
+  // in it would read as 2.
+  void aChildThatLogsToItsOwnFileGetsItsExitCode() {
+    const QString dest = makeDir("ownlog-dst");
+    const QString log = QDir(mDir.path()).filePath("ownlog.log");
+    writeFile(log, "2026/11/16 12:00:00 NOTICE: Fatal error: unknown "
+                   "flag: --bogus\n");
+    const QStringList args{"copy",
+                           "--retries",
+                           "1",
+                           "--use-json-log",
+                           "-v",
+                           "--log-file",
+                           log,
+                           QDir(mDir.path()).filePath("ownlog-missing"),
+                           dest};
+    const JobHistoryEntry entry = runCard(args, "job/");
+    QVERIFY2(!mSuccess, qPrintable(mOutput));
+    QCOMPARE(entry.exitCode, 3);
+    QVERIFY2(mOutput.contains("directory not found"), qPrintable(mOutput));
+  }
+
+  // A remote daemon's log file isn't this computer's to read, and a file
+  // now shorter than it was before the run is read from its start.
+  void readingAChildLogFromItsFile() {
+    const QJsonObject empty{
+        {"output", QJsonObject{{"result", ""}, {"error", true}}}};
+    bool unreadable = false;
+    QCOMPARE(RcJobResult::WithChildLog(empty, "/var/log/rclone.log", -1,
+                                       &unreadable),
+             empty);
+    QVERIFY(unreadable);
+    const QString path = QDir(mDir.path()).filePath("child-short.log");
+    writeFile(path, "short");
+    const QJsonObject read =
+        RcJobResult::WithChildLog(empty, path, 100, &unreadable);
+    QVERIFY(!unreadable);
+    QCOMPARE(read.value("output").toObject().value("result").toString(),
+             QString("short"));
+    // A result that isn't empty is the log already.
+    const QJsonObject full{
+        {"output", QJsonObject{{"result", "log"}, {"error", true}}}};
+    QCOMPARE(RcJobResult::WithChildLog(full, path, 0, &unreadable), full);
+    QVERIFY(!unreadable);
+  }
+
   // The daemon has one bandwidth limit for every job on it and ignores a
   // per-job one, so a task with its own limit runs as its own rclone, and
   // the card says why it has no live progress.

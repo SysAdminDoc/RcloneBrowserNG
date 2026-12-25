@@ -89,6 +89,9 @@ private:
   // that failed opening a path has none, and the CLI fails that before
   // cmd.Run, exiting 1.
   bool mBisyncRan = false;
+  // The task's own --log-file and its size before the run (StartedJob).
+  QString mLogFile;
+  qint64 mLogFileOffset = -1;
   // The stats read after the job ended worked, so mFiles is final.
   bool mFinalStats = false;
   // The retry loop cmd.Run gives the CLI. cmd.Run clears the error count
