@@ -417,25 +417,11 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
   Acceptance: against a v1.77.0 beta, local runs and remote runs that `sync/*` can take start without the daemon enabling `core/command`, and no flag rclone marks Global goes into `_config`. A remote preview of a usable request runs as a `sync/*` dry run. A remote run that still needs `core/command` gets a message naming `--rc-enable-command`, not a failed job. The Preferences and README command lines explain the flag and note that rclone before 1.77 rejects it. Exit code 11 has its own wording.
   Complexity: M
 
-- [ ] P1 — List each finished file on native rc runs (Refs #23)
-  Why: on 2.2.1, the reporter of #23 saw size, speed and counts fill in during a native run to Google Drive, but the output pane showed only "Started through rclone rc job N." The rc card appends `job/status` output only when the job finishes, and reads rclone's finished-file list only to carry deletes across retries.
-  Evidence (Verified): #23 comment of 2026-12-12 12:32 EST. `src/rc_job_widget.cpp:63` writes the start line. `RcJobWidget::readGroup` (:451) calls `RcloneRcEngine::transferred` (`src/rclone_rc_engine.cpp:920`) only when `mTrackDeletes` is set (:456, set at :539 for retried runs). rclone v1.76.1's rc docs say `core/transferred` returns "only the last 100 completed transfers", with fields name, size, bytes, checked, what, timestamp, error and jobid. `RcJobResult::AddDeletes` already builds a per-entry key from name, size, started_at and completed_at (`src/rc_job_result.cpp:866-869`).
-  Touches: `src/rc_job_widget.{h,cpp}`, `src/rc_job_result.{h,cpp}` (reuse that key to dedupe), `tests/rc_job_widget_test.cpp` with `tests/fake_rc_server.h`. Related: P2 "Show what a finished sync, copy or move changed".
-  Acceptance: during a native run, each stats poll appends newly finished files (name, size and any error) to the output pane, once each. When the group's transfer count rises by more than the new entries returned, the pane says how many weren't listed. The history detail matches the pane. The test drives the fake rc server through two polls.
-  Complexity: M
-
 - [ ] P1 — Pass rc credentials through the environment, not the command line
   Why: the local rc daemon (every platform) gets the rc user and password as arguments, and so do the Windows mount's rc and its unmount and VFS helpers. Flaw class: credentials in process arguments, readable by other local users on Linux and the BSDs, where the daemon is the exposed site. Rclone Manager fixed the same class in GHSA-5q5w-3j5f-v425 (published 2026-11-17).
   Evidence (Verified): `src/rclone_rc_engine.cpp:259-260` (`RcloneRcEngine::spawnDaemon`, all platforms); Windows-only: `src/main_window.cpp:5707-5708` (`MainWindow::launchMount`), `src/mount_widget.cpp:224-227` (`MountWidget::runRcCommandAsync`) and `:439-442` (`MountWidget::beginUnmount`, the `Q_OS_WIN32` branch). `UseRclonePassword` (`src/utils.cpp`) already sets `RCLONE_CONFIG_PASS` in a child's environment.
   Touches: those four sites, `src/utils.{h,cpp}`, `tests/rc_auth_regression_test.cpp` (it scans these sites for `--rc-user`/`--rc-pass` and has to check the environment instead)
   Acceptance: no rclone child the app starts carries `--rc-user` or `--rc-pass` in its arguments, and each gets `RCLONE_RC_USER` and `RCLONE_RC_PASS` in its environment. `rc_auth_regression_test` asserts this. A native run and a Windows mount still authenticate.
-  Complexity: S
-
-- [ ] P1 — Fix the clang build: `kHelperTimeoutMs` is unused outside Windows
-  Why: clang's `-Wall` includes `-Wunused-const-variable`, and the project adds `-Werror` off MSVC. `kHelperTimeoutMs` is read only inside the Windows-only elevated helper. It arrived in c48650f (2026-11-15 16:59 EST), after the last successful macOS workflow run (fa8678db, 2026-11-15 03:21 EST). No macOS build has run since, and the releases since then have shipped Windows builds only. PR #24 and ovlerfork's patch 0003 both fix it.
-  Evidence: `src/rclone_installer.cpp:43` (`constexpr int kHelperTimeoutMs` in the anonymous namespace), whose only use is at :706 in `Download::installElevated` inside `#if defined(Q_OS_WIN32)` (Verified). `src/CMakeLists.txt:16` (`-pedantic -Wall -Wextra -Werror`) (Verified). clang's diagnostics reference: `-Wall` ⊃ `-Wmost` ⊃ `-Wunused` ⊃ `-Wunused-variable`, which also controls `-Wunused-const-variable` (Verified). The failure itself on a Mac (Likely: no Mac was available, but both downstream fixes point to it).
-  Touches: `src/rclone_installer.cpp`
-  Acceptance: a clang build with the project's flags (macOS, or Linux with `CXX=clang++`) compiles `rclone_installer.cpp` without a warning, and MSVC and GCC builds are unchanged.
   Complexity: S
 
 - [ ] P1 — Tell Google Drive users when a remote relies on rclone's shared client ID
@@ -466,13 +452,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
   Evidence: rclone#10558 (Verified). `RcJobWidget::cancel` (`src/rc_job_widget.cpp:925`) calls `RcloneRcEngine::stopJob` (:955) (Verified). The Resync button is in `src/job_widget.cpp:411-418` and its handler in `MainWindow` (`JobWidget::resyncRequested`, `src/main_window.cpp:4624-4628`) (Verified). Whether the app's native bisync on 1.76.1 is affected (Needs live validation).
   Touches: `src/rc_job_widget.{h,cpp}`, `src/main_window.cpp`, `src/rclone_rc_engine.cpp` (route bisync to the own-process route if that's the fix), `tests/rc_job_widget_test.cpp`
   Acceptance: measured on 1.76.1 by stopping a native bisync mid-run and running it again. If rclone then demands `--resync`, either bisync runs as its own process so that Stop interrupts it cleanly, or the rc card offers Resync after a stopped bisync and says why. A test covers the path taken.
-  Complexity: M
-
-- [ ] P2 — Follow macOS dark mode, taking PR #24's macOS parts
-  Why: on macOS the app always applies the light tone's stylesheet over the native style, so in dark mode the app's own widgets get light-tone colors (Likely). PR #24 (opened 2026-12-20, mergeable, no review) follows the system scheme, but it also changes the shared light and dark tokens on every platform, and its author didn't test it on Windows.
-  Evidence (Verified): `src/main_window.cpp:167-172` (`UiPolish::ApplyApplicationStyle(false)` under `Q_OS_MACOS`); `ApplyApplicationStyle` (`src/interface_polish.cpp:1122-1135`) skips Fusion on macOS but sets the stylesheet. PR #24's diff changes tokens such as window `#f4f6fa`→`#f5f5f5` and dark `#1e2228`→`#202020`, and adds `colorSchemeChanged` handling.
-  Touches: `src/main_window.cpp`, `src/interface_polish.{h,cpp}`, `tests/interface_polish_test.cpp`
-  Acceptance: macOS follows the system scheme as it changes. The Windows and Linux tokens stay as they are unless re-measured against WCAG 2.2 AA, and `interface_polish_test` passes on Windows. The macOS-only changes sit behind `Q_OS_MACOS`. PR #24 is merged, or answered with what was taken.
   Complexity: M
 
 ### P3

@@ -1,5 +1,13 @@
 # Change Log
 ## [Unreleased]
+### Features
+-   ADDED: The output pane lists each file as it finishes on a transfer the daemon runs natively, the way a run in its own rclone always did: `photo.jpg: Copied (2.1MiB)`, `old.txt: Deleted (5B)`, or the error for a file that failed. Those runs used to show the start line and nothing else until the end. The same lines go into the job's history entry (#23)
+-   ADDED: macOS follows the system's light and dark appearance, live. App-owned surfaces, the output panes, the status bar and the remote icons switch with it, and the native controls stay native. Thanks to @Gamnn for the pull request (#24)
+
+### Build & Compatibility
+-   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
+-   CHANGED: On Qt older than 6.5, where Qt can't report the system color scheme, the app reads the system palette to decide between light and dark at startup
+-   FIXED: clang stopped on a timeout constant in `rclone_installer.cpp` that only the Windows code uses, which broke the macOS build. Also from @Gamnn's pull request (#24)
 
 ## [2.2.1] - 2026-12-07
 ### Bug Fixes
