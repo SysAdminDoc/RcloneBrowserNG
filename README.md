@@ -187,6 +187,8 @@ openssl x509 -in cert.pem -noout -fingerprint -sha256
 
 After that the app only talks to that certificate. If the computer ever presents a different one, the app won't connect, and the status shows both fingerprints. Clear the trusted fingerprint and test again only if you replaced the certificate yourself.
 
+With rclone 1.77 or later, add `--rc-enable-command` to the `rclone rcd` line too, or deleting a single item and other runs that need a separate rclone won't start. Older versions don't know that flag and won't start with it.
+
 **An SSH tunnel.** Keep the daemon on that computer's own loopback address and reach it through SSH:
 
 ```text
@@ -197,6 +199,10 @@ ssh -N -L 5572:localhost:5572 you@nas.local
 While the tunnel is open, the address is `http://localhost:5572`. A plain `http://` address for any other computer gets a warning under the address field.
 
 Once it's connected, the remotes list, browsing and transfers use that computer's remotes and config, and a local path you type means a folder on that computer. Mounts, streams, the remote setup tools and the check after a transfer need rclone on this computer, so they're greyed out until you turn it off again.
+
+## Serving a folder
+
+Serve shares a folder at `127.0.0.1:8080`, read-only, with a login the app makes up and shows on the job's card. DLNA is the exception. It has no login and anyone on your network can read the folder.
 
 ## Portable vs standard mode
 

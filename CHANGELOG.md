@@ -18,7 +18,16 @@
 -   ADDED: "Quit without asking about running jobs" in Preferences, on the Transfers tab. It's off by default. With it on, Quit stops running transfers, mounts and streams without the question, and a mount with uploads still waiting keeps its warning. Asked for on the original Rclone Browser (kapitainsky/RcloneBrowser#218)
 -   ADDED: Help > Check for Updates looks for a newer release right away, even with the daily check turned off or already done today, and says whether you're up to date, offers the download, or names the network error. Asked for on the original Rclone Browser (kapitainsky/RcloneBrowser#195)
 
+### Security
+-   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
+-   SECURITY: The remote control login no longer shows up on rclone's command line or in a copied mount command.
+-   SECURITY: The app no longer uses HTTP/2, which keeps a Qt memory bug (CVE-2026-134946) out of reach.
+
 ### Bug Fixes
+-   FIXED: A running serve now has a card in the Jobs tab with its address, its login and a Stop button.
+-   FIXED: Transfers no longer fail when rclone needs more than five seconds to start.
+-   FIXED: Using rclone 1.77 on another computer works for transfers, previews and the deletion check. A run that needs `--rc-enable-command` there now tells you so.
+-   FIXED: Exit code 11 now reads "Error limit reached".
 -   FIXED: An FTP remote on some NAS servers (Synology, TerraMaster) opened empty because the server answers "500 MLSD command not understood" for the login folder. The tab now lists the server from `/` when that happens, and transfers and mounts from it use the same paths. First reported on the original Rclone Browser (kapitainsky/RcloneBrowser#119 and #128)
 -   FIXED: On macOS the app set its own Dock icon while running, over one you gave it in Get Info. The Dock now shows the app bundle's icon. First reported on the original Rclone Browser (kapitainsky/RcloneBrowser#186)
 -   FIXED: Transfers stopped by quitting the app were missing from the job history. They're recorded now as "Stopped when the app quit"

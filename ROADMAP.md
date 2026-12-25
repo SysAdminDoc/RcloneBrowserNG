@@ -189,13 +189,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
 
 ### P3
 
-- [ ] P3 Give `rclone rcd` longer than 5 seconds to start on a busy PC
-  Why: `RcloneRcEngine` gives a fresh daemon 5 seconds (`kRcStartTimeoutMs`) to answer `rc/noopauth`, then reports "rclone rcd did not become ready" and the transfer never starts. On 2026-12-07, with under 2 GB of RAM free, three test rows hit it (`aDryRunStaysOnTheDaemonWhenTheConfigTurnsItOff`, `aTransferLimitStopReadsAsFinishedOnEveryRoute`, `theExitCodeIsWhatTheErrorWas(sync, backup dir refused)`) and all three passed when rerun alone. A user on a slow or loaded machine would see the same refusal.
-  Evidence: `src/rclone_rc_engine.cpp` line 7 and `pollUntilReady`.
-  Touches: `src/rclone_rc_engine.cpp`, `tests/rc_route_test.cpp`
-  Acceptance: a test that starts rcd behind a stub that answers after 8 seconds still starts its job, and a daemon that never answers still fails with rclone's own output, in a bounded time.
-  Complexity: S
-
 - [ ] P3 — Match the CLI on six retry-loop edge cases a review of f2446c8 measured
   Why: the review of f2446c8 (2026-11-16) found the card and cmd.Run part ways in six places, each measured on a fake daemon or real rclone. (1) A try whose live core/stats showed counted errors but whose final stats read fails records Completed with exit 0, where the CLI retries and exits 1 (countedError requires haveStats). (2) A bisync that returns success with only no-retry counted errors exits 1, where the CLI exits 6 (the bisync branch never passes the stats' no-retry state to ExitCodeForError). (3) The wait line's "left" text and the wait itself use millisecond precision, so the card prints "2.572s" where Go prints "2.5725768s" and skips waits under 1 ms; the readingARetryAfterWait rows pin the truncated text. (4) A retry-after error followed by a plain error in the same try starts the next try at once, about 40 s early in the measured Swift run, because core/stats only reports the latest error and never the hold-off time. (5) Cancel during the pause after a try that a transfer limit stopped records Cancelled with exit 1, where the same click during the final stats read records Transfer limit reached with exit 8. (6) A default sync whose deletes are skipped after an IO error names the chtimes error and 1 error in its attempt lines, where the CLI names "not deleting files as there were IO errors" and 2.
   Evidence: `src/rc_job_widget.cpp` countedError (~417), the bisync branch (~559), cancel()'s mRetryPending branch (~927), the failed-job count (~590); `src/rc_job_result.cpp` Rfc3339Ms, GoDurationText and RetryAfterWait; rclone v1.76.0 cmd/cmd.go:256-289 and fs/accounting/stats.go:775-797.
@@ -394,13 +387,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 
 ### P0
 
-- [ ] P0 — Serve on loopback with generated credentials, read-only by default
-  Why: the browse menu's Serve action starts a listener that the whole network can reach, with no authentication, writable for webdav, ftp, s3 and nfs, and its info box shows a `localhost` URL. Flaw class: insecure default exposure.
-  Evidence (Verified): `src/remote_widget.cpp`, Serve branch in the `RemoteWidget` constructor (`chosen == serveAction`, about :2019-2075). The default address is `":8080"`, and the `serve` arguments it builds carry no user, password, auth key or `--read-only`. A Grep of `src/remote_widget.cpp` for `--user`, `--pass`, `--auth-key`, `--read-only` and `8080` finds only the two `":8080"` defaults. rclone v1.76.1's GHSA-m37p-m8f8-xmgf and GHSA-4676-56q3-3xcf both affect serve paths.
-  Touches: `src/remote_widget.cpp`, a new serve-arguments unit (`src/serve_args.{h,cpp}`) with `tests/serve_args_test.cpp`, `CMakeLists.txt`, README
-  Acceptance: the default address is `127.0.0.1:8080`. http, webdav and ftp get a generated user and password, and s3 a generated auth key, all passed through the environment and shown on the serve card. `--read-only` is on unless the user turns writes on. nfs stays on loopback unless the address is changed. dlna keeps a LAN address, because discovery needs one, and its card says that anyone on the network can read the served path. The test covers each protocol's default argument list.
-  Complexity: M
-
 ### P1
 
 - [ ] P1 — Raise the rclone floor to 1.76.1
@@ -408,20 +394,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
   Evidence (Verified): `src/rclone_security_floor.cpp:10-11` (`kMinimumVersion` "1.76.0", `kReviewedDate` "2026-11-15") and `RcloneSecurityFloor::AdvisorySummary` (:48); rclone's GitHub advisories, published 2026-12-09 at 15:23-15:24 EST; the v1.76.1 release.
   Touches: `src/rclone_security_floor.{h,cpp}`, `tests/rclone_security_floor_test.cpp` (the 1.76.0 rows move below the floor)
   Acceptance: 1.76.0 and its betas warn, and 1.76.1 and newer don't. The advisory summary names the three advisories above. `kReviewedDate` is 2026-12-24 or later, and `scripts/release_check.py`'s floor-age check passes.
-  Complexity: S
-
-- [ ] P1 — Keep remote-daemon mode working on rclone 1.77
-  Why: rclone master (v1.77, milestone due 2027-02-05) turns `core/command` off unless the daemon starts with `--rc-enable-command`, which can only be set on its command line or in its environment. It also refuses options marked Global in a call's `_config`, on every daemon, local ones included. On a remote daemon the app falls back to `core/command` for runs `sync/*` can't take, runs the `config dump` check before those dry runs through it, and runs the transfer dialog's previews through it. The README and Preferences tell users to start `rclone rcd` without the new flag. The local daemon never posts `core/command` (local fallbacks run as the app's own process), so it shouldn't get the flag.
-  Evidence: rclone commits 7ae2c7d462 and 1170dcf969 (2026-12-14 08:28 EST) and 5417c54210 (`--max-errors`, exit code 11) (Verified). `RcloneRcEngine::startTransfer` sends a usable request to `sync/*` and otherwise calls `startCommandRoute` (`src/rclone_rc_engine.cpp:439-452`). `startCommandRoute` returns the run to its caller for local `Fallback::OwnProcess` (:689); remote dry runs post `core/command` (`config dump`) at :725, and other remote runs reach `RcloneRcEngine::startCommand` (:782). `MainWindow::startRemoteDaemonTransfer` calls `runCommand` at `src/main_window.cpp:4330`, and `RemoteDaemon::RunCommand` (`src/remote_daemon.cpp:259`, posting `core/command` at :278) runs the dialog's previews (`src/transfer_dialog.cpp:850`, `:1237`) and the remote `config dump` check in `DryRunCheck::Run` (`src/dry_run_check.cpp:50`) (Verified). The `ui.remoteDaemonInfo` text is at `src/preferences_dialog.cpp:459-462`, and `RcloneExitCode::Describe` stops at 10 (`src/rclone_exit_code.cpp`) (Verified). Which `options/info` entries 1.77 marks Global (Needs live validation on a v1.77.0 beta).
-  Touches: `src/rc_sync_request.{h,cpp}` (keep Global-marked options out of `_config`), `src/transfer_dialog.cpp` (run a remote preview as a `sync/*` dry run when the request is usable), `src/remote_daemon.cpp` and `src/rclone_rc_engine.cpp` (recognise the `core/command` refusal), `src/preferences_dialog.cpp`, README, `src/rclone_exit_code.cpp`, `tests/rc_route_test.cpp`, `tests/exit_code_test.cpp`
-  Acceptance: against a v1.77.0 beta, local runs and remote runs that `sync/*` can take start without the daemon enabling `core/command`, and no flag rclone marks Global goes into `_config`. A remote preview of a usable request runs as a `sync/*` dry run. A remote run that still needs `core/command` gets a message naming `--rc-enable-command`, not a failed job. The Preferences and README command lines explain the flag and note that rclone before 1.77 rejects it. Exit code 11 has its own wording.
-  Complexity: M
-
-- [ ] P1 — Pass rc credentials through the environment, not the command line
-  Why: the local rc daemon (every platform) gets the rc user and password as arguments, and so do the Windows mount's rc and its unmount and VFS helpers. Flaw class: credentials in process arguments, readable by other local users on Linux and the BSDs, where the daemon is the exposed site. Rclone Manager fixed the same class in GHSA-5q5w-3j5f-v425 (published 2026-11-17).
-  Evidence (Verified): `src/rclone_rc_engine.cpp:259-260` (`RcloneRcEngine::spawnDaemon`, all platforms); Windows-only: `src/main_window.cpp:5707-5708` (`MainWindow::launchMount`), `src/mount_widget.cpp:224-227` (`MountWidget::runRcCommandAsync`) and `:439-442` (`MountWidget::beginUnmount`, the `Q_OS_WIN32` branch). `UseRclonePassword` (`src/utils.cpp`) already sets `RCLONE_CONFIG_PASS` in a child's environment.
-  Touches: those four sites, `src/utils.{h,cpp}`, `tests/rc_auth_regression_test.cpp` (it scans these sites for `--rc-user`/`--rc-pass` and has to check the environment instead)
-  Acceptance: no rclone child the app starts carries `--rc-user` or `--rc-pass` in its arguments, and each gets `RCLONE_RC_USER` and `RCLONE_RC_PASS` in its environment. `rc_auth_regression_test` asserts this. A native run and a Windows mount still authenticate.
   Complexity: S
 
 - [ ] P1 — Tell Google Drive users when a remote relies on rclone's shared client ID
@@ -439,13 +411,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
   Complexity: S
 
 ### P2
-
-- [ ] P2 — Close Qt CVE-2026-134946 (HTTP/2 use-after-free) before Qt 6.12.2
-  Why: on 2026-12-21 Qt posted two qtbase 6.12 diffs for CVE-2026-134946. After an HTTP/2 reconnect, a reply deleted by `abortRequest()` stays registered and is used after free when HEADERS or GOAWAY arrives (QTBUG-143289). Release builds ship Qt 6.12.1, and 6.12.2 is planned for 2027-01-14. The CVE isn't on Qt's advisory list yet, so `scripts/validate_qt_version.py` doesn't know it. The app's unpinned HTTPS requests can negotiate HTTP/2, and its download and heartbeat code abort replies.
-  Evidence: download.qt.io `official_releases/qt/6.12/` lists `CVE-2026-134946-qtbase-6.12-0001.diff` and `-0002.diff` (Verified, both read). The Qt 6.12 Release wiki gives the dates (Verified). `reply->abort()` is called in `Download::get` (`src/rclone_installer.cpp:494`), in `src/task_notify.cpp:89`, in the `MainWindow` update-check, heartbeat and webhook handlers (`src/main_window.cpp:5243`, `:5273`, `:5301`, `:5436`), and on a timed-out daemon call (`src/rclone_rc_engine.cpp:1105`) (Verified). `RcCertificate::Prepare` (`src/rc_certificate.cpp:98`) turns HTTP/2 off only when a certificate is pinned, so an HTTPS remote daemon with a CA-valid certificate (`RemoteDaemon` requests, `src/remote_daemon.cpp:165-173`; `RcloneRcEngine::request`, `src/rclone_rc_engine.cpp:1139-1146`) can negotiate HTTP/2 (Verified). Reachability from a real server (Needs live validation).
-  Touches: `scripts/build_patched_qt.py` (a 6.12.1 base with the two diffs) and `scripts/validate_qt_version.py`; or, until 6.12.2, `Http2AllowedAttribute` false on the requests in `src/rclone_installer.cpp`, `src/task_notify.cpp`, `MainWindow::checkRcloneUpdate`, `checkBrowserUpdate`, `sendHeartbeat` and `sendWebhook`, and on every daemon request in `src/rc_certificate.cpp`, `src/remote_daemon.cpp` and `src/rclone_rc_engine.cpp`; plus SECURITY.md
-  Acceptance: either the release Qt carries both diffs and the validator records CVE-2026-134946, or every unpinned request sets `Http2AllowedAttribute` false and a test checks the attribute. SECURITY.md names the CVE and the route taken, and the move to 6.12.2 removes the workaround.
-  Complexity: S
 
 - [ ] P2 — Stop a native bisync without forcing `--resync`
   Why: rclone#10558 (opened 2026-12-06, still open) reports that stopping a sync/bisync rc job with `job/stop` forces `--resync` on the next run. The rc card's Stop calls `job/stop`, and the rc card has no Resync action. Resync exists only on the process card.
