@@ -904,7 +904,43 @@ private slots:
         << QStringList{"sync", "s",
                        ":combine,upstreams='x,y=:local,global.max_delete=1:b "
                        "a:b=:local,global.max_delete=2:c':"}
-        << none << QStringList{"--max-delete=1", "--max-delete=2"};
+        << none
+        << QStringList{"--max-delete=1", "--max-delete=2", "--max-delete=1"};
+    // rclone opens upstreams at the same time. Caps of 0 and 100 stopped five
+    // runs of six on v1.76.1, so the lowest is the one that counts.
+    QTest::newRow("a union's upstreams with two caps")
+        << QStringList{"sync", "s",
+                       ":union,upstreams=':local,global.max_delete=0:a "
+                       ":local,global.max_delete=100:b':"}
+        << none
+        << QStringList{"--max-delete=0", "--max-delete=100", "--max-delete=0"};
+    // rclone already has a path with that text open, and this run stopped at
+    // cap 0 (measured on v1.76.1).
+    QTest::newRow("the source again in --compare-dest")
+        << QStringList{"sync", "--compare-dest",
+                       ":local,global.max_delete=100:S",
+                       ":local,global.max_delete=100:S",
+                       ":local,global.max_delete=0:D"}
+        << none << QStringList{"--max-delete=100", "--max-delete=0"};
+    // A --delete-before sync sets its copy pass up after it opened these
+    // folders. The suffix moved a.txt to a.txt.bak, and the second backup
+    // folder's cap stopped the run (both measured on v1.76.1).
+    QTest::newRow("--delete-before and a compare folder's suffix")
+        << QStringList{"sync", "--delete-before", "--compare-dest",
+                       "r,global.track_renames,global.suffix=.bak:c", "s", "d"}
+        << none << QStringList{"--suffix=.bak"};
+    QTest::newRow("--delete-before and a backup folder's backup_dir")
+        << QStringList{"sync", "--delete-before", "--backup-dir",
+                       "r,global.backup_dir='r,global.max_delete=0:b2':b1", "s",
+                       "d"}
+        << none
+        << QStringList{"--backup-dir=r,global.max_delete=0:b2",
+                       "--max-delete=0"};
+    // The real sync deleted all three files (v1.76.1).
+    QTest::newRow("a description isn't opened")
+        << QStringList{"sync", "S",
+                       ":local,description=':local,global.max_delete=0:X':D"}
+        << none << none;
     // backend/union NewFs reads remotes only when upstreams is empty
     // (measured: rclone never opened the remotes entry).
     QTest::newRow("a union's remotes beside its upstreams")
@@ -1041,6 +1077,14 @@ private slots:
                        "RCLONE_CONFIG_BK_GLOBAL.MAX_DELETE_SIZE=6"}
         << QStringList{"sync", "C:/s", "bk,global.max_delete=4:x"}
         << QStringList{"--max-delete=4", "--max-delete-size=6"};
+    // Its type tells a combine's dir from a union's remote (the cap stopped
+    // the real run on v1.76.1).
+    QTest::newRow("a configured combine whose dir holds a comma")
+        << QByteArray("{\"cb\":{\"type\":\"combine\",\"upstreams\":"
+                      "\"\\\"x,y=:local,global.max_delete=1:C\\\" "
+                      "z=:local:Z\"}}")
+        << none << QStringList{"sync", "C:/s", "cb:"}
+        << QStringList{"--max-delete=1"};
   }
 
   void readsGlobalsFromTheConfig() {

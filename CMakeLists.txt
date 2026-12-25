@@ -215,6 +215,7 @@ if(BUILD_TESTING)
   add_executable(sync_preview_test
     tests/sync_preview_test.cpp
     src/sync_preview.cpp
+    src/rclone_number.cpp
   )
   target_include_directories(sync_preview_test PRIVATE src)
   target_link_libraries(sync_preview_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)

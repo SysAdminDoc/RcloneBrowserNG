@@ -34,6 +34,8 @@ struct RunFlags {
   bool renames = false;
   // --delete-excluded, so a sync also removes what the filters leave out.
   bool deleteExcluded = false;
+  // --delete-before, so a sync is a delete pass and then a copy pass.
+  bool deleteBefore = false;
 };
 
 // Reads RunFlags from the run's arguments, the way rclone's flag parser

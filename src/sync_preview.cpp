@@ -1,6 +1,9 @@
 #include "sync_preview.h"
 #include "connection_string.h"
 #include "rclone_flags.h"
+#include "rclone_number.h"
+#include <algorithm>
+#include <limits>
 
 namespace SyncPreview {
 
@@ -76,6 +79,7 @@ const ReadOption kReadOptions[] = {
     {"track-renames", "track_renames", false},
     {"fix-case", "fix_case", false},
     {"delete-excluded", nullptr, false},
+    {"delete-before", nullptr, false},
     {"max-delete", "max_delete", false},
     {"max-delete-size", "max_delete_size", false},
     {"files-from", nullptr, true},
@@ -107,6 +111,18 @@ QString JoinRootPath(const QString &remote, const QString &path) {
          QDir::cleanPath(root.isEmpty() ? path : root + "/" + path);
 }
 
+// The deletes a --max-delete= or --max-delete-size= lets through.
+qint64 CapIn(const QString &option) {
+  const QString value = option.section(QLatin1Char('='), 1);
+  qint64 cap = -1;
+  const bool read =
+      option.startsWith(QLatin1String("--max-delete-size="))
+          ? RcloneNumber::ParseSize(value, &cap) ==
+                RcloneNumber::SizeError::None
+          : RcloneNumber::ScanInt(value, &cap);
+  return read && cap >= 0 ? cap : std::numeric_limits<qint64>::max();
+}
+
 // Reads the global. options rclone sets from the paths it opens: those in
 // the path's connection string, and those rclone.conf or the environment
 // gives its remote.
@@ -119,10 +135,15 @@ public:
   // the remotes its options name (an alias's remote=, say), which rclone
   // opens after it.
   void open(const QString &path, QStringList &globals, int depth = 0) {
+    // rclone hands back a path whose text it already opened, without setting
+    // its options again (fs/cache). The two limits end remotes that name each
+    // other.
     const ConnectionString::Parsed parsed = ConnectionString::Parse(path);
-    if (!parsed.valid || depth >= 16) {
+    if (!parsed.valid || depth >= 16 || mOpened.size() >= 256 ||
+        mOpened.contains(path)) {
       return;
     }
+    mOpened.insert(path);
     // The backend an on-the-fly path names (":combine,..."), or the type a
     // configured remote has, which is empty when nothing here gives it.
     QString type = QStringLiteral("local");
@@ -166,6 +187,7 @@ public:
     if (upstreams.isEmpty() && !combine) {
       upstreams = read(parsed, type, QStringLiteral("remotes"));
     }
+    QStringList caps[2];
     for (QString upstream : ListFields(upstreams, QLatin1Char(' '))) {
       const qsizetype equals = upstream.indexOf(QLatin1Char('='));
       if (combine) {
@@ -185,7 +207,27 @@ public:
           upstream = upstream.mid(equals + 1);
         }
       }
-      open(upstream, globals, depth + 1);
+      QStringList set;
+      open(upstream, set, depth + 1);
+      globals << set;
+      const QStringList counts = set.filter(QStringLiteral("--max-delete="));
+      const QStringList sizes =
+          set.filter(QStringLiteral("--max-delete-size="));
+      caps[0] << counts.mid(counts.size() - 1);
+      caps[1] << sizes.mid(sizes.size() - 1);
+    }
+    // rclone opens them at the same time, so the cap any of them sets can be
+    // the one that stays (measured on v1.76.1: caps 0 and 100 stopped five
+    // runs of six). The lowest is the one to warn about.
+    for (const QStringList &each : caps) {
+      const auto lowest =
+          std::min_element(each.begin(), each.end(),
+                           [](const QString &a, const QString &b) {
+                             return CapIn(a) < CapIn(b);
+                           });
+      if (lowest != each.end() && *lowest != each.last()) {
+        globals << *lowest;
+      }
     }
   }
 
@@ -222,6 +264,7 @@ private:
 
   const QProcessEnvironment &mEnvironment;
   const QJsonObject &mConfig;
+  QSet<QString> mOpened;
 };
 
 // The flags that make a removed file go into a backup instead, as the
@@ -255,10 +298,11 @@ RunFlags FlagsIn(const QStringList &arguments) {
       QStringLiteral("--backup-dir2"), QStringLiteral("--suffix")};
   static const QStringList kBoolFlags{QStringLiteral("--track-renames"),
                                       QStringLiteral("--fix-case"),
-                                      QStringLiteral("--delete-excluded")};
+                                      QStringLiteral("--delete-excluded"),
+                                      QStringLiteral("--delete-before")};
   // The last value of each, by its place in the lists above.
   bool strings[4] = {false, false, false, false};
-  bool bools[3] = {false, false, false};
+  bool bools[4] = {false, false, false, false};
   for (qsizetype i = 0; i < arguments.size(); i++) {
     const QString &arg = arguments.at(i);
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
@@ -279,6 +323,7 @@ RunFlags FlagsIn(const QStringList &arguments) {
   flags.backup = strings[0] || strings[1] || strings[2] || strings[3];
   flags.renames = bools[0] || bools[1];
   flags.deleteExcluded = bools[2];
+  flags.deleteBefore = bools[3];
   return flags;
 }
 
@@ -383,25 +428,39 @@ QStringList EffectiveArguments(const QStringList &arguments,
   // folders set counts only where rclone reads it later, which is those two
   // lists (from the backup folder), the caps and --fix-case. Measured on
   // v1.76.0: a backup folder's global.track_renames left the rename
-  // untracked, and its global.fix_case fixed the case. A --delete-before
-  // sync builds the run a second time after its delete pass and reads more
-  // of what those folders set then, which this doesn't follow yet.
-  QStringList later;
-  if (!backup.isEmpty()) {
-    opener.open(backup, later);
-  }
-  replacePaths(later);
-  for (const QString &path :
-       compareDests.isEmpty() ? copyDests : compareDests) {
-    opener.open(path, later);
-  }
-  for (const QString &global : later) {
-    const QString name = global.section(QLatin1Char('='), 0, 0);
-    if (name == QLatin1String("--max-delete") ||
-        name == QLatin1String("--max-delete-size") ||
-        name == QLatin1String("--fix-case")) {
-      globals << global;
+  // untracked, and its global.fix_case fixed the case.
+  const auto openFolders = [&](bool again) {
+    QStringList later;
+    if (!backup.isEmpty()) {
+      opener.open(backup, later);
     }
+    replacePaths(later);
+    for (const QString &path :
+         compareDests.isEmpty() ? copyDests : compareDests) {
+      opener.open(path, later);
+    }
+    for (const QString &global : std::as_const(later)) {
+      const QString name = global.section(QLatin1Char('='), 0, 0);
+      if (name == QLatin1String("--max-delete") ||
+          name == QLatin1String("--max-delete-size") ||
+          name == QLatin1String("--fix-case") ||
+          (again && name != QLatin1String("--track-renames"))) {
+        globals << global;
+      }
+    }
+    replacePaths(later);
+  };
+  // A --delete-before sync builds the run a second time after its delete
+  // pass, and reads everything those folders set but --track-renames, which
+  // the copy pass has no use for. That can name another backup or compare
+  // folder, and rclone opens it then (measured on v1.76.1: a compare
+  // folder's global.suffix turned a backup on, and the cap of a folder named
+  // by a backup folder's global.backup_dir stopped the run).
+  const bool twice = arguments.value(0) == QLatin1String("sync") &&
+                     FlagsIn(defaults + arguments).deleteBefore;
+  openFolders(twice);
+  if (twice) {
+    openFolders(false);
   }
   return defaults + arguments + globals;
 }
