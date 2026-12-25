@@ -2337,6 +2337,56 @@ private slots:
     QVERIFY(!unreadable);
   }
 
+  // A bisync with --ignore-errors whose Path2 copy refuses a new
+  // modification time counts the error and still returns success. The
+  // CLI then exits on the group's last error, 1 here ("Failed to bisync:
+  // chtimes ...: Access is denied.", measured on v1.76.1), and so does
+  // the card. Without --ignore-errors the sync's delete step returns "not
+  // deleting files as there were IO errors" and bisync aborts (exit 7).
+  // bisync keeps its listings under the cache folder, here the test's.
+  void aBisyncThatCountedAnErrorAndReturnedNothingFails() {
+#ifdef Q_OS_WIN
+    struct RestoreCache {
+      QByteArray value = qgetenv("LOCALAPPDATA");
+      ~RestoreCache() { qputenv("LOCALAPPDATA", value); }
+    } restoreCache;
+    qputenv("LOCALAPPDATA",
+            QDir::toNativeSeparators(makeDir("chtimes-cache")).toUtf8());
+    const QString path1 = makeDir("chtimes-p1");
+    const QString path2 = makeDir("chtimes-p2");
+    const QDateTime before = QDateTime::currentDateTime().addDays(-2);
+    // A file that stays the same, as bisync aborts a run that finds every
+    // file changed.
+    for (const QString &dir : {path1, path2}) {
+      for (const QString &name : {"stamp.txt", "same.txt"}) {
+        writeFile(dir + "/" + name, name.toUtf8());
+        QFile file(dir + "/" + name);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(
+            file.setFileTime(before, QFileDevice::FileModificationTime));
+      }
+    }
+    runCard({"bisync", "--resync", path1, path2}, "job/");
+    QVERIFY2(mSuccess, qPrintable(mOutput));
+    {
+      QFile file(path1 + "/stamp.txt");
+      QVERIFY(file.open(QIODevice::ReadWrite));
+      QVERIFY(file.setFileTime(before.addSecs(3600),
+                               QFileDevice::FileModificationTime));
+    }
+    QVERIFY(denyWriteAttributes(path2 + "/stamp.txt", true));
+    const JobHistoryEntry entry =
+        runCard({"bisync", "--ignore-errors", path1, path2},
+                "rclonebrowser-");
+    QVERIFY(denyWriteAttributes(path2 + "/stamp.txt", false));
+    QVERIFY2(!mSuccess, qPrintable(mOutput));
+    QCOMPARE(entry.exitCode, 1);
+    QVERIFY2(mOutput.contains("Access is denied."), qPrintable(mOutput));
+#else
+    QSKIP("denies a file's attributes the Windows way");
+#endif
+  }
+
   // The daemon has one bandwidth limit for every job on it and ignores a
   // per-job one, so a task with its own limit runs as its own rclone, and
   // the card says why it has no live progress.
@@ -2557,6 +2607,19 @@ private:
                            QDir::toNativeSeparators(path).utf16()),
                        GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
+  }
+#endif
+
+#ifdef Q_OS_WIN
+  // Denies everyone writing the file's attributes, or takes that back, so
+  // rclone can read the file but can't set its modification time.
+  static bool denyWriteAttributes(const QString &path, bool deny) {
+    const QStringList args =
+        deny ? QStringList{QDir::toNativeSeparators(path), "/deny",
+                           "*S-1-1-0:(WA)"}
+             : QStringList{QDir::toNativeSeparators(path), "/remove:d",
+                           "*S-1-1-0"};
+    return QProcess::execute("icacls", args) == 0;
   }
 #endif
 
