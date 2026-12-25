@@ -311,7 +311,7 @@ private slots:
       task.checkFirst = true;
       task.trackRenames = true;
       task.orderBy = inplace ? "modtime,ascending" : "size,descending";
-      task.maxDuration = inplace ? "1.5d" : "1h30m";
+      task.maxDuration = inplace ? "36h" : "1h30m";
       task.maxTransfer = "10G";
       task.cutoffMode = inplace ? "cautious" : "soft";
       task.partialSuffix = ".part";

@@ -26,19 +26,6 @@ struct TransferDialog::EfficiencyControls {
   QCheckBox *inplace = nullptr;
 };
 
-namespace {
-// rclone's fs.Duration: off, a Go duration (1h30m), or a number of seconds
-// or of d, w, M or y (1.5d).
-bool RcloneReadsDuration(const QString &text) {
-  qint64 nanoseconds = 0;
-  static const QRegularExpression kAge(
-      QStringLiteral("^[+-]?(\\d+\\.?\\d*|\\.\\d+)[dwMy]?$"));
-  return text == QLatin1String("off") ||
-         RcloneNumber::ParseGoDuration(text, &nanoseconds) ||
-         kAge.match(text).hasMatch();
-}
-} // namespace
-
 TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                                const QString &remote, const QDir &path,
                                bool isFolder, QWidget *parent, JobOptions *task,
@@ -669,8 +656,9 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     e.maxDuration = new QLineEdit(group);
     e.maxDuration->setPlaceholderText("No limit, or 1h30m or 8h");
     describeField(e.maxDuration, "Stop after this long",
-             "rclone --max-duration. No new file starts after this long. A "
-             "plain number is seconds. Add s, m, h, d, w, M or y.");
+             "rclone --max-duration. No new file starts after this long. "
+             "Write it in hours, minutes or seconds, such as 36h or 1h30m. "
+             "This flag takes no days.");
     e.maxTransfer = new QLineEdit(group);
     e.maxTransfer->setPlaceholderText("No limit, or 750G");
     describeField(e.maxTransfer, "Stop after this much data",
@@ -1991,11 +1979,15 @@ bool TransferDialog::checkMoreDestinations(bool saving) {
 }
 
 bool TransferDialog::checkEfficiency() {
+  // --max-duration is a plain time.Duration in rclone, not the fs.Duration
+  // that takes 1d or a bare number of seconds.
   const QString duration = mEfficiency->maxDuration->text().trimmed();
-  if (!duration.isEmpty() && !RcloneReadsDuration(duration)) {
+  qint64 nanoseconds = 0;
+  if (!duration.isEmpty() &&
+      !RcloneNumber::ParseGoDuration(duration, &nanoseconds)) {
     showValidation(mEfficiency->maxDuration,
                    QStringLiteral("rclone won't accept \"%1\" as a time "
-                                  "limit. Use something like 90m, 8h or 1d.")
+                                  "limit. Use something like 90m, 8h or 36h.")
                        .arg(duration));
     return false;
   }
