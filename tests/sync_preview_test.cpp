@@ -1243,6 +1243,58 @@ private slots:
     QVERIFY(!SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty());
   }
 
+  // The summary warns about a cap of 0 where the real run stops at it, and
+  // nowhere else.
+  void aMoveThatOnlyRenamesHasNoCapWarning_data() {
+    QTest::addColumn<QString>("dest");
+    QTest::newRow("a missing local folder") << "@B/more/new";
+    QTest::newRow("a local folder with an older copy") << "@B/dst";
+    QTest::newRow("a memory remote") << ":memory:";
+  }
+
+  void aMoveThatOnlyRenamesHasNoCapWarning() {
+    QFETCH(QString, dest);
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir root(dir.path());
+    QVERIFY(root.mkpath("src") && root.mkpath("dst"));
+    for (const QString &name :
+         QStringList{"rclone.conf", "src/a.txt", "dst/a.txt"}) {
+      QFile file(root.filePath(name));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      // Sizes that differ, since both can get the same modification time.
+      file.write(name == "src/a.txt" ? "new" : name == "dst/a.txt" ? "older" : "");
+    }
+    dest.replace("@B", root.path());
+    const QString source = root.filePath("src");
+    const QStringList head{"--config", root.filePath("rclone.conf"), "move"};
+    const QStringList run{"move", source, dest};
+    QProcess check;
+    check.setProcessChannelMode(QProcess::MergedChannels);
+    check.start(rclone,
+                head + SyncPreview::DryRunExtras(SyncPreview::Command::Move,
+                                                 run) +
+                    QStringList{"--dry-run", "--use-json-log", source, dest});
+    QVERIFY(check.waitForFinished(60000));
+    const Summary summary =
+        Parse(check.readAll(), 20, SyncPreview::Command::Move);
+    QCOMPARE(summary.moved, 1);
+    const bool warns =
+        !SyncPreview::MoveOnlyRenames(source, dest) &&
+        !SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty();
+
+    QProcess real;
+    real.setProcessChannelMode(QProcess::MergedChannels);
+    real.start(rclone, head + QStringList{"--max-delete", "0", source, dest});
+    QVERIFY(real.waitForFinished(60000));
+    const QByteArray log = real.readAll();
+    QVERIFY2(warns == (real.exitCode() != 0), log.constData());
+  }
+
   // The text for a run that deletes nothing names each kind of move in it.
   void explainsWhatCanCountWhenNothingIsDeleted() {
     Summary replaced;

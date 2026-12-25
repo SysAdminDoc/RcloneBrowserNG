@@ -933,6 +933,16 @@ private slots:
              qPrintable(outcome.labels.join('\n')));
     QVERIFY(QFileInfo::exists(dir.filePath("src/a.txt")));
 
+    // Into a folder that isn't there yet it only renames, which no cap
+    // counts, so it runs at once.
+    PreviewOutcome renaming;
+    acceptTransfer(dir.filePath("src"), dir.filePath("new"), "rbMove",
+                   "--max-delete 0", false, renaming);
+    if (QTest::currentTestFailed()) {
+      return;
+    }
+    QVERIFY2(renaming.atOnce, qPrintable(renaming.title));
+
     TransferDialog dialog(false, false, "remote", QDir(), true);
     dialog.findChild<QRadioButton *>("rbMove")->setChecked(true);
     const QString tip =

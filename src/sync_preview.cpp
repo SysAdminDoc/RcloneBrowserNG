@@ -424,6 +424,32 @@ QStringList DryRunExtras(Command command,
           QStringLiteral(".rclone-browser-ng-dry-run-matches-nothing")};
 }
 
+bool MoveOnlyRenames(const QString &source, const QString &dest) {
+  for (const QString &path : {source, dest}) {
+    const ConnectionString::Parsed parsed = ConnectionString::Parse(path);
+    if (!parsed.valid || !parsed.name.isEmpty()) {
+      return false; // not a plain local path
+    }
+  }
+  const QFileInfo target(dest);
+  if (target.exists() || target.isSymLink()) {
+    return false;
+  }
+  // rclone makes the missing parents, so the closest one that's there says
+  // which drive the files land on.
+  QString above = target.absolutePath();
+  while (!QFileInfo::exists(above)) {
+    const QString next = QFileInfo(above).absolutePath();
+    if (next == above) {
+      return false;
+    }
+    above = next;
+  }
+  const QStorageInfo from(QFileInfo(source).canonicalFilePath());
+  const QStorageInfo to(QFileInfo(above).canonicalFilePath());
+  return from.isValid() && to.isValid() && from.device() == to.device();
+}
+
 QProcessEnvironment DryRunEnvironment(QProcessEnvironment environment,
                                       Command command,
                                       const QJsonObject &config) {

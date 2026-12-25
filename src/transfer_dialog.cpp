@@ -1401,10 +1401,14 @@ void TransferDialog::acceptWithDeletionPreview() {
   // Copy and Move get the check for a delete cap in the extra or default
   // options. A Move deletes a file it replaces and counts it, and either can
   // delete an older copy in the backup, so a cap can stop them partway
-  // (measured on v1.76.1).
+  // (measured on v1.76.1). A Move that only renames files can't reach one.
   const JobOptions::DeleteCaps givenCaps = JobOptions::DeleteCapsIn(given);
+  const JobOptions *job = getJobOptions();
   const bool capped = previewed != SyncPreview::Command::Bisync &&
-                      (givenCaps.count >= 0 || givenCaps.bytes >= 0);
+                      (givenCaps.count >= 0 || givenCaps.bytes >= 0) &&
+                      (previewed != SyncPreview::Command::Move ||
+                       remoteDaemon ||
+                       !SyncPreview::MoveOnlyRenames(job->source, job->dest));
   if (!wouldDeleteAtDestination() && !capped) {
     accept();
     return;

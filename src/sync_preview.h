@@ -70,6 +70,13 @@ QStringList EffectiveArguments(const QStringList &arguments,
 QStringList DryRunExtras(Command command,
                          const QStringList &effectiveArguments);
 
+// Whether a Move only renames files on one local drive, into a folder that
+// isn't there yet. It replaces nothing and copies nothing, so no delete cap
+// can stop it (measured on v1.76.1: --max-delete 0 let it through, and
+// stopped the same Move into a folder with an older copy or to a memory
+// remote).
+bool MoveOnlyRenames(const QString &source, const QString &dest);
+
 // The dry run's environment. Its arguments leave the caps out, except a
 // bisync's (JobOptions::DryRunArguments), and so does this, or an
 // RCLONE_MAX_DELETE would stop the check partway. A cap in a section of
