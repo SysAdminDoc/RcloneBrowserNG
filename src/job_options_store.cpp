@@ -426,7 +426,22 @@ QString UnprotectJobOptionSensitiveValue(const QString &value) {
 }
 
 namespace {
-QJsonObject jobOptionsToJson(const JobOptions &jo) {
+// Version 2 keeps a task's destinations as one ordered list, "dests", so a
+// task can fan out to several. Version 1 has the single "dest" and reads as
+// a list of one. A file with no task that fans out is still written as
+// version 1, which every older build opens.
+constexpr int kStoreVersion = 2;
+
+int StoreVersionFor(const QList<JobOptions *> &tasks) {
+  for (const JobOptions *jo : tasks) {
+    if (!jo->moreDests.isEmpty()) {
+      return kStoreVersion;
+    }
+  }
+  return 1;
+}
+
+QJsonObject jobOptionsToJson(const JobOptions &jo, int version) {
   QJsonObject obj;
   obj["description"] = jo.description;
   obj["jobType"] = static_cast<int>(jo.jobType);
@@ -456,7 +471,13 @@ QJsonObject jobOptionsToJson(const JobOptions &jo) {
   obj["excluded"] = jo.excluded;
   obj["extra"] = jo.extra;
   obj["source"] = jo.source;
-  obj["dest"] = jo.dest;
+  if (version >= 2) {
+    QStringList dests{jo.dest};
+    dests << jo.moreDests;
+    obj["dests"] = QJsonArray::fromStringList(dests);
+  } else {
+    obj["dest"] = jo.dest;
+  }
   obj["isFolder"] = jo.isFolder;
   obj["uniqueId"] = jo.uniqueId.toString();
   obj["DriveSharedWithMe"] = jo.DriveSharedWithMe;
@@ -527,7 +548,18 @@ JobOptions *jobOptionsFromJson(const QJsonObject &obj) {
   jo->excluded = obj["excluded"].toString();
   jo->extra = obj["extra"].toString();
   jo->source = obj["source"].toString();
-  jo->dest = obj["dest"].toString();
+  const QJsonArray dests = obj["dests"].toArray();
+  if (dests.isEmpty()) {
+    jo->dest = obj["dest"].toString(); // version 1
+  } else {
+    jo->dest = dests.first().toString();
+    for (qsizetype i = 1; i < dests.size(); ++i) {
+      const QString more = dests.at(i).toString().trimmed();
+      if (!more.isEmpty()) {
+        jo->moreDests << more;
+      }
+    }
+  }
   jo->isFolder = obj["isFolder"].toBool();
   jo->uniqueId = QUuid::fromString(obj["uniqueId"].toString());
   if (jo->uniqueId.isNull())
@@ -582,10 +614,11 @@ JobOptionsStoreLoadResult ReadJobOptionsStoreJson(QIODevice *device) {
   }
   QJsonObject root = doc.object();
   int version = root["version"].toInt(0);
-  if (version > 1) {
+  if (version > kStoreVersion) {
     result.error = QString("JSON task store schema version %1 is newer than "
-                           "supported (1); upgrade Rclone Browser NG")
-                       .arg(version);
+                           "supported (%2); upgrade Rclone Browser NG")
+                       .arg(version)
+                       .arg(kStoreVersion);
     return result;
   }
   const QJsonValue tasksValue = root.value("tasks");
@@ -609,12 +642,13 @@ JobOptionsStoreLoadResult ReadJobOptionsStoreJson(QIODevice *device) {
 bool WriteJobOptionsStoreJson(QIODevice *device,
                               const QList<JobOptions *> &tasks,
                               QString *error) {
+  const int version = StoreVersionFor(tasks);
   QJsonArray arr;
   for (const JobOptions *jo : tasks) {
-    arr.append(jobOptionsToJson(*jo));
+    arr.append(jobOptionsToJson(*jo, version));
   }
   QJsonObject root;
-  root["version"] = 1;
+  root["version"] = version;
   root["tasks"] = arr;
   QJsonDocument doc(root);
   QByteArray data = doc.toJson(QJsonDocument::Indented);
@@ -628,9 +662,10 @@ bool WriteJobOptionsStoreJson(QIODevice *device,
 
 bool WriteTaskExport(QIODevice *device, const QList<JobOptions *> &tasks,
                      QString *error) {
+  const int version = StoreVersionFor(tasks);
   QJsonArray arr;
   for (const JobOptions *jo : tasks) {
-    QJsonObject obj = jobOptionsToJson(*jo);
+    QJsonObject obj = jobOptionsToJson(*jo, version);
     for (const char *key :
          {"heartbeatUrl", "preCommand", "postCommand", "webhookUrl"}) {
       obj.remove(QLatin1String(key));
@@ -639,7 +674,7 @@ bool WriteTaskExport(QIODevice *device, const QList<JobOptions *> &tasks,
     arr.append(obj);
   }
   QJsonObject root;
-  root["version"] = 1;
+  root["version"] = version;
   root["tasks"] = arr;
   const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Indented);
   if (device->write(data) != data.size()) {
@@ -684,7 +719,7 @@ QStringList UnknownTaskRemotes(const QList<JobOptions *> &tasks,
                                const QStringList &known) {
   QStringList unknown;
   for (const JobOptions *jo : tasks) {
-    for (const QString &path : {jo->source, jo->dest}) {
+    for (const QString &path : QStringList{jo->source, jo->dest} + jo->moreDests) {
       const QString name = TaskRemoteName(path);
       if (!name.isEmpty() && !known.contains(name) &&
           !unknown.contains(name)) {
@@ -709,6 +744,9 @@ void RenameTaskRemotes(const QList<JobOptions *> &tasks,
   for (JobOptions *jo : tasks) {
     jo->source = renamed(jo->source);
     jo->dest = renamed(jo->dest);
+    for (QString &more : jo->moreDests) {
+      more = renamed(more);
+    }
   }
 }
 

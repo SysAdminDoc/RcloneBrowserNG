@@ -356,9 +356,10 @@ int main(int argc, char *argv[]) {
     // The task's own options, as history shows them for a run in the app.
     // The snapshot path replaces the source in the run's copy only: the
     // shadow copy is gone afterwards, and Restart needs the real source.
-    const QStringList taskOptions = found->getOptions();
+    QStringList taskOptions = found->getOptions();
     QStringList options = taskOptions;
-    const QDateTime startedAt = QDateTime::currentDateTimeUtc();
+    QString recordDest = found->dest;
+    QDateTime startedAt = QDateTime::currentDateTimeUtc();
     // The same history entry and notifications a run inside the app gets,
     // so a scheduled run that failed, or never started, doesn't go
     // unnoticed.
@@ -369,7 +370,7 @@ int main(int argc, char *argv[]) {
       entry.finishedAt = QDateTime::currentDateTimeUtc();
       entry.name = taskName;
       entry.source = found->source;
-      entry.dest = found->dest;
+      entry.dest = recordDest;
       entry.success = success;
       entry.exitCode = exitCode;
       entry.statusLabel = label;
@@ -421,77 +422,97 @@ int main(int argc, char *argv[]) {
                           .arg(taskName, globalProblem));
       }
     }
-    // Deleting the session ends the snapshot, on every way out of here.
-    std::unique_ptr<VssSession> snapshot;
-    if (found->snapshotApplies()) {
-      QString snapshotError;
-      bool snapshotDone = false;
-      QEventLoop wait;
-      VssSession::Begin(found->source, &app,
-                        [&](VssSession *session, const QString &error) {
-                          snapshot.reset(session);
-                          snapshotError = error;
-                          snapshotDone = true;
-                          wait.quit();
-                        });
-      // Begin answers straight away when the source can't be snapshotted.
-      if (!snapshotDone) {
-        wait.exec();
+    // A task that fans out runs one rclone per destination, in order, each
+    // with its own history row and notifications. The run exits with the
+    // first failing destination's code.
+    int runExit = 0;
+    for (const QString &legDest : found->destinations()) {
+      const JobOptions leg = found->forDestination(legDest);
+      taskOptions = leg.getOptions();
+      options = taskOptions;
+      recordDest = legDest;
+      startedAt = QDateTime::currentDateTimeUtc();
+      // Deleting the session ends the snapshot, on every way out of here.
+      std::unique_ptr<VssSession> snapshot;
+      if (found->snapshotApplies()) {
+        QString snapshotError;
+        bool snapshotDone = false;
+        QEventLoop wait;
+        VssSession::Begin(found->source, &app,
+                          [&](VssSession *session, const QString &error) {
+                            snapshot.reset(session);
+                            snapshotError = error;
+                            snapshotDone = true;
+                            wait.quit();
+                          });
+        // Begin answers straight away when the source can't be snapshotted.
+        if (!snapshotDone) {
+          wait.exec();
+        }
+        if (!snapshot) {
+          const int failed =
+              fail("Snapshot failed", "the snapshot failed. " + snapshotError);
+          runExit = runExit != 0 ? runExit : failed;
+          continue;
+        }
+        options = VssSnapshot::WithSource(options,
+                                          snapshot->pathFor(found->source));
       }
-      if (!snapshot) {
-        return fail("Snapshot failed", "the snapshot failed. " + snapshotError);
+      const QStringList args = GetRcloneConf() + options;
+      QProcess proc;
+      // rclone logs to stderr. It still reaches the scheduler's console, and
+      // passing through here lets the run tell a --max-delete stop from any
+      // other exit 7.
+      proc.setProcessChannelMode(QProcess::ForwardedOutputChannel);
+      bool deleteCapHit = false;
+      QByteArray partialLine;
+      QObject::connect(&proc, &QProcess::readyReadStandardError, &proc, [&]() {
+        const QByteArray chunk = proc.readAllStandardError();
+        std::fwrite(chunk.constData(), 1, static_cast<size_t>(chunk.size()),
+                    stderr);
+        std::fflush(stderr);
+        partialLine += chunk;
+        qsizetype newline;
+        while ((newline = partialLine.indexOf('\n')) >= 0) {
+          deleteCapHit = deleteCapHit ||
+                         RcloneExitCode::IsDeleteCapError(
+                             QString::fromUtf8(partialLine.left(newline)));
+          partialLine.remove(0, newline + 1);
+        }
+      });
+      UseRclonePassword(&proc);
+      proc.start(rclone, args);
+      if (!proc.waitForStarted(-1)) {
+        const int failed =
+            fail("Didn't start",
+                 QString("%1 (%2)").arg(proc.errorString(), rclone));
+        runExit = runExit != 0 ? runExit : failed;
+        continue;
       }
-      options = VssSnapshot::WithSource(options,
-                                        snapshot->pathFor(found->source));
-    }
-    const QStringList args = GetRcloneConf() + options;
-    QProcess proc;
-    // rclone logs to stderr. It still reaches the scheduler's console, and
-    // passing through here lets the run tell a --max-delete stop from any
-    // other exit 7.
-    proc.setProcessChannelMode(QProcess::ForwardedOutputChannel);
-    bool deleteCapHit = false;
-    QByteArray partialLine;
-    QObject::connect(&proc, &QProcess::readyReadStandardError, &proc, [&]() {
-      const QByteArray chunk = proc.readAllStandardError();
-      std::fwrite(chunk.constData(), 1, static_cast<size_t>(chunk.size()),
-                  stderr);
-      std::fflush(stderr);
-      partialLine += chunk;
-      qsizetype newline;
-      while ((newline = partialLine.indexOf('\n')) >= 0) {
-        deleteCapHit = deleteCapHit ||
-                       RcloneExitCode::IsDeleteCapError(
-                           QString::fromUtf8(partialLine.left(newline)));
-        partialLine.remove(0, newline + 1);
+      proc.waitForFinished(-1);
+      deleteCapHit = deleteCapHit ||
+                     RcloneExitCode::IsDeleteCapError(
+                         QString::fromUtf8(partialLine + proc.readAllStandardError()));
+      const bool crashed = proc.exitStatus() != QProcess::NormalExit;
+      const int exitCode = crashed ? 1 : proc.exitCode();
+      const RcloneExitCode::ProcessOutcome outcome =
+          RcloneExitCode::DescribeProcess(exitCode, crashed, false,
+                                          deleteCapHit);
+      QString finishedMessage =
+          QString("The scheduled run of \"%1\" finished, rclone exit code %2.")
+              .arg(taskName)
+              .arg(exitCode);
+      if (!outcome.success) {
+        finishedMessage += QString(" %1.").arg(outcome.name);
       }
-    });
-    UseRclonePassword(&proc);
-    proc.start(rclone, args);
-    if (!proc.waitForStarted(-1)) {
-      return fail("Didn't start",
-                  QString("%1 (%2)").arg(proc.errorString(), rclone));
+      AppLog::Write(exitCode == 0 ? AppLog::Level::Info : AppLog::Level::Error,
+                    "schedule", finishedMessage);
+      record(outcome.success, exitCode, outcome.name, QString());
+      if (runExit == 0) {
+        runExit = exitCode;
+      }
     }
-    proc.waitForFinished(-1);
-    deleteCapHit = deleteCapHit ||
-                   RcloneExitCode::IsDeleteCapError(
-                       QString::fromUtf8(partialLine + proc.readAllStandardError()));
-    const bool crashed = proc.exitStatus() != QProcess::NormalExit;
-    const int exitCode = crashed ? 1 : proc.exitCode();
-    const RcloneExitCode::ProcessOutcome outcome =
-        RcloneExitCode::DescribeProcess(exitCode, crashed, false,
-                                        deleteCapHit);
-    QString finishedMessage =
-        QString("The scheduled run of \"%1\" finished, rclone exit code %2.")
-            .arg(taskName)
-            .arg(exitCode);
-    if (!outcome.success) {
-      finishedMessage += QString(" %1.").arg(outcome.name);
-    }
-    AppLog::Write(exitCode == 0 ? AppLog::Level::Info : AppLog::Level::Error,
-                  "schedule", finishedMessage);
-    record(outcome.success, exitCode, outcome.name, QString());
-    return exitCode;
+    return runExit;
   }
 
   if (app.arguments().contains("--list-tasks")) {

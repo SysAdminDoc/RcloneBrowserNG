@@ -1621,13 +1621,17 @@ MainWindow::MainWindow(bool initializeRuntime)
     if (!item || !item->GetData())
       return;
     JobOptions *jo = item->GetData();
-    QStringList cmd;
-    cmd << QDir::toNativeSeparators(GetRclone());
-    cmd << GetRcloneConf();
-    // Run outside the app, so the status bar Limit is its own flag.
-    cmd << jo->getCommandLineOptions();
-    QGuiApplication::clipboard()->setText(
-        ShellQuote::CommandLine(cmd, ShellQuote::Native()));
+    // One line per destination for a task that fans out.
+    QStringList lines;
+    for (const QString &legDest : jo->destinations()) {
+      QStringList cmd;
+      cmd << QDir::toNativeSeparators(GetRclone());
+      cmd << GetRcloneConf();
+      // Run outside the app, so the status bar Limit is its own flag.
+      cmd << jo->forDestination(legDest).getCommandLineOptions();
+      lines << ShellQuote::CommandLine(cmd, ShellQuote::Native());
+    }
+    QGuiApplication::clipboard()->setText(lines.join(QChar('\n')));
   });
 
   ui.tasksListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1663,10 +1667,14 @@ MainWindow::MainWindow(bool initializeRuntime)
           return;
 
         JobOptions *jo = item->GetData();
-        QStringList cmd;
-        cmd << QDir::toNativeSeparators(GetRclone());
-        cmd << GetRcloneConf();
-        cmd << jo->getCommandLineOptions();
+        QList<QStringList> commands;
+        for (const QString &legDest : jo->destinations()) {
+          QStringList cmd;
+          cmd << QDir::toNativeSeparators(GetRclone());
+          cmd << GetRcloneConf();
+          cmd << jo->forDestination(legDest).getCommandLineOptions();
+          commands << cmd;
+        }
 
 #ifdef Q_OS_WIN
         QString filter = "PowerShell (*.ps1);;Batch (*.bat);;All (*)";
@@ -1706,7 +1714,7 @@ MainWindow::MainWindow(bool initializeRuntime)
           // system code page, which breaks names outside it.
           out.setGenerateByteOrderMark(true);
         }
-        out << ShellQuote::Script(cmd, shell);
+        out << ShellQuote::ScriptOf(commands, shell);
       });
 
   QObject::connect(ui.buttonDeleteTask, &QPushButton::clicked, this, [=]() {
@@ -4433,7 +4441,7 @@ void MainWindow::listTasks() {
     item->setToolTip(QString("%1 %2%3\n%4 -> %5")
                          .arg(direction, operation,
                               jo->watchFolder ? " (watching)" : QString(),
-                              jo->source, jo->dest));
+                              jo->source, jo->destinations().join(", ")));
     item->setSizeHint(QSize(0, 44));
     ui.tasksListWidget->addItem(item);
   }
@@ -4498,7 +4506,14 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
 
   // A dry run leaves the delete cap off so it lists every delete, and so a
   // capped preview can't report "Stopped by delete cap" for nothing deleted.
-  QStringList args = dryrun ? jo->getPreviewOptions() : jo->getOptions();
+  // A task that fans out runs one job per destination, each with its own
+  // card and history row. The pre-job command runs once, before them all.
+  QList<QPair<QString, QStringList>> legs;
+  for (const QString &legDest : jo->destinations()) {
+    const JobOptions leg = jo->forDestination(legDest);
+    legs.append({legDest,
+                 dryrun ? leg.getPreviewOptions() : leg.getOptions()});
+  }
   QString heartbeatUrl = jo->heartbeatUrl;
   QString postCommand = jo->postCommand;
   QString webhookUrl = jo->webhookUrl;
@@ -4506,14 +4521,13 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
   QString backupDirTemplate = jo->backupDir;
   int backupRetainCount = dryrun ? 0 : jo->backupRetainCount;
   QString source = jo->source;
-  QString dest = jo->dest;
   QString message = QString("%1 %2").arg(jo->operation).arg(source);
   bool verifyAfter = jo->verifyAfterTransfer && !dryrun &&
                      (jo->operation == JobOptions::Copy ||
                       jo->operation == JobOptions::Sync);
   const bool snapshot = jo->snapshotApplies() && !dryrun;
 
-  auto launchTransfer = [=]() {
+  auto launchOne = [=](const QString &dest, const QStringList &args) {
   if (verifyAfter || snapshot || RemoteDaemon::IsEnabled()) {
     // Only the process route runs the check afterwards and reads through
     // a snapshot. With a remote rclone it hands the job to that daemon
@@ -4583,6 +4597,11 @@ void MainWindow::runJobOptions(JobOptions *jo, bool dryrun, bool confirmSync) {
     addTransfer(message, source, dest, args, backupDirTemplate,
                 backupRetainCount);
   }
+  };
+  auto launchTransfer = [=]() {
+    for (const auto &leg : legs) {
+      launchOne(leg.first, leg.second);
+    }
   };
 
   bool hasShellHooks =

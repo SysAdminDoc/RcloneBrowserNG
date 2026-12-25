@@ -271,6 +271,27 @@ QStringList JobOptions::getCommandLineOptions() const {
   return buildOptions(true);
 }
 
+QStringList JobOptions::destinations() const {
+  QStringList all{dest};
+  if (operation != Copy && operation != Sync) {
+    return all;
+  }
+  for (const QString &more : moreDests) {
+    const QString trimmed = more.trimmed();
+    if (!trimmed.isEmpty() && !all.contains(trimmed)) {
+      all << trimmed;
+    }
+  }
+  return all;
+}
+
+JobOptions JobOptions::forDestination(const QString &destination) const {
+  JobOptions leg = *this;
+  leg.dest = destination;
+  leg.moreDests.clear();
+  return leg;
+}
+
 QStringList JobOptions::buildOptions(bool withGlobalLimit) const {
   QStringList list;
 

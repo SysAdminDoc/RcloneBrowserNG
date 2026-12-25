@@ -276,6 +276,42 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                    &TransferDialog::refreshMetadataOption);
   refreshMetadataOption();
 
+  // A saved Copy or Sync task can go to more destinations than the one
+  // above. Unnamed, so one task's list never becomes the next one's default.
+  {
+    auto *label = new QLabel("Also to:", ui.pathGroup);
+    mMoreDests = new QPlainTextEdit(ui.pathGroup);
+    mMoreDests->setPlaceholderText(
+        "More destinations for a saved task, one per line");
+    mMoreDests->setAccessibleName("More destinations");
+    const QString tip =
+        "A saved Copy or Sync task runs once for each destination here, "
+        "after the one above, with the same source and options. Each run "
+        "gets its own job card and history row, and the post-job command, "
+        "heartbeat and webhook go with each one.";
+    mMoreDests->setToolTip(tip);
+    mMoreDests->setAccessibleDescription(tip);
+    mMoreDests->setTabChangesFocus(true);
+    mMoreDests->setFixedHeight(mMoreDests->fontMetrics().lineSpacing() * 3 +
+                               12);
+    label->setBuddy(mMoreDests);
+    const int row = ui.gridLayout_3->rowCount();
+    ui.gridLayout_3->addWidget(label, row, 0);
+    ui.gridLayout_3->addWidget(mMoreDests, row, 1, 1, 2);
+    // A Move empties the source after the first run, and a Bisync writes
+    // back to it, so only Copy and Sync fan out.
+    const auto refresh = [this, label]() {
+      const bool fansOut = ui.rbCopy->isChecked() || ui.rbSync->isChecked();
+      mMoreDests->setEnabled(fansOut);
+      label->setEnabled(fansOut);
+    };
+    QObject::connect(ui.rbCopy, &QRadioButton::toggled, this, refresh);
+    QObject::connect(ui.rbSync, &QRadioButton::toggled, this, refresh);
+    QObject::connect(mMoreDests, &QPlainTextEdit::textChanged, this,
+                     &TransferDialog::clearValidation);
+    refresh();
+  }
+
   auto *presetCombo = ui.cbPreset;
   presetCombo->addItem("Custom");
   presetCombo->addItem("Default (4 transfers, 8 checkers)");
@@ -908,7 +944,8 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
       showValidation(ui.textDest, "Saved tasks need a destination path.");
       return;
     }
-    if (!checkBandwidth(true) || !checkEfficiency()) {
+    if (!checkBandwidth(true) || !checkEfficiency() ||
+        !checkMoreDestinations(true)) {
       return;
     }
     JobOptions *jobo = getJobOptions();
@@ -1908,6 +1945,49 @@ void TransferDialog::clearValidation() {
     UiPolish::SetFieldState(mEfficiency->maxDuration, QString());
     UiPolish::SetFieldState(mEfficiency->maxTransfer, QString());
   }
+  if (mMoreDests) {
+    UiPolish::SetFieldState(mMoreDests, QString());
+  }
+}
+
+QStringList TransferDialog::moreDestinations() const {
+  QStringList more;
+  for (const QString &line : mMoreDests->toPlainText().split(QChar('\n'))) {
+    const QString trimmed = line.trimmed();
+    if (!trimmed.isEmpty()) {
+      more << trimmed;
+    }
+  }
+  return more;
+}
+
+bool TransferDialog::checkMoreDestinations(bool saving) {
+  const QStringList more = moreDestinations();
+  if (more.isEmpty() || !mMoreDests->isEnabled()) {
+    return true;
+  }
+  if (!saving) {
+    showValidation(mMoreDests,
+                   "More destinations run from a saved task. Save this as a "
+                   "task, then run it from the task list.");
+    return false;
+  }
+  // rclone only takes a backup folder on the same remote as the
+  // destination, so that run would fail before it started.
+  const QString backup = mBackupDir ? mBackupDir->text().trimmed() : QString();
+  if (!backup.isEmpty()) {
+    for (const QString &destination : more) {
+      if (TaskRemoteName(destination) != TaskRemoteName(backup)) {
+        showValidation(
+            mMoreDests,
+            QString("rclone keeps a backup folder on the same remote as the "
+                    "destination, so %1 can't use %2.")
+                .arg(destination, backup));
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 bool TransferDialog::checkEfficiency() {
@@ -2069,6 +2149,7 @@ JobOptions *TransferDialog::getJobOptions() {
 
   mJobOptions->source = ui.textSource->text();
   mJobOptions->dest = ui.textDest->text();
+  mJobOptions->moreDests = moreDestinations();
   mJobOptions->isFolder = mIsFolder;
 
   mJobOptions->description = ui.textDescription->text();
@@ -2174,6 +2255,7 @@ void TransferDialog::putJobOptions() {
 
   ui.textSource->setText(mJobOptions->source);
   ui.textDest->setText(mJobOptions->dest);
+  mMoreDests->setPlainText(mJobOptions->moreDests.join(QChar('\n')));
   ui.textDescription->setText(mJobOptions->description);
   // DDBB
   ui.checkisDriveSharedWithMe->setChecked(mJobOptions->DriveSharedWithMe);
@@ -2236,7 +2318,8 @@ void TransferDialog::done(int r) {
         return;
       }
     }
-    if (!checkBandwidth(true) || !checkEfficiency()) {
+    if (!checkBandwidth(true) || !checkEfficiency() ||
+        !checkMoreDestinations(mIsEditMode)) {
       return;
     }
   }

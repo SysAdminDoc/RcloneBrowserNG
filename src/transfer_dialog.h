@@ -100,6 +100,11 @@ private:
   // The two backends the last metadata check asked about, so an answer that
   // arrives after the paths changed is dropped.
   QString mMetadataProbe;
+  // A saved Copy or Sync task's other destinations, one per line.
+  QPlainTextEdit *mMoreDests = nullptr;
+  QStringList moreDestinations() const;
+  // Refuses other destinations a run can't use and says why.
+  bool checkMoreDestinations(bool saving);
 
   bool mIsDownload;
   bool mDryRun = false;

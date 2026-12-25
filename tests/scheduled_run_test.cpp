@@ -204,10 +204,19 @@ private slots:
     oldLimit["dest"] = mDir.filePath("old-limit-dst");
     oldLimit["bandwidth"] = "0800,1M";
     oldLimit["uniqueId"] = "{6f1c2a3e-3333-4222-8333-944455556666}";
+    // A copy to three destinations, which is what takes the store to version
+    // 2. The tasks above keep the version 1 "dest".
+    QJsonObject fanOut = task;
+    fanOut.remove("dest");
+    fanOut["description"] = "Fan Out";
+    fanOut["dests"] = QJsonArray{mDir.filePath("fan-1"), mDir.filePath("fan-2"),
+                                 mDir.filePath("fan-3")};
+    fanOut["uniqueId"] = "{6f1c2a3e-4444-4222-8333-944455556666}";
     writeFile(mDataDir + "/tasks.json",
-              QJsonDocument(
-                  QJsonObject{{"version", 1},
-                              {"tasks", QJsonArray{task, guarded, oldLimit}}})
+              QJsonDocument(QJsonObject{
+                                {"version", 2},
+                                {"tasks", QJsonArray{task, guarded, oldLimit,
+                                                     fanOut}}})
                   .toJson());
   }
 
@@ -246,6 +255,27 @@ private slots:
     QVERIFY(QFileInfo::exists(dst() + "/a.txt"));
     QVERIFY(QFileInfo::exists(dst() + "/sub/b.txt"));
     QVERIFY(guiStillUp);
+  }
+
+  // One rclone per destination, in the saved order, and a history row for
+  // each one.
+  void aTaskThatFansOutCopiesToEveryDestination() {
+    QVERIFY2(runTask("Fan Out") == 0, qPrintable(logText()));
+    QStringList recorded;
+    for (const QJsonValue &value : historyEntries()) {
+      const QJsonObject entry = value.toObject();
+      if (entry.value("name").toString() == "Fan Out") {
+        QVERIFY(entry.value("success").toBool());
+        recorded << entry.value("dest").toString();
+      }
+    }
+    const QStringList dests{mDir.filePath("fan-1"), mDir.filePath("fan-2"),
+                            mDir.filePath("fan-3")};
+    for (const QString &dest : dests) {
+      QVERIFY2(QFileInfo::exists(dest + "/a.txt"), qPrintable(dest));
+      QVERIFY2(QFileInfo::exists(dest + "/sub/b.txt"), qPrintable(dest));
+    }
+    QCOMPARE(recorded, dests);
   }
 
   void reportsARcloneThatWontStart() {

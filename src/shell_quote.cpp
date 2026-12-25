@@ -264,24 +264,36 @@ QString CommandLine(const QStringList &command, Shell shell) {
 }
 
 QString Script(const QStringList &command, Shell shell) {
-  const QString line = CommandLine(command, shell);
+  return ScriptOf(QList<QStringList>{command}, shell);
+}
+
+QString ScriptOf(const QList<QStringList> &commands, Shell shell) {
+  QString lines;
   switch (shell) {
   case Shell::Posix:
-    return QStringLiteral("#!/bin/sh\n") + line + '\n';
+    for (const QStringList &command : commands) {
+      lines += CommandLine(command, shell) + '\n';
+    }
+    return QStringLiteral("#!/bin/sh\n") + lines;
   case Shell::PowerShell:
-    return line + QStringLiteral("\r\n");
+    for (const QStringList &command : commands) {
+      lines += CommandLine(command, shell) + QStringLiteral("\r\n");
+    }
+    return lines;
   case Shell::CmdPrompt:
   case Shell::Batch:
     break;
   }
-  const QString batchLine = CommandLine(command, Shell::Batch);
+  for (const QStringList &command : commands) {
+    lines += CommandLine(command, Shell::Batch) + QStringLiteral("\r\n");
+  }
   QString out = QStringLiteral("@echo off\r\n");
-  if (!isAscii(batchLine)) {
+  if (!isAscii(lines)) {
     // A .bat is read in the console's code page. The file is written as
-    // UTF-8, so say so before the line that holds the names.
+    // UTF-8, so say so before the lines that hold the names.
     out += QStringLiteral("chcp 65001 >nul\r\n");
   }
-  return out + batchLine + QStringLiteral("\r\npause\r\n");
+  return out + lines + QStringLiteral("pause\r\n");
 }
 
 } // namespace ShellQuote

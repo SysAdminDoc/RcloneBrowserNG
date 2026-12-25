@@ -42,5 +42,9 @@ QString CommandLine(const QStringList &command, Shell shell);
 // endings (LF for a .sh, CRLF for the other two), so write it to a file
 // that isn't opened in text mode.
 QString Script(const QStringList &command, Shell shell);
+// The same for several commands run one after another, such as a task that
+// goes to more than one destination. (Not an overload of Script: a braced
+// list of strings would match both.)
+QString ScriptOf(const QList<QStringList> &commands, Shell shell);
 
 } // namespace ShellQuote

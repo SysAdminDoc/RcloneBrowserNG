@@ -382,6 +382,56 @@ private slots:
     ClearJobOptionsList(&before.tasks);
   }
 
+  void aTaskThatFansOutIsSavedAsVersionTwo() {
+    QList<JobOptions *> tasks{makeTask(), makeTask()};
+    const auto cleanup = qScopeGuard([&]() { ClearJobOptionsList(&tasks); });
+    tasks[0]->operation = JobOptions::Copy;
+    tasks[0]->moreDests = QStringList{"second:b", "third:c"};
+    QByteArray bytes;
+    QBuffer out(&bytes);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY2(WriteJobOptionsStoreJson(&out, tasks, &error), qPrintable(error));
+    out.close();
+    const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+    QCOMPARE(root.value("version").toInt(), 2);
+    const QJsonArray saved = root.value("tasks").toArray();
+    QCOMPARE(saved.at(0).toObject().value("dests").toArray(),
+             (QJsonArray{"remote:backup", "second:b", "third:c"}));
+    QCOMPARE(saved.at(1).toObject().value("dests").toArray(),
+             QJsonArray{"remote:backup"});
+
+    QBuffer in(&bytes);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult loaded = ReadJobOptionsStoreJson(&in);
+    QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+    const auto cleanupLoaded =
+        qScopeGuard([&]() { ClearJobOptionsList(&loaded.tasks); });
+    const JobOptions *back = loaded.tasks.first();
+    QCOMPARE(back->destinations(),
+             (QStringList{"remote:backup", "second:b", "third:c"}));
+    // Each job is the same command aimed at its own destination.
+    for (const QString &dest : back->destinations()) {
+      const QStringList args = back->forDestination(dest).getOptions();
+      QCOMPARE(args.last(), dest);
+      QCOMPARE(args.at(args.size() - 2), QString("C:/data"));
+    }
+    // A Move empties the source on the first run, so it never fans out.
+    JobOptions move = *back;
+    move.operation = JobOptions::Move;
+    QCOMPARE(move.destinations(), QStringList{"remote:backup"});
+
+    // A version 1 file reads as a list of one.
+    QByteArray old = R"({"version":1,"tasks":[{"description":"old",
+        "jobType":1,"operation":1,"source":"C:/a","dest":"r:b"}]})";
+    QBuffer oldIn(&old);
+    QVERIFY(oldIn.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult before = ReadJobOptionsStoreJson(&oldIn);
+    QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+    QCOMPARE(before.tasks.first()->destinations(), QStringList{"r:b"});
+    ClearJobOptionsList(&before.tasks);
+  }
+
   void snapshotOnlyForReadOnlySources() {
     JobOptions jo(false);
     jo.vssSnapshot = true;

@@ -59,6 +59,11 @@ public:
   QString extra;
   QString source;
   QString dest;
+  // A saved Copy or Sync task can fan out: these destinations come after
+  // dest, in order, and each gets its own job with the same source and
+  // options. Move and Bisync ignore them (a Move empties the source, and a
+  // Bisync writes back to it).
+  QStringList moreDests;
   bool isFolder;
   QUuid uniqueId;
   bool DriveSharedWithMe = false;
@@ -112,6 +117,11 @@ public:
     return "JobOptions"; // this->staticQtMetaObject.myName();
   }
   QStringList getOptions() const;
+  // Every destination a run of this task goes to, in order: dest, then the
+  // other destinations for Copy and Sync, blanks and repeats dropped.
+  QStringList destinations() const;
+  // This task aimed at one destination, for building that job's arguments.
+  JobOptions forDestination(const QString &destination) const;
   // In the app the status bar Limit is one limit shared by every running
   // transfer (SharedBandwidth), so getOptions() leaves it out while this is
   // on. A scheduled run started by the system is one rclone, and keeps it.
