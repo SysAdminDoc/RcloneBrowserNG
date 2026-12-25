@@ -5,6 +5,7 @@
 #include "job_stats.h"
 #include "rclone_capabilities.h"
 #include "rc_job_result.h"
+#include "rc_sync_request.h"
 #include "rclone_exit_code.h"
 #include "shell_quote.h"
 #include "utils.h"
@@ -387,6 +388,17 @@ void RcJobWidget::poll() {
                 mBisyncRan = status.value("output").toObject().contains(
                     QLatin1String("session"));
                 mNeedsResync = RcJobResult::BisyncNeedsResync(answer);
+                // A bisync's log: sync/bisync's "output" text, or a
+                // core/command child's "result".
+                if (!RcSyncRequest::IsDryRun(mHistoryArgs)) {
+                  const QJsonObject output =
+                      status.value("output").toObject();
+                  mConflicts = BisyncConflicts::Parse(
+                      output.value(output.contains(QLatin1String("result"))
+                                       ? QLatin1String("result")
+                                       : QLatin1String("output"))
+                          .toString());
+                }
                 const bool success = result.success;
                 const QString jobError = result.error;
                 const int exitCode = result.exitCode;
@@ -1076,6 +1088,7 @@ void RcJobWidget::finish(bool success, const QString &error, int exitCode) {
   if (!success && (stoppedBisync || mNeedsResync)) {
     offerResync(stoppedBisync);
   }
+  offerConflictReview();
   emit finished(ui.info->text());
 }
 
@@ -1106,6 +1119,26 @@ void RcJobWidget::offerResync(bool stopped) {
                    [this]() { emit resyncRequested(); });
   ui.showDetails->setChecked(true);
   ui.showOutput->setChecked(true);
+}
+
+void RcJobWidget::offerConflictReview() {
+  if (mConflicts.isEmpty()) {
+    return;
+  }
+  const QString text =
+      QString("bisync found %1 file(s) changed on both sides and kept both "
+              "versions. Review conflicts picks which one keeps the name.")
+          .arg(mConflicts.size());
+  ui.output->appendPlainText(text);
+  auto *review = new QToolButton(this);
+  review->setIcon(
+      QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
+  review->setAccessibleName("Review bisync conflicts");
+  UiPolish::SetCompactToolButton(review, "Review conflicts", text);
+  ui.horizontalLayout->insertWidget(ui.horizontalLayout->indexOf(ui.cancel),
+                                    review);
+  QObject::connect(review, &QToolButton::clicked, this,
+                   [this]() { emit reviewConflictsRequested(); });
 }
 
 JobHistoryEntry RcJobWidget::historyEntry() const {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bisync_conflicts.h"
 #include "icon_cache.h"
 #include "job_history.h"
 #include "job_options.h"
@@ -311,6 +312,10 @@ private:
                       const QString &taskName = QString(),
                       const QString &backupDirTemplate = QString(),
                       int backupRetainCount = 0);
+  // Opens the list of files a bisync between path1 and path2 found changed
+  // on both sides, whose choices run as transfers.
+  void reviewBisyncConflicts(const QString &path1, const QString &path2,
+                             const QList<BisyncConflicts::Conflict> &conflicts);
   void showJobHistory();
   Q_INVOKABLE void noteJobStarted();
   void noteJobFinished(bool success);

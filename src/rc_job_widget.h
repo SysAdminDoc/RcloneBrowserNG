@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pch.h"
+#include "bisync_conflicts.h"
 #include "job_history.h"
 #include "rc_job_result.h"
 #include "rclone_rc_engine.h"
@@ -38,6 +39,12 @@ public:
   bool wasCancelled() const { return mUserCancelled; }
   // What the card's Close button does, for "Clear finished".
   void dismiss() { emit closed(); }
+  QString source() const { return mSource; }
+  QString dest() const { return mDest; }
+  // The files a finished bisync found changed on both sides.
+  QList<BisyncConflicts::Conflict> bisyncConflicts() const {
+    return mConflicts;
+  }
   // Stricter than wasSuccessful(): false for a run that stopped at
   // --max-transfer, --max-duration or --error-on-no-transfer.
   bool completedFully() const { return mSuccess && mExitCode == 0; }
@@ -48,6 +55,7 @@ public slots:
 
 signals:
   void finished(const QString &info);
+  void reviewConflictsRequested();
   void closed();
   // Resync was clicked on a bisync that left its listings set aside.
   void resyncRequested();
@@ -71,6 +79,7 @@ private:
   QString mInfo;
   QString mSource;
   QString mDest;
+  QList<BisyncConflicts::Conflict> mConflicts;
   qint64 mBytes = 0;
   int mFiles = 0;
   int mErrors = 0;
@@ -240,4 +249,5 @@ private:
   // exitCode: the child rclone's, read from a core/command log; -1 takes 0
   // or 1 from success.
   void finish(bool success, const QString &error, int exitCode = -1);
+  void offerConflictReview();
 };

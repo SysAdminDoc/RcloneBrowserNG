@@ -73,6 +73,8 @@ set(SOURCE
   export_dialog.cpp
   export_list_writer.cpp
   folder_compare.cpp
+  bisync_conflicts.cpp
+  bisync_conflict_dialog.cpp
   remote_provider.cpp
   provider_form.cpp
   mount_backend.cpp
@@ -153,6 +155,8 @@ set(OTHER
   export_dialog.h
   export_list_writer.h
   folder_compare.h
+  bisync_conflicts.h
+  bisync_conflict_dialog.h
   remote_provider.h
   provider_form.h
   mount_backend.h

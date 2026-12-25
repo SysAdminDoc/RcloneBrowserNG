@@ -4,6 +4,7 @@
 #include "interface_polish.h"
 #include "process_stop.h"
 #include "rclone_capabilities.h"
+#include "rc_sync_request.h"
 #include "shell_quote.h"
 #include "utils.h"
 #if !defined(Q_OS_WIN32)
@@ -191,6 +192,7 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
             mDeleteCapHit || RcloneExitCode::IsDeleteCapError(line);
         ui.output->appendPlainText(line);
         Diagnostics::appendLog("job", line);
+        keepConflictLine(line);
         continue;
       }
 
@@ -203,6 +205,7 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
         // alone made a dry run a column of "Skipped copy" (#21).
         const QString shown = JobStats::LogText(parsed);
         ui.output->appendPlainText(shown);
+        keepConflictLine(shown);
         if (level == "error" || level == "warning") {
           Diagnostics::appendLog("job", shown);
         }
@@ -436,6 +439,13 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
                        }
                      }
 
+                     if (mTransferArgs.contains("bisync") &&
+                         !RcSyncRequest::IsDryRun(mTransferArgs)) {
+                       mConflicts = BisyncConflicts::Parse(
+                           mConflictLog.join(QLatin1Char('\n')));
+                       offerConflictReview();
+                     }
+
                      emit finished(ui.info->text());
                    });
 
@@ -444,6 +454,33 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
 }
 
 JobWidget::~JobWidget() {}
+
+void JobWidget::keepConflictLine(const QString &line) {
+  if (line.contains(QLatin1String("New or changed in both paths")) ||
+      line.contains(QLatin1String("Renaming Path"))) {
+    mConflictLog << line;
+  }
+}
+
+void JobWidget::offerConflictReview() {
+  if (mConflicts.isEmpty()) {
+    return;
+  }
+  const QString text =
+      QString("bisync found %1 file(s) changed on both sides and kept both "
+              "versions. Review conflicts picks which one keeps the name.")
+          .arg(mConflicts.size());
+  ui.output->appendPlainText(text);
+  auto *review = new QToolButton(this);
+  review->setIcon(
+      QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
+  review->setAccessibleName("Review bisync conflicts");
+  UiPolish::SetCompactToolButton(review, "Review conflicts", text);
+  ui.horizontalLayout->insertWidget(ui.horizontalLayout->indexOf(ui.cancel),
+                                    review);
+  QObject::connect(review, &QToolButton::clicked, this,
+                   [this]() { emit reviewConflictsRequested(); });
+}
 
 void JobWidget::showDetails() { ui.showDetails->setChecked(true); }
 

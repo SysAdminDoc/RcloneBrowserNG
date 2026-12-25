@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "bisync_conflict_dialog.h"
 #include "bwlimit_timetable.h"
 
 #include <algorithm>
@@ -5357,6 +5358,12 @@ void MainWindow::addRcJobWidget(RcJobWidget *widget,
     addTransfer("Resync " + ran.name, ran.source, ran.dest, args);
   });
 
+  QObject::connect(widget, &RcJobWidget::reviewConflictsRequested, this,
+                   [=]() {
+                     reviewBisyncConflicts(widget->source(), widget->dest(),
+                                           widget->bisyncConflicts());
+                   });
+
   QObject::connect(widget, &RcJobWidget::closed, this, [=]() {
     ui.jobs->removeWidget(widget);
     ui.jobs->removeWidget(line);
@@ -5720,6 +5727,11 @@ void MainWindow::startTransferProcess(
                 widget->retryDest(), args);
   });
 
+  QObject::connect(widget, &JobWidget::reviewConflictsRequested, this, [=]() {
+    reviewBisyncConflicts(widget->retrySource(), widget->retryDest(),
+                          widget->bisyncConflicts());
+  });
+
   QObject::connect(widget, &JobWidget::closed, this, [=]() {
     if (widget == mLastFinished) {
       mLastFinished = nullptr;
@@ -5745,6 +5757,19 @@ void MainWindow::startTransferProcess(
 
   UseRclonePassword(transfer);
   transfer->start(GetRclone(), processArgs, QIODevice::ReadOnly);
+}
+
+void MainWindow::reviewBisyncConflicts(
+    const QString &path1, const QString &path2,
+    const QList<BisyncConflicts::Conflict> &conflicts) {
+  BisyncConflictDialog dialog(
+      path1, path2, conflicts,
+      [this](const QString &message, const QString &source,
+             const QString &dest, const QStringList &args) {
+        addTransfer(message, source, dest, args);
+      },
+      this);
+  dialog.exec();
 }
 
 void MainWindow::showJobHistory() {

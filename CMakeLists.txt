@@ -238,6 +238,14 @@ if(BUILD_TESTING)
   target_link_libraries(sync_preview_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME sync_preview_test COMMAND sync_preview_test)
 
+  add_executable(bisync_conflicts_test
+    tests/bisync_conflicts_test.cpp
+    src/bisync_conflicts.cpp
+  )
+  target_include_directories(bisync_conflicts_test PRIVATE src tests)
+  target_link_libraries(bisync_conflicts_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME bisync_conflicts_test COMMAND bisync_conflicts_test)
+
   add_executable(remote_list_parser_test
     tests/remote_list_parser_test.cpp
     src/remote_list_parser.cpp
@@ -415,6 +423,7 @@ if(BUILD_TESTING)
   add_executable(rc_job_widget_test
     tests/rc_job_widget_test.cpp
     src/rc_job_widget.cpp
+    src/bisync_conflicts.cpp
     src/shell_quote.cpp
     src/job_widget.ui
     src/adaptive_bandwidth.cpp
@@ -710,6 +719,8 @@ if(BUILD_TESTING)
     src/export_dialog.cpp
     src/export_list_writer.cpp
     src/folder_compare.cpp
+    src/bisync_conflicts.cpp
+    src/bisync_conflict_dialog.cpp
     src/remote_provider.cpp
     src/provider_form.cpp
     src/mount_backend.cpp

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pch.h"
+#include "bisync_conflicts.h"
 #include "job_history.h"
 #include "ui_job_widget.h"
 
@@ -45,6 +46,10 @@ public:
   bool completedFully() const { return mCompletedFully; }
   JobHistoryEntry historyEntry() const;
   int serverSideCopies() const { return mServerSideCopies; }
+  // The files a finished bisync found changed on both sides.
+  QList<BisyncConflicts::Conflict> bisyncConflicts() const {
+    return mConflicts;
+  }
 
 public slots:
   void cancel();
@@ -59,6 +64,7 @@ signals:
   void finished(const QString &info);
   void retryRequested();
   void resyncRequested();
+  void reviewConflictsRequested();
   void closed();
 
 private:
@@ -94,7 +100,13 @@ private:
   QLabel *mOverflowLabel = nullptr;
   SparklineWidget *mSparkline = nullptr;
   QFile *mLogFile = nullptr;
+  // bisync's lines about files changed on both sides, which the output
+  // pane can have dropped by the time the run ends.
+  QStringList mConflictLog;
+  QList<BisyncConflicts::Conflict> mConflicts;
 
+  void keepConflictLine(const QString &line);
+  void offerConflictReview();
   void setProgressOverflow(int hiddenCount);
   void clearFileProgress();
 };
