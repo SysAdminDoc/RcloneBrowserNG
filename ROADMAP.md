@@ -18,13 +18,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
 
 ### P2
 
-- [ ] P2 — Let a later try in the same stats group delete what the CLI's would
-  Why: when a sync's tries share one stats group (a `--max-delete-size` run after a delete, or a daemon that never answered options/get), the group still says it errored from the earlier try. deleteFiles then refuses with "not deleting files as there were IO errors" (fs/sync/sync.go:600-613, v1.76.0) even on a try that had no errors of its own. The CLI calls ResetErrors before each retry (cmd/cmd.go:287-289), so its later try deletes.
-  Evidence: `src/rc_job_result.cpp` PlanNextAttempt keeps the group in that case; rc has no call that clears a group's errors and keeps its deletesSize (core/stats-reset clears both). Found by reading the source, not measured.
-  Touches: `src/rc_job_widget.cpp`, `src/rc_job_result.{h,cpp}`, `tests/rc_job_widget_test.cpp`
-  Acceptance: measured first on the CLI and the daemon with `sync --max-delete-size 1G` and a file locked on try 1 only; if the daemon's try 2 skips deletes the CLI makes, the card gets them made (a new group carrying the counted bytes in _config, say) and a real-rclone row in rc_job_widget_test shows the same files left as the CLI; if it doesn't, the entry is deleted with what was measured.
-  Complexity: M
-
 - [ ] P2 — Word a Dropbox or Koofr `--suffix` replace as a delete
   Why: on a remote that can't set a file's time without deleting it (backend/dropbox and backend/koofr return ErrorCantSetModTimeWithoutDelete), equal() removes the old file when `--backup-dir` is empty (fs/operations/operations.go:338-348, v1.76.0) instead of renaming it to the `--suffix` name, and that remove isn't counted against the caps. The summary says the old copy moves into the backup and warns about a cap it can't reach.
   Evidence: `src/sync_preview.cpp` NoDeleteDetail and CapWarnings treat every re-upload under a backup the same way; read in the source, not measured (no Dropbox or Koofr account).
@@ -68,34 +61,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Touches: `src/transfer_dialog.cpp`, `src/sync_preview.{h,cpp}`, `src/dry_run_check.{h,cpp}`, `tests/sync_preview_test.cpp`, `tests/accessibility_smoke_test.cpp`
   Acceptance: measured first on v1.76.1. A Copy to a remote whose section holds `global.max_delete = 0` runs the check and warns. With a remote daemon the same section's cap comes from its config/dump and the check lists every delete. A Move from alias `a:` to alias `b:` on one local drive into a missing folder runs with no cap warning.
   Complexity: M
-
-- [ ] P3 — Match the CLI on six retry-loop edge cases a review of f2446c8 measured
-  Why: the review of f2446c8 (2026-11-16) found the card and cmd.Run part ways in six places, each measured on a fake daemon or real rclone. (1) A try whose live core/stats showed counted errors but whose final stats read fails records Completed with exit 0, where the CLI retries and exits 1 (countedError requires haveStats). (2) A bisync that returns success with only no-retry counted errors exits 1, where the CLI exits 6 (the bisync branch never passes the stats' no-retry state to ExitCodeForError). (3) The wait line's "left" text and the wait itself use millisecond precision, so the card prints "2.572s" where Go prints "2.5725768s" and skips waits under 1 ms; the readingARetryAfterWait rows pin the truncated text. (4) A retry-after error followed by a plain error in the same try starts the next try at once, about 40 s early in the measured Swift run, because core/stats only reports the latest error and never the hold-off time. (5) Cancel during the pause after a try that a transfer limit stopped records Cancelled with exit 1, where the same click during the final stats read records Transfer limit reached with exit 8. (6) A default sync whose deletes are skipped after an IO error names the chtimes error and 1 error in its attempt lines, where the CLI names "not deleting files as there were IO errors" and 2.
-  Evidence: `src/rc_job_widget.cpp` countedError (~417), the bisync branch (~559), cancel()'s mRetryPending branch (~927), the failed-job count (~590); `src/rc_job_result.cpp` Rfc3339Ms, GoDurationText and RetryAfterWait; rclone v1.76.0 cmd/cmd.go:256-289 and fs/accounting/stats.go:775-797.
-  Touches: `src/rc_job_widget.cpp`, `src/rc_job_result.{h,cpp}`, `tests/rc_job_widget_test.cpp`
-  Acceptance: fake-daemon rows for (1), (2) and (5) give the CLI's exit codes and labels; (3) RetryAfterWait keeps the fraction to the nanosecond, prints Go's Duration.String text and the test rows expect "2.5725768s" and "1m30.6725768s"; (4) the card keeps the latest retry-after time it saw in any live stats read of the try and waits for it, with a fake-daemon row where a 500 follows the 429; (6) a failed sync whose job error is ErrorNotDeleting counts it and names it as cmd.Run does.
-  Complexity: M
-
-- [ ] P3 — Close the last gaps between the card's retry loop and the CLI's
-  Why: a run that stays in one stats group (`--max-delete-size` after a delete, or a daemon that never answered options/get) keeps an earlier try's retry flag, since rc has no call that clears a group's errors and keeps its deletes. The card then judges the try by the error its job returned, and knows only rclone's own no-retry errors (`immutable file modified`, `context deadline exceeded`). A backend's own no-retry error in that mode gets one try more than the CLI gives it. Separately, a try that hits a soft `--max-transfer` stop along with a retryable error hasn't been measured against the CLI on the daemon route. And a run that stays in its group with no size left gets MaxDeleteSize "0b" in that group's _config (PlanNextAttempt), where deletesSize is already above 0, so Stats.DeleteFile refuses even a 0-byte delete (fs/accounting/stats.go:677-678). A new group starts at 0 and lets those through. No v1.76.0 input reaches the same-group case today, since options/get gives every cap or none. In that same-group mode a try that ends at a soft `--max-transfer` stop next to a retryable error also gets one try fewer than the CLI gives it. The carried flag makes the card judge the second try by the stop it returned, while cmd.Run's ResetErrors clears the flag and the next try raises it again (measured on a fake daemon only). On the last try the CLI logs "Received retry after error" and sleeps out a backend's hold-off before it exits, and the card does neither, which changes only the elapsed time and one log line. GoDurationMs also takes padded text and overflow values that Go's time.ParseDuration refuses, none of which rclone prints.
-  Evidence: `src/rc_job_widget.cpp` retryAfterFailure (`mRetryFlagCarried`) and noteLimitStop; `src/rc_job_result.cpp` IsNoRetryError; rclone v1.76.0 `fs/accounting/stats.go` ResetErrors runs only from cmd.Run, and core/stats-reset also clears deletesSize.
-  Touches: `src/rc_job_widget.cpp`, `src/rc_job_result.{h,cpp}`, `tests/rc_job_widget_test.cpp`
-  Acceptance: the CLI and the card print the same attempt lines and exit code for (a) `sync --max-delete-size 1G` where try 2 hits only a backend no-retry error, and (b) `copy --max-transfer 1k --cutoff-mode soft` with a locked file in the same try; both are rows in rc_job_widget_test against real rclone or a fake daemon fed the measured stats. (c) A same-group run with no size left lets a 0-byte delete through, in a fake-daemon row that reaches PlanNextAttempt's same-group path. (d) The same-group soft stop with a retryable error on every try gets 3 tries on the card, as on the CLI, in a fake-daemon row. (e) A hold-off on the last try is logged and waited out as the CLI does, in a fake-daemon row. (f) GoDurationMs refuses what time.ParseDuration refuses, in readingARetryAfterWait rows.
-  Complexity: M
-
-- [ ] P3 — Read a core/command child's exit code when the task logs to its own file
-  Why: a task whose extra options carry `--log-file` sends the child rclone's whole log to that file, so core/command hands back an empty result and the card falls back to exit 1. Measured on v1.76.0 (2026-11-16): `copy <missing> <dst> --retries 1 --use-json-log -v --log-file child.log` exits 3 on the command line, and core/command with the same arguments returned an empty result with its error flag set.
-  Evidence: `src/rc_job_result.cpp` ExitCodeFromLog reads output.result only; `src/job_options.cpp` appends the extra options as typed, and nothing in `src/` strips `--log-file`.
-  Touches: `src/rc_job_widget.cpp`, `src/rc_job_result.{h,cpp}`, `tests/rc_route_test.cpp`
-  Acceptance: on a local daemon the card reads the task's log file from the size it had before the run and records 3 for that copy, in a real-rcd row. On a remote daemon, whose files can't be read, the card says the code came from a run with no log.
-  Complexity: S
-
-- [ ] P3 — Measure a bisync that returns success after counting errors
-  Why: when a command returns nil after the stats counted an error, cmd.Run exits on the stats' last error (cmd/cmd.go:257 and 326 on v1.76.0). sync/bisync reports success in that case. The card now follows cmd.Run there and records a failure on the group's last error, as it does for a copy or sync, but no bisync input known today does it, so that path has no row and its exit code hasn't been compared with the command line's.
-  Evidence: rclone v1.76.0 `cmd/cmd.go` Run; `src/rc_job_widget.cpp` the final stats read's `countedError`, which covers sync/bisync.
-  Touches: `tests/rc_job_widget_test.cpp`, and `src/rc_job_widget.cpp` if the code differs
-  Acceptance: a bisync input that counts an error and still returns nil is found and measured on v1.76.0, and the card records the command line's code for it, in a real-rclone row. If no such input turns up in cmd/bisync, this item goes.
-  Complexity: S
 
 - [ ] P3 — Check pane moves and delete batches for `global.` options in rclone.conf
   Why: transfers now read the daemon's `config/dump` and run as a separate rclone when a section, a section's variable or a path in an `RCLONE_` variable sets a `global.` option, because a job the daemon runs itself skips it. Two other rc calls go straight to the daemon. A drag between panes on a remote daemon posts sync/move or operations/movefile, and a multi-item delete posts job/batch with operations/deletefile and operations/purge. A section's `global.backup_dir` or `global.max_delete` would then do nothing there, while the CLI form of the same action applies it.
@@ -152,20 +117,12 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 
 ### P2
 
-- [ ] P2 — Stop a native bisync without forcing `--resync`
-  Why: rclone#10558 (opened 2026-12-06, still open) reports that stopping a sync/bisync rc job with `job/stop` forces `--resync` on the next run. The rc card's Stop calls `job/stop`, and the rc card has no Resync action. Resync exists only on the process card.
-  Evidence: rclone#10558 (Verified). `RcJobWidget::cancel` (`src/rc_job_widget.cpp:925`) calls `RcloneRcEngine::stopJob` (:955) (Verified). The Resync button is in `src/job_widget.cpp:411-418` and its handler in `MainWindow` (`JobWidget::resyncRequested`, `src/main_window.cpp:4624-4628`) (Verified). Whether the app's native bisync on 1.76.1 is affected (Needs live validation).
-  Touches: `src/rc_job_widget.{h,cpp}`, `src/main_window.cpp`, `src/rclone_rc_engine.cpp` (route bisync to the own-process route if that's the fix), `tests/rc_job_widget_test.cpp`
-  Acceptance: measured on 1.76.1 by stopping a native bisync mid-run and running it again. If rclone then demands `--resync`, either bisync runs as its own process so that Stop interrupts it cleanly, or the rc card offers Resync after a stopped bisync and says why. A test covers the path taken.
-  Complexity: M
-
 ### P3
 
 ### Notes on existing items (2026-12-24)
 
 - P2 "Build the remote-creation form from `config/providers`": rclone#10651 (opened 2026-12-17) reports that `config/create` deletes an existing remote when creation fails, on v1.77.0-DEV. rclone 1.76.1 keeps a token passed to `config create`/`config update`, and rclone master refuses Exec options over `config/create` and `config/update` (commit 1170dcf969).
 - P2 "Show what a finished sync, copy or move changed": rclone's v1.76.1 rc docs say that when an operation fails, its reports are only available if it ran with `_async`, as part of the job output.
-- P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).
 
 ## Research-Driven Additions (2026-12-25)
 
@@ -183,3 +140,11 @@ Added 2026-12-25 from a read of every open issue and pull request on the classic
   Complexity: M
 
 ### P3
+
+- [ ] P3 — Send bisync's own flags as sync/bisync parameters
+  Why: any bisync flag (`--resync`, `--recover`, `--resilient`, `--workdir` and the rest) sends the run to core/command, which shows no live progress. rclone 1.76.1's sync/bisync takes them as top-level parameters (cmd/bisync/rc.go: resync, recover, resilient, workdir, checkAccess, maxLock and more). Taking `--recover` natively would also let a stopped bisync roll back to its `-old` listings when an earlier normal run saved them.
+  Evidence: `src/rc_sync_request.cpp` (bisync branch, "No bisync flag maps onto rc today"); rclone v1.76.1 cmd/bisync/rc.go.
+  Touches: `src/rc_sync_request.cpp`, `tests/rc_sync_request_test.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: `bisync --resync a b` and `bisync --recover a b` start on sync/bisync with those parameters in a real-rcd row, and a flag sync/bisync doesn't take still goes to core/command.
+  Complexity: M
+

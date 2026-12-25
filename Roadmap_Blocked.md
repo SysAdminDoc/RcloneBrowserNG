@@ -67,6 +67,20 @@ Only work that needs the maintainer's own accounts, identity, money or say-so, o
 
 ## P3 Waiting on rclone
 
+- [ ] P3 Let a same-group try delete what the CLI's would
+  Blocked on: rclone reporting a group's deleted bytes in `core/stats`, or a `core/stats-reset` that keeps them. Without either, a `--max-delete-size` run has to keep its next try in the same stats group, and that group still says it errored.
+  Tested 2026-12-25 on rclone 1.76.1: 120 deletes plus one locked destination-only file. Try 1 counted deletes 121, errors 1, listed 104. The daemon's try 2 refused with "not deleting files as there were IO errors" and left the file. The CLI logged "Attempt 1/3 failed with 2 errors and: failed to delete 1 files", then "Attempt 2/3 succeeded", and exited 0. The card fails safe: it leaves the file and exits 1.
+  Recommendation: keep it parked until rclone reports a group's deleted bytes, because the card already fails safe and any workaround on 1.76.1 would guess at sizes core/transferred drops. A short feature request on rclone's tracker from Matt's account, asking for `deletesSize` in `core/stats`, is what moves it.
+  Why: in that mode the CLI's later try deletes files the card's later try leaves behind.
+  Acceptance: on an rclone that reports a group's deleted bytes, every try gets a group of its own with MaxDeleteSize lowered by that count, and a real-rclone row with the 120-delete input leaves the same files as the CLI.
+
+- [ ] P3 Tell a backend's own no-retry error apart in a same-group try
+  Blocked on: rclone's rc saying whether the last error in a group was retryable. A run that stays in one stats group keeps an earlier try's retry flag, so the card judges the try by the error it returned, and it only knows rclone's own no-retry texts (immutable file modified, context deadline exceeded).
+  Tested 2026-12-25 on rclone 1.76.1: the held-open-destination and held-open-source rows give the CLI's try counts (3 tries with "4 errors" and exit 8, and 2 tries then "Can't retry"). A backend's no-retry error in the same-group mode still gets one try more than the CLI gives it.
+  Recommendation: wait for rc to report the retry flag, because a list of backend error texts would go stale with every backend change and the cost today is one extra try in a mode 1.76.x rarely reaches. If the answer is to build it anyway, a short list of the backends' no-retry texts in IsNoRetryError would cover today's release.
+  Why: the card can try once more than the CLI after a backend says retrying won't help.
+  Acceptance: `sync --max-delete-size 1G` where try 2 hits only a backend no-retry error prints the CLI's attempt lines and exit code, in a fake-daemon row fed measured stats.
+
 - [ ] P3 Wait out every retry-after time a try's errors carry
   Blocked on: rclone reporting a group's retry-after time in `core/stats`. `RemoteStats` (fs/accounting/stats.go) leaves out the `retryAfter` it keeps, the latest time any error in the group asked for.
   Re-tested 2026-12-25: v1.76.1 (2026-12-09) is the latest release, and `RemoteStats` on rclone master (file last changed 2026-11-25) still leaves `retryAfter` out. A search of rclone's tracker for the field in `core/stats` found no open request.

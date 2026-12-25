@@ -35,6 +35,7 @@
 -   ADDED: Stop All Jobs and Unmount All in the tray menu. Both act right away and a tray message says how it went. A mount that's still uploading stays up, and the message names it.
 -   ADDED: Mounting on Windows without WinFsp offers to install it. The app downloads the current release from WinFsp's GitHub, checks who signed it, runs the installer and then mounts.
 
+-   ADDED: After you stop a bisync running on the daemon, or rclone aborts one and asks for `--resync`, its card now explains why and offers a Resync button.
 ### Security
 -   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
 -   SECURITY: The remote control login no longer shows up on rclone's command line or in a copied mount command.
@@ -81,6 +82,9 @@
 -   FIXED: Cancelling a job or a stream on Windows took five seconds. rclone stops right away now.
 -   FIXED: Dropping files on a remote told the program they came from that the drop was refused, after taking them. A file name the loading indicator didn't expect and a progress value out of range could also read past what they should have.
 
+-   FIXED: The daemon card's retry loop now matches the command line in six more cases, among them a sync whose delete step was skipped after an error and a retry-after time seen during an earlier progress check. A cancel in the pause after a `--max-transfer` stop now keeps the stop as the result.
+-   FIXED: On the daemon card, a soft `--max-transfer` stop that comes with a new error worth retrying now gets all its tries, and a backend's retry-after wait on the last try is waited out as the command line does. A `--max-delete-size` run that has to stay in one stats group no longer refuses a 0-byte delete.
+-   FIXED: A daemon job that runs as its own rclone now shows its log and records the right exit code when the task sends rclone's log to its own `--log-file`. On a remote daemon the card says the code came from a run with no log.
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
 -   CHANGED: On Qt older than 6.5, where Qt can't report the system color scheme, the app reads the system palette to decide between light and dark at startup
