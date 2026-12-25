@@ -198,6 +198,10 @@ private:
   void setStatusMessage(const QString &message,
                         const QString &detail = QString());
   void showCreateRemoteDialog(const QVector<RemoteProvider> &providers);
+  // Sets up a new remote from a form built from config/providers, or hands
+  // off to rclone's setup in a terminal when asked to.
+  void createRemoteWithForm(const QString &remoteName,
+                            const RemoteProvider &provider);
   void createCombineRemote(const QString &initialName,
                            const QString &preselected);
   void showRemotesEmptyState(const QString &title, const QString &detail);

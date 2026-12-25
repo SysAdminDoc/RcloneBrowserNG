@@ -164,6 +164,10 @@ Open http://localhost:6080. Settings and `rclone.conf` live in the `/config` vol
 
 Configure with `cmake -G Ninja -DRCLONE_BROWSER_CLANG_TIDY=ON ..` and every app source goes through clang-tidy with the rules in `.clang-tidy` as it compiles. A finding fails the build. If clang-tidy isn't on PATH, pass `-DRCLONE_BROWSER_CLANG_TIDY_EXE=<path>`.
 
+## Adding a remote
+
+Click **New Remote...**, name it and pick a type. Local, alias, crypt, S3, SFTP and WebDAV remotes get a form built from rclone's own list of options, with the advanced ones on a second tab, and the app saves the remote without a terminal. Passwords are masked as you type and rclone stores them obscured, the way its own setup does. Every other type, and anything that signs in through a browser, opens `rclone config` in a terminal. The form has a button for that too.
+
 ## Combining remotes
 
 To see several remotes as one drive, right-click a remote in the list and choose **Combine With Other Remotes...**, or click **New Remote...** and pick the `combine` type. Tick the remotes you want and name the new one. Each remote becomes a folder inside it, and you can rename that folder or point it at a path inside the remote instead of the whole thing.

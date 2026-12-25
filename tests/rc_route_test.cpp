@@ -437,6 +437,57 @@ private slots:
     QVERIFY2(group.startsWith("job/"), qPrintable("group was " + group));
   }
 
+  // The remote form creates through config/create. On rclone 1.76.1 a
+  // create over an existing name replaces that remote, and one that fails
+  // leaves a section holding only its type, so a taken name is refused
+  // and a failed create is cleaned up.
+  void aNewRemoteIsCreatedAndAnExistingOneIsLeftAlone() {
+    QFile configFile(mConfigPath);
+    QVERIFY(configFile.open(QIODevice::ReadOnly));
+    const QByteArray original = configFile.readAll();
+    configFile.close();
+    const auto restore = qScopeGuard([this, original]() {
+      QFile file(mConfigPath);
+      if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        file.write(original);
+      }
+    });
+    auto readConfig = [this]() {
+      QFile file(mConfigPath);
+      return file.open(QIODevice::ReadOnly | QIODevice::Text)
+                 ? QString::fromUtf8(file.readAll())
+                 : QString();
+    };
+    RcloneRcEngine engine;
+    auto create = [&](const QString &name, const QString &type,
+                      const QJsonObject &parameters) {
+      bool called = false;
+      QString result;
+      engine.createRemote(name, type, parameters, this,
+                          [&](const QString &error) {
+                            result = error;
+                            called = true;
+                          });
+      return QTest::qWaitFor([&]() { return called; }, 60000)
+                 ? result
+                 : QStringLiteral("no answer");
+    };
+
+    const QString target = QDir(mDir.path()).filePath("made-target");
+    QString error = create("made", "alias", QJsonObject{{"remote", target}});
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(readConfig().contains("[made]"));
+    QVERIFY(readConfig().contains("remote = " + target));
+
+    error = create("local", "alias", QJsonObject{{"remote", target}});
+    QVERIFY2(error.contains("already exists"), qPrintable(error));
+    QVERIFY(readConfig().contains("remote = " + mDir.path() + "\n"));
+
+    error = create("broken", "nosuchbackend", QJsonObject());
+    QVERIFY(!error.isEmpty());
+    QVERIFY2(!readConfig().contains("[broken]"), qPrintable(readConfig()));
+  }
+
   // core/command runs a second rclone inside the daemon, and that one reads
   // the default rclone.conf unless it's told otherwise. A remote that only
   // exists in the config chosen in Preferences has to resolve there too.

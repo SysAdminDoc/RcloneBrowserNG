@@ -4,6 +4,30 @@ namespace {
 QString valueToString(const QJsonObject &object, const char *key) {
   return object.value(QLatin1String(key)).toString().trimmed();
 }
+
+ProviderOption optionFrom(const QJsonObject &object) {
+  ProviderOption option;
+  option.name = valueToString(object, "Name");
+  option.help = object.value(QLatin1String("Help")).toString();
+  option.type = valueToString(object, "Type");
+  option.defaultStr = object.value(QLatin1String("DefaultStr")).toString();
+  option.provider = valueToString(object, "Provider");
+  option.required = object.value(QLatin1String("Required")).toBool();
+  option.advanced = object.value(QLatin1String("Advanced")).toBool();
+  option.exclusive = object.value(QLatin1String("Exclusive")).toBool();
+  option.sensitive = object.value(QLatin1String("Sensitive")).toBool();
+  option.isPassword = object.value(QLatin1String("IsPassword")).toBool();
+  option.exec = object.value(QLatin1String("Exec")).toBool();
+  option.hide = object.value(QLatin1String("Hide")).toInt();
+  for (const auto &value : object.value(QLatin1String("Examples")).toArray()) {
+    const QJsonObject example = value.toObject();
+    option.examples.append(
+        {example.value(QLatin1String("Value")).toString(),
+         example.value(QLatin1String("Help")).toString(),
+         valueToString(example, "Provider")});
+  }
+  return option;
+}
 } // namespace
 
 QVector<RemoteProvider> ParseRemoteProviders(const QByteArray &json,
@@ -43,6 +67,13 @@ QVector<RemoteProvider> ParseRemoteProviders(const QByteArray &json,
     }
     if (provider.name.isEmpty() || provider.prefix.isEmpty()) {
       continue;
+    }
+    for (const auto &option :
+         object.value(QLatin1String("Options")).toArray()) {
+      ProviderOption parsed = optionFrom(option.toObject());
+      if (!parsed.name.isEmpty()) {
+        provider.options.append(parsed);
+      }
     }
 
     result.append(provider);

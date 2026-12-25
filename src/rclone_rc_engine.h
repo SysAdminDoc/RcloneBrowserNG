@@ -141,6 +141,15 @@ public:
   QString sharedLimit() const { return mSharedLimit; }
   void stopJob(int jobId, QObject *context,
                const std::function<void(bool ok, const QString &error)> &callback);
+  // Makes a new remote with config/create and calls back with an empty
+  // error once it's saved. A name config/listremotes already has is
+  // refused, because a create over an existing remote replaces it and one
+  // that fails leaves only its type behind (measured on rclone 1.76.1). The
+  // parameters travel in the request body, so a password never reaches a
+  // command line or a log, and rclone obscures it in the config file.
+  void createRemote(const QString &name, const QString &type,
+                    const QJsonObject &parameters, QObject *context,
+                    const std::function<void(const QString &error)> &callback);
 
   QStringList rcCommandForDisplay(const QStringList &args) const;
 

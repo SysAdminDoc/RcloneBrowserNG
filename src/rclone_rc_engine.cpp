@@ -1079,6 +1079,80 @@ void RcloneRcEngine::stopJob(
             });
 }
 
+void RcloneRcEngine::createRemote(
+    const QString &name, const QString &type, const QJsonObject &parameters,
+    QObject *context,
+    const std::function<void(const QString &error)> &callback) {
+  auto answer = [callback](const QString &error) {
+    if (callback) {
+      callback(error);
+    }
+  };
+  ensureStartedAsync(context, [this, name, type, parameters, context,
+                               answer](bool ok, const QString &startError) {
+    if (!ok) {
+      answer(startError);
+      return;
+    }
+    postAsync(
+        "config/listremotes", QJsonObject(), context,
+        [this, name, type, parameters, context,
+         answer](const QJsonObject &listed, const QString &listError) {
+          if (!listError.isEmpty()) {
+            answer(listError);
+            return;
+          }
+          if (listed.value("remotes").toArray().contains(QJsonValue(name))) {
+            answer(QString("A remote named \"%1\" already exists. Pick "
+                           "another name.")
+                       .arg(name));
+            return;
+          }
+          // obscure: the form sends what was typed, and rclone would keep a
+          // typed password that happens to read as obscured text as it is.
+          QJsonObject opt;
+          opt.insert("nonInteractive", true);
+          opt.insert("obscure", true);
+          QJsonObject payload;
+          payload.insert("name", name);
+          payload.insert("type", type);
+          payload.insert("parameters", parameters);
+          payload.insert("opt", opt);
+          // A failed call's answer repeats the request, passwords
+          // included, under "input", so only its error is kept.
+          postAsync(
+              "config/create", payload, context,
+              [this, name, type, context, answer](const QJsonObject &created,
+                                                  const QString &error) {
+                const bool question =
+                    !created.value("State").toString().isEmpty() ||
+                    created.value("Option").isObject();
+                if (error.isEmpty() && !question) {
+                  answer(QString());
+                  return;
+                }
+                // rclone saves the section before anything can fail, so a
+                // failure or a follow-up question leaves a half made remote.
+                // The name was free a moment ago, so this deletes nothing
+                // else.
+                const QString why =
+                    !error.isEmpty()
+                        ? error
+                        : QString("rclone has a follow-up question for %1 "
+                                  "that this form can't answer yet. Use "
+                                  "rclone's own setup for it.")
+                              .arg(type);
+                QJsonObject remove;
+                remove.insert("name", name);
+                postAsync("config/delete", remove, context,
+                          [answer, why](const QJsonObject &, const QString &) {
+                            answer(why);
+                          });
+              });
+        });
+  });
+}
+
 QStringList RcloneRcEngine::rcCommandForDisplay(const QStringList &args) const {
   QJsonObject payload = coreCommandPayload(args, commandConfig());
   payload.insert("returnType", "COMBINED_OUTPUT");

@@ -74,6 +74,7 @@ set(SOURCE
   export_list_writer.cpp
   folder_compare.cpp
   remote_provider.cpp
+  provider_form.cpp
   mount_backend.cpp
   mount_health.cpp
   mount_options.cpp
@@ -153,6 +154,7 @@ set(OTHER
   export_list_writer.h
   folder_compare.h
   remote_provider.h
+  provider_form.h
   mount_backend.h
   mount_health.h
   mount_options.h

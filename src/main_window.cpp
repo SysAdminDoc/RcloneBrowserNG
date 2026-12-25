@@ -26,6 +26,7 @@
 #include "remote_list_parser.h"
 #include "remote_path.h"
 #include "remote_provider.h"
+#include "provider_form.h"
 #include "combine_remote.h"
 #include "combine_remote_dialog.h"
 #include "cross_remote_search.h"
@@ -2976,8 +2977,9 @@ void MainWindow::showCreateRemoteDialog(
   auto intro = new QLabel(&dialog);
   UiPolish::SetNotice(
       intro,
-      "Choose a name and provider type. Rclone Browser NG will open rclone's "
-      "interactive setup in a terminal so credentials stay with rclone.");
+      "Choose a name and provider type. Local, alias, crypt, S3, SFTP and "
+      "WebDAV remotes are set up in a form here. Other types open rclone's "
+      "own setup in a terminal, which handles signing in.");
   layout->addWidget(intro);
 
   auto form = new QFormLayout();
@@ -3108,6 +3110,15 @@ void MainWindow::showCreateRemoteDialog(
     createCombineRemote(remoteName, QString());
     return;
   }
+  // A remote daemon keeps its own config, which isn't the one listed here.
+  if (ProviderFormSupported(providerPrefix) && !rcEngine()->isRemote()) {
+    for (const RemoteProvider &p : providers) {
+      if (p.prefix == providerPrefix && !p.options.isEmpty()) {
+        createRemoteWithForm(remoteName, p);
+        return;
+      }
+    }
+  }
   const QDateTime configBefore = rcloneConfigLastModified();
   if (startDetachedTerminalCommand(QStringList()
                                        << "config"
@@ -3116,6 +3127,106 @@ void MainWindow::showCreateRemoteDialog(
                                    configBefore, "Create remote")) {
     setStatusMessage(QString("Creating remote %1 (%2)...")
                          .arg(remoteName, providerPrefix));
+  }
+}
+
+void MainWindow::createRemoteWithForm(const QString &remoteName,
+                                      const RemoteProvider &provider) {
+  QDialog dialog(this);
+  dialog.setWindowTitle(QString("Set Up %1").arg(remoteName));
+  UiPolish::SetWindowDefaults(&dialog, QSize(640, 520));
+  auto layout = new QVBoxLayout(&dialog);
+  layout->setSpacing(12);
+  layout->setContentsMargins(12, 12, 12, 12);
+
+  auto intro = new QLabel(&dialog);
+  UiPolish::SetNotice(
+      intro, QString("Settings for the new %1 remote \"%2\". Leave a field "
+                     "empty to keep rclone's default. Hover over a field for "
+                     "rclone's help on it.")
+                 .arg(provider.name, remoteName));
+  layout->addWidget(intro);
+
+  auto form = new ProviderForm(provider, &dialog);
+  layout->addWidget(form, 1);
+
+  auto validation = new QLabel(&dialog);
+  UiPolish::SetValidationMessage(validation, QString(), QString());
+  layout->addWidget(validation);
+
+  auto buttons = new QDialogButtonBox(
+      QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  UiPolish::SetDialogButtonBox(buttons);
+  QPushButton *create = buttons->button(QDialogButtonBox::Ok);
+  create->setText("Create");
+  UiPolish::SetPrimaryButton(create);
+  QPushButton *terminal =
+      buttons->addButton("Use rclone's Setup", QDialogButtonBox::ActionRole);
+  terminal->setToolTip(
+      "Opens rclone's own step-by-step setup for this remote in a terminal.");
+  layout->addWidget(buttons);
+
+  bool useTerminal = false;
+  bool posted = false;
+  QWidget *marked = nullptr;
+  QObject::connect(terminal, &QPushButton::clicked, &dialog, [&]() {
+    useTerminal = true;
+    dialog.reject();
+  });
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+    UiPolish::SetFieldState(marked, QString());
+    const QString missing = form->missingRequired();
+    if (!missing.isEmpty()) {
+      marked = form->field(missing);
+      UiPolish::SetFieldState(marked, "error");
+      UiPolish::SetValidationMessage(
+          validation, "error", QString("%1 needs a value.").arg(missing));
+      marked->setFocus(Qt::OtherFocusReason);
+      return;
+    }
+    UiPolish::SetValidationMessage(validation, QString(), QString());
+    buttons->setEnabled(false);
+    form->setEnabled(false);
+    posted = true;
+    setStatusMessage(QString("Creating %1...").arg(remoteName));
+    // Only rclone's error comes back, never the parameters it was sent.
+    rcEngine()->createRemote(
+        remoteName, provider.prefix, form->parameters(), &dialog,
+        [&dialog, buttons, form, validation](const QString &error) {
+          if (error.isEmpty()) {
+            dialog.accept();
+            return;
+          }
+          buttons->setEnabled(true);
+          form->setEnabled(true);
+          UiPolish::SetValidationMessage(validation, "error", error);
+        });
+  });
+
+  const QDateTime configBefore = rcloneConfigLastModified();
+  const int result = dialog.exec();
+  if (posted) {
+    noteConfigReloadIfChanged(configBefore);
+    rcloneListRemotes();
+  }
+  if (useTerminal) {
+    if (startDetachedTerminalCommand(QStringList()
+                                         << "config"
+                                         << "create" << remoteName
+                                         << provider.prefix << "--all",
+                                     rcloneConfigLastModified(),
+                                     "Create remote")) {
+      setStatusMessage(QString("Creating remote %1 (%2)...")
+                           .arg(remoteName, provider.prefix));
+    }
+    return;
+  }
+  if (result == QDialog::Accepted) {
+    setStatusMessage(QString("Created %1.").arg(remoteName));
+  } else if (posted) {
+    setStatusMessage(QString());
   }
 }
 

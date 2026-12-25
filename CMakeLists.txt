@@ -254,6 +254,17 @@ if(BUILD_TESTING)
   target_link_libraries(remote_provider_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME remote_provider_test COMMAND remote_provider_test)
 
+  add_executable(provider_form_test
+    tests/provider_form_test.cpp
+    src/provider_form.cpp
+    src/remote_provider.cpp
+  )
+  target_include_directories(provider_form_test PRIVATE src)
+  target_link_libraries(provider_form_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME provider_form_test COMMAND provider_form_test)
+  set_tests_properties(provider_form_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(job_options_store_test
     tests/job_options_store_test.cpp
     src/job_options_store.cpp
@@ -699,6 +710,7 @@ if(BUILD_TESTING)
     src/export_list_writer.cpp
     src/folder_compare.cpp
     src/remote_provider.cpp
+    src/provider_form.cpp
     src/mount_backend.cpp
     src/mount_health.cpp
     src/mount_options.cpp

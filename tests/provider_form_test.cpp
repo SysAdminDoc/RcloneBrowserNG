@@ -1,0 +1,181 @@
+#include "provider_form.h"
+
+#include <QtTest>
+
+namespace {
+
+// Trimmed from the config/providers answer of rclone v1.76.1: five backends
+// and some of their options, with each help cut to its first line. Names,
+// types, flags, defaults, examples and provider lists are as rclone sent
+// them.
+const char kProviders[] = R"JSON({"providers": [
+ {"Name":"azureblob","Prefix":"azureblob","Description":"Microsoft Azure Blob Storage","Hide":false,"Options":[
+  {"Name":"delete_snapshots","Help":"Set to specify how to deal with snapshots on blob deletion.","Examples":[{"Value":"","Help":"By default, the delete operation fails if a blob has snapshots"},{"Value":"include","Help":"Specify 'include' to remove the root blob and all its snapshots"},{"Value":"only","Help":"Specify 'only' to remove only the snapshots but keep the root blob."}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":true,"Sensitive":false,"DefaultStr":"","Type":"string"}
+ ]},
+ {"Name":"alias","Prefix":"alias","Description":"Alias for an existing remote","Hide":false,"Options":[
+  {"Name":"remote","Help":"Remote or path to alias.","Hide":0,"Required":true,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"description","Help":"Description of the remote.","Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"}
+ ]},
+ {"Name":"sftp","Prefix":"sftp","Description":"SSH/SFTP","Hide":false,"Options":[
+  {"Name":"host","Help":"SSH host to connect to.","Hide":0,"Required":true,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"port","Help":"SSH port number.","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"22","Type":"int"},
+  {"Name":"pass","Help":"SSH password, leave blank to use ssh-agent.","Hide":0,"Required":false,"IsPassword":true,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"key_file_pass","Help":"The passphrase to decrypt the PEM-encoded private key file.","Hide":0,"Required":false,"IsPassword":true,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"ask_password","Help":"Allow asking for SFTP password when needed.","Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":false,"Sensitive":false,"DefaultStr":"false","Type":"bool"}
+ ]},
+ {"Name":"crypt","Prefix":"crypt","Description":"Encrypt/Decrypt a remote","Hide":false,"Options":[
+  {"Name":"remote","Help":"Remote to encrypt/decrypt.","Hide":0,"Required":true,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"filename_encryption","Help":"How to encrypt the filenames.","Examples":[{"Value":"standard","Help":"Encrypt the filenames."},{"Value":"obfuscate","Help":"Very simple filename obfuscation."},{"Value":"off","Help":"Don't encrypt the file names."}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"standard","Type":"string"},
+  {"Name":"directory_name_encryption","Help":"Option to either encrypt directory names or leave them intact.","Examples":[{"Value":"true","Help":"Encrypt directory names."},{"Value":"false","Help":"Don't encrypt directory names, leave them intact."}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"true","Type":"bool"},
+  {"Name":"password","Help":"Password or pass phrase for encryption.","Hide":0,"Required":true,"IsPassword":true,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"password2","Help":"Password or pass phrase for salt.","Hide":0,"Required":false,"IsPassword":true,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"server_side_across_configs","Help":"Deprecated: use --server-side-across-configs instead.","Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":false,"Sensitive":false,"DefaultStr":"false","Type":"bool"},
+  {"Name":"pass_bad_blocks","Help":"If set this will pass bad blocks through as all 0.","Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":false,"Sensitive":false,"DefaultStr":"false","Type":"bool"}
+ ]},
+ {"Name":"s3","Prefix":"s3","Description":"Amazon S3 Compliant Storage Providers including AWS, Alibaba, ArvanCloud, Autonomys, BizflyCloud, Cellar, Ceph, ChinaMobile, Cloudflare, Cubbit, DigitalOcean, Dreamhost, Exaba, Fastly, FileLu, FlashBlade, GCS, HCP, Hetzner, HuaweiOBS, IBMCOS, IDrive, ImpossibleCloud, Infomaniak, Intercolo, IONOS, Leviia, Liara, Linode, LyveCloud, Magalu, Mega, Minio, Neon, Netease, Outscale, OVHcloud, Petabox, Qiniu, Rabata, RackCorp, Rclone, RelAix, Scaleway, Scality, SeaweedFS, Selectel, Servercore, SpectraLogic, Storj, Synology, TencentCOS, US3, Wasabi, Zadara, Zata, ZeroServices, Other","Hide":false,"Options":[
+  {"Name":"provider","Help":"Choose your S3 provider.","Examples":[{"Value":"AWS","Help":"Amazon Web Services (AWS) S3"},{"Value":"IBMCOS","Help":"IBM COS S3"},{"Value":"Minio","Help":"Minio Object Storage"},{"Value":"Other","Help":"Any other S3 compatible provider"}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"env_auth","Help":"Get AWS credentials from runtime (environment variables or EC2/ECS meta data if no env vars).","Examples":[{"Value":"false","Help":"Enter AWS credentials in the next step."},{"Value":"true","Help":"Get AWS credentials from the environment (env vars or IAM)."}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"false","Type":"bool"},
+  {"Name":"access_key_id","Help":"AWS Access Key ID.","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"secret_access_key","Help":"AWS Secret Access Key (password).","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"region","Help":"Region to connect to.","Provider":"AWS,BizflyCloud,Ceph,Cloudflare,Cubbit,DigitalOcean,Dreamhost,Exaba,Fastly,FileLu,GCS,HCP,Hetzner,HuaweiOBS,IBMCOS,ImpossibleCloud,Infomaniak,Intercolo,IONOS,Leviia,LyveCloud,Minio,Neon,Netease,Outscale,OVHcloud,Petabox,Qiniu,Rabata,RackCorp,Scaleway,Scality,SeaweedFS,Selectel,Servercore,Synology,Wasabi,Zadara,Zata,ZeroServices,Other","Examples":[{"Value":"us-east-1","Help":"The default endpoint - a good choice if you are unsure.","Provider":"AWS"},{"Value":"","Help":"Use this if unsure.","Provider":"Ceph,DigitalOcean,Dreamhost,Exaba,GCS,HCP,IBMCOS,Leviia,LyveCloud,Minio,Netease,Scality,SeaweedFS,Wasabi,Other"},{"Value":"us-east-1","Help":"US East 1","Provider":"Fastly"},{"Value":"us-east-1","Help":"New York, USA","Provider":"ImpossibleCloud"},{"Value":"us-east-1","Help":"Default region for compatibility.","Provider":"Infomaniak"},{"Value":"us-east-1","Help":"US East (N. Virginia)","Provider":"Neon,Petabox,Rabata"}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"endpoint","Help":"Endpoint for S3 API.","Provider":"AWS,Alibaba,ArvanCloud,Autonomys,BizflyCloud,Cellar,Ceph,ChinaMobile,Cloudflare,Cubbit,DigitalOcean,Dreamhost,Exaba,Fastly,FileLu,FlashBlade,GCS,HCP,Hetzner,HuaweiOBS,IBMCOS,ImpossibleCloud,Infomaniak,Intercolo,IONOS,Leviia,Liara,Linode,LyveCloud,Magalu,Mega,Minio,Neon,Netease,Outscale,OVHcloud,Petabox,Qiniu,Rabata,RackCorp,Rclone,RelAix,Scaleway,Scality,SeaweedFS,Selectel,Servercore,SpectraLogic,Storj,Synology,TencentCOS,US3,Wasabi,Zadara,Zata,ZeroServices,Other","Examples":[{"Value":"s3.us.cloud-object-storage.appdomain.cloud","Help":"US Cross Region Endpoint","Provider":"IBMCOS"}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"ibm_api_key","Help":"IBM API Key to be used to obtain IAM token","Provider":"IBMCOS","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"}
+ ]}
+]})JSON";
+
+RemoteProvider providerNamed(const QString &prefix) {
+  QString error;
+  const QVector<RemoteProvider> all =
+      ParseRemoteProviders(QByteArray(kProviders), &error);
+  for (const RemoteProvider &provider : all) {
+    if (provider.prefix == prefix) {
+      return provider;
+    }
+  }
+  return RemoteProvider();
+}
+
+template <typename T> T *fieldOf(const ProviderForm &form, const char *name) {
+  return qobject_cast<T *>(form.field(QString::fromLatin1(name)));
+}
+
+// Which tab of the form a field sits on.
+int tabOf(const ProviderForm &form, const char *name) {
+  auto *tabs = form.findChild<QTabWidget *>("providerTabs");
+  for (int i = 0; tabs != nullptr && i < tabs->count(); i++) {
+    if (tabs->widget(i)->isAncestorOf(form.field(QString::fromLatin1(name)))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+} // namespace
+
+class ProviderFormTest : public QObject {
+  Q_OBJECT
+
+private slots:
+  // fs/backend_config.go's MatchProvider.
+  void matchesProvidersTheWayRcloneDoes() {
+    QVERIFY(MatchesProvider("", "AWS"));
+    QVERIFY(MatchesProvider("AWS,Minio", ""));
+    QVERIFY(MatchesProvider("AWS,Minio", "Minio"));
+    QVERIFY(!MatchesProvider("AWS,Minio", "Ceph"));
+    QVERIFY(!MatchesProvider("AWS,Minio", "aws"));
+    QVERIFY(!MatchesProvider("!AWS,Minio", "AWS"));
+    QVERIFY(MatchesProvider("!AWS,Minio", "Ceph"));
+  }
+
+  void buildsEachBackendsFormFromItsOptions() {
+    const RemoteProvider sftp = providerNamed("sftp");
+    QCOMPARE(sftp.options.size(), 5);
+    ProviderForm sftpForm(sftp);
+    // A Sensitive value and a password are masked, the rest are not.
+    QCOMPARE(fieldOf<QLineEdit>(sftpForm, "host")->echoMode(),
+             QLineEdit::Password);
+    QCOMPARE(fieldOf<QLineEdit>(sftpForm, "pass")->echoMode(),
+             QLineEdit::Password);
+    QCOMPARE(fieldOf<QLineEdit>(sftpForm, "key_file_pass")->echoMode(),
+             QLineEdit::Password);
+    QCOMPARE(fieldOf<QLineEdit>(sftpForm, "port")->echoMode(),
+             QLineEdit::Normal);
+    QCOMPARE(fieldOf<QLineEdit>(sftpForm, "port")->placeholderText(),
+             QStringLiteral("22"));
+    QVERIFY(fieldOf<QCheckBox>(sftpForm, "ask_password") != nullptr);
+    QCOMPARE(tabOf(sftpForm, "host"), 0);
+    QCOMPARE(tabOf(sftpForm, "ask_password"), 1);
+    QCOMPARE(sftpForm.missingRequired(), QStringLiteral("host"));
+    fieldOf<QLineEdit>(sftpForm, "host")->setText("nas.local");
+    fieldOf<QLineEdit>(sftpForm, "pass")->setText(" two words ");
+    fieldOf<QCheckBox>(sftpForm, "ask_password")->setChecked(true);
+    QVERIFY(sftpForm.missingRequired().isEmpty());
+    // Untouched defaults stay out, and a password keeps its spaces.
+    QCOMPARE(sftpForm.parameters(),
+             (QJsonObject{{"host", "nas.local"},
+                          {"pass", " two words "},
+                          {"ask_password", "true"}}));
+
+    ProviderForm cryptForm(providerNamed("crypt"));
+    auto *names = fieldOf<QComboBox>(cryptForm, "filename_encryption");
+    QVERIFY(names != nullptr);
+    QVERIFY(names->isEditable());
+    QCOMPARE(names->currentText(), QStringLiteral("standard"));
+    auto *folders = fieldOf<QCheckBox>(cryptForm, "directory_name_encryption");
+    QVERIFY(folders->isChecked());
+    fieldOf<QLineEdit>(cryptForm, "remote")->setText("nas:vault");
+    fieldOf<QLineEdit>(cryptForm, "password")->setText("secret");
+    QCOMPARE(cryptForm.parameters(),
+             (QJsonObject{{"remote", "nas:vault"}, {"password", "secret"}}));
+    names->setCurrentIndex(names->findData("off"));
+    folders->setChecked(false);
+    QCOMPARE(cryptForm.parameters().value("filename_encryption").toString(),
+             QStringLiteral("off"));
+    QCOMPARE(
+        cryptForm.parameters().value("directory_name_encryption").toString(),
+        QStringLiteral("false"));
+
+    // Exclusive: only the examples can be picked.
+    ProviderForm azureForm(providerNamed("azureblob"));
+    auto *snapshots = fieldOf<QComboBox>(azureForm, "delete_snapshots");
+    QVERIFY(snapshots != nullptr);
+    QVERIFY(!snapshots->isEditable());
+    QCOMPARE(snapshots->count(), 3);
+    QCOMPARE(tabOf(azureForm, "delete_snapshots"), 1);
+    QVERIFY(azureForm.parameters().isEmpty());
+    snapshots->setCurrentIndex(snapshots->findData("only"));
+    QCOMPARE(azureForm.parameters(),
+             (QJsonObject{{"delete_snapshots", "only"}}));
+  }
+
+  // S3's options and examples follow the provider picked.
+  void showsOnlyThePickedProvidersOptions() {
+    ProviderForm form(providerNamed("s3"));
+    auto *provider = fieldOf<QComboBox>(form, "provider");
+    QVERIFY(provider != nullptr);
+    QCOMPARE(fieldOf<QLineEdit>(form, "secret_access_key")->echoMode(),
+             QLineEdit::Password);
+    QVERIFY(!form.field("ibm_api_key")->isHidden());
+
+    provider->setCurrentIndex(provider->findData("AWS"));
+    QVERIFY(form.field("ibm_api_key")->isHidden());
+    QVERIFY(!form.field("region")->isHidden());
+    auto *region = fieldOf<QComboBox>(form, "region");
+    QCOMPARE(region->count(), 1);
+    QCOMPARE(region->itemData(0).toString(), QStringLiteral("us-east-1"));
+    fieldOf<QLineEdit>(form, "ibm_api_key")->setText("typed while hidden");
+    QCOMPARE(form.parameters(), (QJsonObject{{"provider", "AWS"}}));
+
+    provider->setCurrentIndex(provider->findData("IBMCOS"));
+    QVERIFY(!form.field("ibm_api_key")->isHidden());
+    auto *endpoint = fieldOf<QComboBox>(form, "endpoint");
+    QCOMPARE(endpoint->count(), 1);
+    QCOMPARE(region->count(), 1);
+    QCOMPARE(region->itemData(0).toString(), QString());
+    QCOMPARE(form.parameters().value("ibm_api_key").toString(),
+             QStringLiteral("typed while hidden"));
+  }
+};
+
+QTEST_MAIN(ProviderFormTest)
+#include "provider_form_test.moc"

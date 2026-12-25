@@ -1,0 +1,242 @@
+#include "provider_form.h"
+
+namespace {
+
+QString firstLine(const QString &text) {
+  return text.trimmed().section(QChar('\n'), 0, 0).trimmed();
+}
+
+} // namespace
+
+bool MatchesProvider(const QString &providerList, const QString &provider) {
+  if (providerList.isEmpty() || provider.isEmpty()) {
+    return true;
+  }
+  QString list = providerList;
+  const bool negate = list.startsWith(QChar('!'));
+  if (negate) {
+    list.remove(0, 1);
+  }
+  const bool matched = list.split(QChar(',')).contains(provider);
+  return negate ? !matched : matched;
+}
+
+bool ProviderFormSupported(const QString &prefix) {
+  // Measured on rclone 1.76.1: config/create with nonInteractive makes each
+  // of these in one call. Drive and the other sign-in backends answer with
+  // a question instead (State "client_id_warning" for drive).
+  static const QStringList kSupported{"alias", "crypt",  "local",
+                                      "s3",    "sftp",   "webdav"};
+  return kSupported.contains(prefix);
+}
+
+ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
+    : QWidget(parent) {
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  auto *tabs = new QTabWidget(this);
+  tabs->setObjectName("providerTabs");
+  layout->addWidget(tabs);
+
+  auto addPage = [tabs](const QString &title) {
+    auto *scroll = new QScrollArea(tabs);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *page = new QWidget(scroll);
+    auto *form = new QFormLayout(page);
+    form->setLabelAlignment(Qt::AlignRight);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(8);
+    scroll->setWidget(page);
+    tabs->addTab(scroll, title);
+    return form;
+  };
+  QFormLayout *basic = addPage("Options");
+  QFormLayout *advanced = nullptr;
+
+  for (const ProviderOption &option : provider.options) {
+    // rclone's own configurator skips the first, and rclone after 1.76
+    // refuses the second over config/create.
+    if ((option.hide & 2) != 0 || option.exec) {
+      continue;
+    }
+    if (option.advanced && advanced == nullptr) {
+      advanced = addPage("Advanced");
+    }
+    QFormLayout *form = option.advanced ? advanced : basic;
+
+    QWidget *field = nullptr;
+    if (option.type == QLatin1String("bool")) {
+      auto *check = new QCheckBox(this);
+      check->setChecked(option.defaultStr == QLatin1String("true"));
+      field = check;
+    } else if (!option.examples.isEmpty()) {
+      auto *combo = new QComboBox(this);
+      combo->setEditable(!option.exclusive);
+      if (combo->isEditable()) {
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        combo->lineEdit()->setPlaceholderText(option.defaultStr);
+      }
+      field = combo;
+    } else {
+      auto *line = new QLineEdit(this);
+      if (option.isPassword || option.sensitive) {
+        line->setEchoMode(QLineEdit::Password);
+      }
+      line->setPlaceholderText(option.defaultStr);
+      field = line;
+    }
+    field->setObjectName(option.name);
+    field->setAccessibleName(option.name);
+    field->setToolTip(option.help.trimmed());
+    form->addRow(option.required ? QString("%1 (required):").arg(option.name)
+                                 : QString("%1:").arg(option.name),
+                 field);
+    mRows.append({option, field, form});
+  }
+
+  for (const Row &row : std::as_const(mRows)) {
+    if (qobject_cast<QComboBox *>(row.field) != nullptr) {
+      fillExamples(row);
+    }
+    if (row.option.name == QLatin1String("provider")) {
+      if (auto *combo = qobject_cast<QComboBox *>(row.field)) {
+        QObject::connect(combo, &QComboBox::currentTextChanged, this,
+                         [this]() { applyProvider(); });
+      } else if (auto *line = qobject_cast<QLineEdit *>(row.field)) {
+        QObject::connect(line, &QLineEdit::textChanged, this,
+                         [this]() { applyProvider(); });
+      }
+    }
+  }
+  applyProvider();
+}
+
+QString ProviderForm::chosenProvider() const {
+  for (const Row &row : mRows) {
+    if (row.option.name == QLatin1String("provider")) {
+      return valueOf(row);
+    }
+  }
+  return QString();
+}
+
+QString ProviderForm::valueOf(const Row &row) const {
+  if (auto *check = qobject_cast<QCheckBox *>(row.field)) {
+    return check->isChecked() ? QStringLiteral("true") : QStringLiteral("false");
+  }
+  if (auto *combo = qobject_cast<QComboBox *>(row.field)) {
+    if (!combo->isEditable()) {
+      return combo->currentData().toString();
+    }
+    // A picked example shows its text, which isn't always its value.
+    const QString text = combo->currentText().trimmed();
+    const int picked = combo->findText(text, Qt::MatchExactly);
+    return picked >= 0 ? combo->itemData(picked).toString() : text;
+  }
+  if (auto *line = qobject_cast<QLineEdit *>(row.field)) {
+    // A password keeps its spaces.
+    return line->echoMode() == QLineEdit::Password ? line->text()
+                                                   : line->text().trimmed();
+  }
+  return QString();
+}
+
+bool ProviderForm::rowShown(const Row &row) const {
+  return MatchesProvider(row.option.provider, chosenProvider());
+}
+
+void ProviderForm::fillExamples(const Row &row) {
+  auto *combo = qobject_cast<QComboBox *>(row.field);
+  if (combo == nullptr) {
+    return;
+  }
+  // Text the user typed stays. A picked example goes back to the default,
+  // since the new list may not have it.
+  QString typed;
+  if (combo->isEditable() &&
+      combo->findText(combo->currentText(), Qt::MatchExactly) < 0) {
+    typed = combo->currentText();
+  }
+  const QString provider = row.option.name == QLatin1String("provider")
+                               ? QString()
+                               : chosenProvider();
+  const QSignalBlocker blocker(combo);
+  combo->clear();
+  int defaultIndex = -1;
+  for (const ProviderExample &example : row.option.examples) {
+    if (!MatchesProvider(example.provider, provider)) {
+      continue;
+    }
+    const QString label =
+        example.value.isEmpty() ? firstLine(example.help) : example.value;
+    combo->addItem(label, example.value);
+    combo->setItemData(combo->count() - 1, example.help.trimmed(),
+                       Qt::ToolTipRole);
+    if (defaultIndex < 0 && example.value == row.option.defaultStr) {
+      defaultIndex = combo->count() - 1;
+    }
+  }
+  if (!combo->isEditable()) {
+    combo->setCurrentIndex(defaultIndex >= 0 ? defaultIndex : 0);
+  } else if (!typed.isEmpty()) {
+    combo->setEditText(typed);
+  } else if (defaultIndex >= 0 && !row.option.defaultStr.isEmpty()) {
+    combo->setCurrentIndex(defaultIndex);
+  } else {
+    combo->setCurrentIndex(-1);
+    combo->setEditText(QString());
+  }
+}
+
+void ProviderForm::applyProvider() {
+  for (const Row &row : std::as_const(mRows)) {
+    const bool shown = rowShown(row);
+    row.layout->setRowVisible(row.field, shown);
+    if (shown && row.option.name != QLatin1String("provider")) {
+      fillExamples(row);
+    }
+  }
+}
+
+QJsonObject ProviderForm::parameters() const {
+  QJsonObject chosen;
+  for (const Row &row : mRows) {
+    if (!rowShown(row)) {
+      continue;
+    }
+    const QString value = valueOf(row);
+    if (row.option.type == QLatin1String("bool")) {
+      const QString defaultValue =
+          row.option.defaultStr == QLatin1String("true") ? "true" : "false";
+      if (value != defaultValue) {
+        chosen.insert(row.option.name, value);
+      }
+      continue;
+    }
+    if (!value.isEmpty() && value != row.option.defaultStr) {
+      chosen.insert(row.option.name, value);
+    }
+  }
+  return chosen;
+}
+
+QString ProviderForm::missingRequired() const {
+  for (const Row &row : mRows) {
+    if (row.option.required && rowShown(row) && valueOf(row).isEmpty() &&
+        row.option.defaultStr.isEmpty()) {
+      return row.option.name;
+    }
+  }
+  return QString();
+}
+
+QWidget *ProviderForm::field(const QString &option) const {
+  for (const Row &row : mRows) {
+    if (row.option.name == option) {
+      return row.field;
+    }
+  }
+  return nullptr;
+}
