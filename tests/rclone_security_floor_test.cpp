@@ -28,16 +28,21 @@ private slots:
     // Fixes the 2026-10-09 batch but not GHSA-f8p4-8g4j-q3m2 (rc requests
     // read before the login is checked), which reaches the app's own rcd.
     QTest::newRow("1.75.2") << "1.75.2" << true;
-    QTest::newRow("1.76.0") << "1.76.0" << false;
+    // The floor from 2026-11-15 to 2026-12-25. All 13 advisories fixed in
+    // 1.76.1 list it as affected.
+    QTest::newRow("1.76.0") << "1.76.0" << true;
+    QTest::newRow("1.76.0 as printed") << "rclone v1.76.0" << true;
+    QTest::newRow("1.76.1") << "1.76.1" << false;
     QTest::newRow("1.77.0") << "1.77.0" << false;
     QTest::newRow("2.0.0") << "2.0.0" << false;
-    QTest::newRow("padded") << "1.76" << false;
-    QTest::newRow("whitespace") << "  1.76.0  " << false;
-    QTest::newRow("as printed") << "rclone v1.76.0" << false;
+    QTest::newRow("padded") << "1.77" << false;
+    QTest::newRow("whitespace") << "  1.76.1  " << false;
+    QTest::newRow("as printed") << "rclone v1.76.1" << false;
     QTest::newRow("v prefix below") << "v1.75.2" << true;
     // A dev or beta build of the floor release may predate its fixes, the
     // same rule SelfUpdateIsSafe applies. compareVersion alone ranks
-    // "1.76.0-beta.9200" above 1.76.0, which is why the suffix is handled.
+    // "1.76.1-beta.9250" above 1.76.1, which is why the suffix is handled.
+    QTest::newRow("1.76.1-DEV") << "1.76.1-DEV" << true;
     QTest::newRow("1.76.0-DEV") << "1.76.0-DEV" << true;
     QTest::newRow("1.76.0 beta") << "v1.76.0-beta.9200.0123abcd" << true;
     QTest::newRow("1.75.2-DEV") << "1.75.2-DEV" << true;
@@ -62,11 +67,11 @@ private slots:
     QVERIFY(!RcloneSecurityFloor::IsBelowFloor("rclone"));
   }
 
-  void floorIsAtLeastTheNovember2026Batch() {
-    QVERIFY2(!RcloneSecurityFloor::IsBelowFloor("1.76.0"),
+  void floorIsAtLeastTheDecember2026Batch() {
+    QVERIFY2(!RcloneSecurityFloor::IsBelowFloor("1.76.1"),
              "the floor must not sit above a version that is already safe");
-    QVERIFY2(RcloneSecurityFloor::IsBelowFloor("1.75.2"),
-             "1.75.2 predates the 2026-11-06 advisories");
+    QVERIFY2(RcloneSecurityFloor::IsBelowFloor("1.76.0"),
+             "1.76.0 predates the 2026-12-09 advisories");
   }
 
   void offersSelfUpdateOnlyWhereTheUpdaterIsFixed_data() {
@@ -116,6 +121,11 @@ private slots:
     // "security fixes are available" tells nobody what they are risking.
     const QString summary = RcloneSecurityFloor::AdvisorySummary();
     QVERIFY(summary.contains(RcloneSecurityFloor::kMinimumVersion));
+    // The 1.76.1 batch: serving over webdav or ftp, serve s3, and seafile or
+    // gofile remotes.
+    QVERIFY(summary.contains("GHSA-m37p-m8f8-xmgf"));
+    QVERIFY(summary.contains("GHSA-4676-56q3-3xcf"));
+    QVERIFY(summary.contains("GHSA-3q5q-6wjr-539h"));
     // serve webdav, serve s3, selfupdate and the rc daemon: the advisories
     // that reach paths the app starts itself.
     QVERIFY(summary.contains("GHSA-44pm-2q5p-fm63"));
@@ -124,8 +134,9 @@ private slots:
     QVERIFY(summary.contains("GHSA-qjw8-8hmp-c3m6"));
     QVERIFY(summary.contains("GHSA-w33h-3qgq-8mv8"));
     QVERIFY(summary.contains("GHSA-f8p4-8g4j-q3m2"));
-    // A 1.75.2 user is below the floor but has every fix except the rc one.
-    // The text has to say where the older advisories stop.
+    // A 1.76.0 or 1.75.2 user is below the floor but already has the older
+    // fixes. The text has to say where each batch stops.
+    QVERIFY(summary.contains("before 1.76.0"));
     QVERIFY(summary.contains("before 1.75.2"));
   }
 

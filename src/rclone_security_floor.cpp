@@ -3,12 +3,12 @@
 
 namespace RcloneSecurityFloor {
 
-// rclone 1.75.2 (2026-10-09) and 1.76.0 (2026-11-06) closed 18 advisories,
-// and 17 of them list 1.75.1, the previous floor, as affected. Several reach
-// code this app runs itself: serve webdav, serve s3, selfupdate and the rc
-// daemon.
-const char kMinimumVersion[] = "1.76.0";
-const char kReviewedDate[] = "2026-11-15";
+// rclone 1.76.1 (2026-12-09) closed 13 advisories, and every one lists
+// 1.76.0, the previous floor, as affected. Three reach what this app does:
+// serving a local folder over webdav or ftp, serve s3, and seafile or gofile
+// remotes.
+const char kMinimumVersion[] = "1.76.1";
+const char kReviewedDate[] = "2026-12-25";
 const int kReviewIntervalDays = 180;
 
 namespace {
@@ -46,11 +46,17 @@ bool IsBelowFloor(const QString &version) {
 }
 
 QString AdvisorySummary() {
-  // 1.75.2 fixed the serve and selfupdate advisories, so only the rc one
-  // still applies to it. The text must not tell a 1.75.2 user otherwise.
+  // Each batch names the release that fixed it, so a 1.76.0 or 1.75.2 user
+  // isn't told about holes they no longer have.
   return QString(
-             "rclone %1 fixes the remote-control daemon this app starts, "
-             "which reads a request of any size before checking the login "
+             "rclone %1 fixes three holes in features this app uses. Serving "
+             "a local folder over WebDAV or FTP follows hidden symlinks out "
+             "of that folder (GHSA-m37p-m8f8-xmgf). Serve S3 can hand out "
+             "files that aren't in any bucket (GHSA-4676-56q3-3xcf). A "
+             "Seafile or Gofile server can add lines to rclone.conf "
+             "(GHSA-3q5q-6wjr-539h). In versions before 1.76.0, the "
+             "remote-control daemon this app starts also reads a request of "
+             "any size before checking the login "
              "(GHSA-f8p4-8g4j-q3m2). Versions before 1.75.2 also have holes "
              "in other features this app uses. Serve WebDAV can create, "
              "overwrite and delete files outside the shared folder "
