@@ -51,12 +51,13 @@ Supports Windows, macOS, GNU/Linux and the BSD family.
 *   Change a running transfer's speed limit, or let it slow down on its own while other apps use the network
 *   On Windows, copy files another program has open (an Outlook data file, a database) by reading them from a shadow copy of the drive
 *   Stream media files to a player such as [mpv](https://mpv.io/) or [VLC](https://www.videolan.org)
-*   Mount and unmount remotes (Windows needs [WinFsp](https://winfsp.dev/). Use [WinFsp 2026](https://github.com/winfsp/winfsp/releases/tag/v2.2) or newer, because older versions lack its security fixes and the app warns about them. macOS can use macFUSE 5.2+, fuse-t, or rclone `nfsmount` when available)
+*   Mount and unmount remotes (Windows needs [WinFsp](https://winfsp.dev/), and the app offers to install it when you mount. Use [WinFsp 2026](https://github.com/winfsp/winfsp/releases/tag/v2.2) or newer, because older versions lack its security fixes and the app warns about them. macOS can use macFUSE 5.2+, fuse-t, or rclone `nfsmount` when available)
 *   Put several remotes together as one, so they browse and mount as a single drive
 *   Work through an rclone running on another computer, like a NAS, with its remotes and its disks
-*   Optional tray icon with finished-transfer notifications
+*   Optional tray icon with finished-transfer notifications, and Stop All Jobs and Unmount All in its menu
 *   Portable mode keeps the app, rclone and its config on a memory stick
 *   Google Drive "shared with me" support
+*   A notice for Google Drive remotes that still sign in through rclone's shared client ID, which is being retired
 *   Public link generation for remotes that support sharing
 *   Saved tasks let you set up a job once, then run or edit it later (dry runs too). A Copy or Sync task can send one source to several destinations
 *   Put a saved task on your system's scheduler (Task Scheduler, launchd, systemd or cron), and have it wait until the computer is plugged in or off a metered network if you like
@@ -72,7 +73,7 @@ sha256sum -c SHA256SUMS
 
 The Windows binaries are **not code-signed**, so SmartScreen warns on first run. Verify the checksum, then choose More info and Run anyway. Signing needs a certificate the project does not have yet.
 
-You don't need to install rclone first. If the app can't find it at startup, it offers to download the current release from rclone.org and checks it against rclone's published checksums. On Windows it saves `rclone.exe` next to the app, asking for permission when that's under Program Files. Elsewhere it goes in the app's data folder. To use an rclone you already have, pick it in Preferences.
+You don't need to install rclone first. If the app can't find it at startup, it offers to download the current release from rclone.org and checks it against rclone's published checksums. On Windows it saves `rclone.exe` next to the app, asking for permission when that's under Program Files. Elsewhere it goes in the app's data folder. To use an rclone you already have, pick it in Preferences. Preferences can also download it later, through your saved proxy, and falls back to rclone's GitHub release when rclone.org doesn't answer.
 
 For macOS, Linux and BSD, build from source with the instructions below. The maintainer builds and publishes artifacts from a local machine, and this repository does not provide a CI build on push or artifact attestation. The one exception is the macOS DMG. There's no Mac on hand, so a workflow that only runs when started by hand builds it on a GitHub-hosted Mac and keeps it as a workflow artifact.
 

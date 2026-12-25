@@ -60,13 +60,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: each sync, copy or move keeps a report in the app data folder (CLI `--combined`, rc `combined` on rclone 1.76.0 and later); the job card's "Changes" view lists added, replaced, deleted and failed files with a filter; reports are pruned with job history; with an older rc daemon the view says the report needs rclone 1.76.0.
   Complexity: M
 
-- [ ] P2 — Offer to install WinFsp when a mount needs it
-  Why: mounting on Windows without WinFsp opens the WinFsp download page in a browser and stops, so a new user still has to find, download and run an installer by hand before the mount works.
-  Evidence (Verified): `src/main_window.cpp:5244-5254` shows "WinFsp required" and calls `QDesktopServices::openUrl(WinFspFloor::kDownloadUrl)`; `src/winfsp_floor.cpp` already knows the minimum safe WinFsp version.
-  Touches: `src/main_window.cpp`, `src/winfsp_floor.{h,cpp}`, `src/rclone_installer.{h,cpp}` (shared download and progress code), `tests/winfsp_floor_test.cpp`
-  Acceptance: the dialog offers "Install WinFsp", downloads the current stable MSI from WinFsp's GitHub release, checks its Authenticode signature and publisher, runs it elevated with basic UI and carries on with the mount when it finishes; Cancel keeps today's behavior.
-  Complexity: M
-
 ### P3
 
 - [ ] P3 — Finish the deletion preview's config-section and folder-move cases
@@ -118,13 +111,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: a retry reads config/dump again and runs on core/command when a section gained a `global.` option, with a real-rcd row that edits rclone.conf between tries. For a remote daemon, its settings offer a switch (off by default, with the reason beside it) that runs its transfers as separate rclone processes, unless a measured way to read the host's environment over rc turns up first.
   Complexity: M
 
-- [ ] P3 — Kill immediately on Windows instead of waiting out a terminate that cannot arrive
-  Why: `QProcess::terminate()` posts `WM_CLOSE` to top-level windows and the main thread, which a console child such as rclone never receives, so every cancel on Windows sits through the full five-second fallback before anything happens.
-  Evidence: doc.qt.io/qt-6/qprocess.html states terminate has no effect on a process with no event loop or window; `src/job_widget.cpp:538` calls `terminate()` then `kill()` after 5000 ms, and the same pattern appears at `src/mount_widget.cpp:399`, `src/remote_widget.cpp:1927` and `src/stream_widget.cpp:118-119`.
-  Touches: `src/job_widget.cpp`, `src/mount_widget.cpp`, `src/remote_widget.cpp`, `src/stream_widget.cpp`
-  Acceptance: on Windows the cancel path calls `kill()` directly and the "Stopping" state clears within a second; on POSIX `terminate()` plus the existing fallback is retained so `SIGTERM` still gets its chance; mount unmount keeps its existing dirty-VFS-cache warning ahead of either path.
-  Complexity: S
-
 - [ ] P3 — Surface bisync conflicts as a resolvable list
   Why: bisync conflicts are exposed only as a `--conflict-resolve` policy chosen before the run, so a user who picks "none (report only)" gets a log line and no way to act; the field's best-documented model is a per-file conflict list with a stated remedy.
   Evidence: `src/transfer_dialog.cpp:322-330` offers the policy combo and nothing else; Mountain Duck documents nine conflict scenarios each mapped to a state and a manual remedy (docs.mountainduck.io/mountainduck/connect/sync/); rclone writes `..path1`/`..path2` conflict copies.
@@ -141,13 +127,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Complexity: M
   Note (2026-11-15): the release-publishing dependency is met. v2.0.2 was published on 2026-09-05 with a `SHA256SUMS` file, so there is something to update to.
 
-- [ ] P3 — Fix the latent memory-safety and lifetime defects found in the audit
-  Why: none is reachable today, but each is one call-site change away from an out-of-bounds access or a per-invocation leak, and the project has no sanitizer build to catch them.
-  Evidence: `src/item_model.cpp:8-16` computes `(int)((size_t)text.length() - 2)` with no length guard and can index `spinner[5]` on a four-element array; `src/job_widget.cpp:225` computes a percentage with no clamp; `src/remote_widget.cpp:1906-1916` allocates an unused second `QProcess` per `serve` invocation and never deletes it; `src/item_model.cpp:399-412` returns `false` from `dropMimeData` after emitting `drop(...)`.
-  Touches: `src/item_model.cpp`, `src/job_widget.cpp`, `src/remote_widget.cpp`
-  Acceptance: `advanceSpinner` returns unchanged for inputs shorter than two characters and clamps the index; the percentage is bounded to 0-100; the serve path constructs no unused process; `dropMimeData` returns `true` when it emitted `drop`; each fix has a test that fails before it.
-  Complexity: S
-
 - [ ] P3 — Add a sanitizer build option and local fuzz targets for the three parsers
   Why: the listing parser, the stats parser and the task-store loader are the historically broken surfaces and all three consume input the app does not control; no sanitizer or fuzzing configuration exists. Moved from Roadmap_Blocked.md — its prerequisite (parser test infrastructure) exists once the P1 parser-extraction item lands, and local targets need no CI.
   Evidence: `-fsanitize` appears nowhere in `CMakeLists.txt` or `src/CMakeLists.txt`; the parsers live in `src/item_model.cpp`, `src/job_widget.cpp` and `src/job_options_store.cpp`.
@@ -162,27 +141,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: `/wd4189` is removed and the resulting warnings are fixed rather than suppressed; `/wd4100` is either removed or matched by `-Wno-unused-parameter` on the other compilers so both legs agree; a Release build is clean on MSVC and GCC.
   Complexity: S
   Note (2026-11-15): PR #19 (giflw, merged 2026-11-14) needed source changes to build with warnings as errors, so outside contributors do build that way.
-
-- [ ] P3 — Require Qt Test only when tests are being built
-  Why: `find_package` demands the Test component unconditionally, so a Qt installation without QtTest cannot configure the application even with testing disabled.
-  Evidence: `CMakeLists.txt:11` lists `Test` among required components outside any `BUILD_TESTING` guard.
-  Touches: `CMakeLists.txt`
-  Acceptance: configuring with `-DBUILD_TESTING=OFF` succeeds against a Qt install lacking QtTest and still builds the application; with testing on, a missing QtTest fails with a message naming the component.
-  Complexity: S
-
-- [ ] P3 — Give the CLI a `--help` and reject unknown arguments
-  Why: the app accepts six command-line flags, prints none of them, and silently launches the GUI when given a typo, which contradicts the project's own rule that failures must not be silent.
-  Evidence: `src/main.cpp:55` handles `--version` before `QApplication` exists; `:295` `--run-task`; `:393` `--list-tasks`; `:438` `--send-to`; `:450-451` `--minimized` and `--tray`; no `--help` and no unknown-argument branch. `--help` belongs with `--version`, so it works with no display.
-  Touches: `src/main.cpp`
-  Acceptance: `--help` prints every supported flag with one line each and exits 0; an unrecognised argument beginning with `--` prints the same list to stderr and exits non-zero; a smoke test asserts both exit codes.
-  Complexity: S
-
-- [ ] P3 — Add "Stop all jobs" and "Unmount all" to the tray menu
-  Why: when a remote stops answering, every running job and mount has to be stopped one card at a time from the main window, and a mount that can't reach its remote can make Windows Explorer very unresponsive.
-  Evidence (Verified): the tray menu has only Show, Job History, Watch Folders and Quit (`src/main_window.cpp:1641-1661`); Rclone Manager v0.3.3 "Emergency Stop" ("immediately unmounts all remotes and halts all active serves"); forum.rclone.org topic 54067.
-  Touches: `src/main_window.cpp`, `src/job_widget.cpp`, `src/mount_widget.cpp`, `src/stream_widget.cpp`, `src/remote_widget.cpp` (serves)
-  Acceptance: both actions run at once with no dialog and finish with a tray message giving the count stopped; "Unmount all" skips any mount whose VFS cache still has uploads pending and names it in that message, so the existing dirty-cache warning is never bypassed; both entries are disabled when there's nothing to stop.
-  Complexity: S
 
 ## Research-Driven Additions (2026-12-24)
 
@@ -205,11 +163,8 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 
 ### Notes on existing items (2026-12-24)
 
-- P2 "Offer to install WinFsp when a mount needs it": WinFsp 2026 is now a stable release (2.2.26323, 2026-11-19), and winget's `WinFsp.WinFsp` installs it, so the offer can install the stable MSI.
 - P2 "Build the remote-creation form from `config/providers`": rclone#10651 (opened 2026-12-17) reports that `config/create` deletes an existing remote when creation fails, on v1.77.0-DEV. rclone 1.76.1 keeps a token passed to `config create`/`config update`, and rclone master refuses Exec options over `config/create` and `config/update` (commit 1170dcf969).
 - P2 "Show what a finished sync, copy or move changed": rclone's v1.76.1 rc docs say that when an operation fails, its reports are only available if it ran with `_async`, as part of the job output.
-- P2 "Keep the computer awake while jobs run": rclone#10519 (opened 2026-12-02) reports that on Linux, in-flight FUSE requests already block suspend.
-- P2 "Start RcloneBrowserNG at login": Rclone Manager v0.3.8 (2026-12-07) added "Start Early at Sign-In (Windows)" through Task Scheduler.
 - P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).
 
 ## Research-Driven Additions (2026-12-25)

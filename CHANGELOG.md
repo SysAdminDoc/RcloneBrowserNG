@@ -31,6 +31,9 @@
 -   ADDED: The Remotes page names any Google Drive remote that still uses rclone's shared client ID, which Google is retiring during 2026, and links rclone's guide to making your own. A remote with its own client ID, a service account or env_auth isn't listed.
 -   ADDED: Download rclone in Preferences, next to the rclone path. It runs the same checked download as the startup offer and fills in the path, so after "Not now" you no longer have to restart the app to get it.
 -   ADDED: The Job History window can remove the selected run or clear them all, right away. Remove keeps any run that another copy of the app or a scheduled task added while the window was open.
+-   ADDED: `--help` lists the app's command line options. An unknown option prints that list and exits with an error instead of opening the window, so a scheduled task with a typo no longer fails without a word.
+-   ADDED: Stop All Jobs and Unmount All in the tray menu. Both act right away and a tray message says how it went. A mount that's still uploading stays up, and the message names it.
+-   ADDED: Mounting on Windows without WinFsp offers to install it. The app downloads the current release from WinFsp's GitHub, checks who signed it, runs the installer and then mounts.
 
 ### Security
 -   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
@@ -75,6 +78,8 @@
 -   FIXED: The bisync preview counts the files it renames because both sides changed.
 -   FIXED: A folder name that spells out an rclone option, like `global.dry_run=false` behind an alias or a union, can't turn a dry run into a real one anymore.
 -   FIXED: The preview picks the right delete limit when a union, a combine, a backup folder or a compare folder sets its own.
+-   FIXED: Cancelling a job or a stream on Windows took five seconds. rclone stops right away now.
+-   FIXED: Dropping files on a remote told the program they came from that the drop was refused, after taking them. A file name the loading indicator didn't expect and a progress value out of range could also read past what they should have.
 
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
@@ -82,6 +87,7 @@
 -   FIXED: clang stopped on a timeout constant in `rclone_installer.cpp` that only the Windows code uses, which broke the macOS build. Also from @Gamnn's pull request (#24)
 -   FIXED: A packager can set `CMAKE_OSX_DEPLOYMENT_TARGET` again (it was always forced to 11.0), and the tests pass on macOS and Linux and from any working folder: the source scan finds `src/` on its own, the VSS path helper turns backslashes into slashes on every platform, two message-box checks no longer depend on a title macOS doesn't show, and the local disk check looks for the system drive instead of the temp folder's, which can be tmpfs. Found by ovlerfork's patch set for this project (patches 0001 and 0003)
 -   FIXED: Running the tests left a folder per test in your real app data folder (`%LOCALAPPDATA%` on Windows) every time. They now write to Qt's test location and clean it up when they finish
+-   FIXED: The app builds from source without Qt Test when the tests are turned off. With them on, a missing Qt Test stops the configure step and says so
 
 ## [2.2.1] - 2026-12-07
 ### Bug Fixes
