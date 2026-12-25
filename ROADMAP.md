@@ -25,29 +25,7 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: all `QMessageBox` text, `setText`/`setToolTip`/`setAccessibleName` literals and status strings are wrapped in `tr()`; `qt_add_translations` (or `lupdate`/`lrelease` targets) regenerates `translations/rclonebrowser_en.ts`; the generated `.qm` is embedded via `resources.qrc` and loads at startup; a test asserts the `.ts` contains more than 400 source strings.
   Complexity: L
 
-- [ ] P3 — Give Linux and macOS mounts the rc endpoint Windows mounts have
-  Why: a mount card's cache line (uploads waiting, cache size) and its Refresh listing button read the mount's rc, and only a Windows mount is started with one, so on Linux and macOS the card has neither and unmounting can't warn about uploads still waiting.
-  Evidence: `MainWindow::launchMount` adds `--rc --rc-addr` and the per-mount rc login only under `Q_OS_WIN32`; `MountWidget` builds the cache line only when it has an rc address; `MountWidget::cancel` asks `confirmNoPendingVfsUploads` only on Windows.
-  Touches: `src/main_window.cpp`, `src/mount_widget.cpp`
-  Acceptance: a FUSE mount on Linux and an nfsmount or FUSE mount on macOS start with the same random rc login and port as Windows, their cards show the cache line and Refresh listing, and unmounting one with uploads waiting asks first; checked on a Linux and a macOS machine.
-  Complexity: S
-
 ### P3
-
-- [ ] P3 — Add an in-app update path for the application itself
-  Why: the app checks GitHub and opens a browser, which is the least likely of the update routes to be followed through; rclone gets `selfupdate` but the GUI does not.
-  Evidence: `src/main_window.cpp:4450` and `:4486` fetch the latest release and open the releases page; `kapitainsky#249`. The AppImage already embeds `gh-releases-zsync` metadata (`scripts/release_AppImage.sh`).
-  Touches: `src/main_window.cpp`, `scripts/release_AppImage.sh`, `scripts/release_windows.cmd`
-  Acceptance: on Linux the AppImage offers "Download and apply update" using the embedded zsync metadata and verifies the SHA256 before swapping; on Windows and macOS the app downloads the release asset, verifies its `SHA256SUMS` entry, and opens the verified installer; a failed hash aborts with a visible error.
-  Complexity: M
-  Note (2026-11-15): the release-publishing dependency is met. v2.0.2 was published on 2026-09-05 with a `SHA256SUMS` file, so there is something to update to.
-
-- [ ] P3 — Add a sanitizer build option and local fuzz targets for the three parsers
-  Why: the listing parser, the stats parser and the task-store loader are the historically broken surfaces and all three consume input the app does not control; no sanitizer or fuzzing configuration exists. Moved from Roadmap_Blocked.md — its prerequisite (parser test infrastructure) exists once the P1 parser-extraction item lands, and local targets need no CI.
-  Evidence: `-fsanitize` appears nowhere in `CMakeLists.txt` or `src/CMakeLists.txt`; the parsers live in `src/item_model.cpp`, `src/job_widget.cpp` and `src/job_options_store.cpp`.
-  Touches: `CMakeLists.txt`, new `fuzz/` directory, `scripts/release_check.py`
-  Acceptance: `-DENABLE_SANITIZERS=ON` builds the app and tests with ASan and UBSan on GCC/Clang and the full suite passes under them; three libFuzzer targets build behind `-DENABLE_FUZZING=ON` with seed corpora taken from the recorded fixtures; each runs 60 seconds clean.
-  Complexity: M
 
 - [ ] P3 — Bring MSVC and GCC warning policy into line
   Why: unused locals are a build failure on Linux and invisible on Windows, so the two legs of the build disagree about what counts as a warning and Windows-only code drifts.
@@ -67,30 +45,23 @@ Added 2026-12-25 from a read of every open issue and pull request on the classic
 
 ### P3
 
-- [ ] P2 — Answer rclone's follow-up questions in the remote form
-  Why: when config/create comes back with a State and an Option (Drive's `client_id_warning`, any sign-in step), the form deletes the half-made section and sends you to the terminal, so Drive, OneDrive and Dropbox still need one.
-  Evidence: measured on rclone 1.76.1 (2026-12-25): a Drive create answers State `client_id_warning` and leaves a half-made section behind. `src/provider_form.cpp` handles that answer by cleaning up and offering the terminal.
-  Touches: `src/provider_form.{h,cpp}`, `src/main_window.cpp`, `tests/provider_form_test.cpp`
-  Acceptance: the form drives the State/result exchange with `continue`, the browser sign-in included, and a Drive remote can be made from the form with nothing left half-made if it's cancelled.
-  Complexity: L
+- [ ] P2 — Find why a process's first rcd misses the 30 second start
+  Why: the first rclone daemon a test process starts often misses the engine's 30 second start ("rclone rcd did not become ready"), and later ones in the same process are fine. The app starts its own daemon the same way, so a user's first transfer may wait or fail the same way.
+  Evidence: seen in rc_route_test, rc_job_widget_test and remote_daemon_test runs on 2026-12-25 whenever a real-rcd function ran first in its process; each passed behind a quick function.
+  Touches: `src/rclone_rc_engine.cpp`, `src/remote_daemon.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: the first `rc/noopauth` request in a fresh process is timed against a second one, the slow step is named (rclone's start, the first network request's proxy lookup, or something else), and a real-rcd function run first in its process passes.
+  Complexity: S
 
-- [ ] P3 — Widen the remote form past six types
-  Why: `ProviderFormSupported` only allows alias, crypt, local, s3, sftp and webdav, so every other type still opens a terminal.
-  Evidence: `src/provider_form.cpp` ProviderFormSupported.
+- [ ] P3 — Offer the remote form on a remote daemon
+  Why: the form is local-only, because a browser sign-in would open on the daemon's machine. Answering No to `config_is_local` leads to the token question that `rclone authorize` on this PC can answer.
+  Evidence: measured on rclone 1.76.1 (2026-12-25): OneDrive and Dropbox start at `config_is_local`, Drive reaches it after the client ID questions, and nothing touches the network before it's answered.
+  Touches: `src/provider_form.{h,cpp}`, `src/main_window.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: on a remote daemon the form makes an S3 remote, and with a token pasted from `rclone authorize` on this PC, a Drive remote.
+  Complexity: M
+
+- [ ] P3 — Open the form for the other sign-in backends
+  Why: Box, pCloud, Google Photos and the other backends that use rclone's shared sign-in steps still open a terminal.
   Touches: `src/provider_form.cpp`, `tests/provider_form_test.cpp`
-  Acceptance: B2, Azure Blob, FTP, SMB and HTTP open the form, and on rclone 1.77 options marked Exec are left out and creates still go through.
-  Complexity: S
-
-- [ ] P3 — Show the matching `rclone config create` command in the form, secrets left out
-  Why: lets you copy a remote's setup into a script without a password ever landing on a command line or in a log.
-  Touches: `src/provider_form.{h,cpp}`, `tests/provider_form_test.cpp`
-  Acceptance: the form shows the command for what's filled in, with every password and secret field replaced by a placeholder, and a test checks that no secret value appears in it.
-  Complexity: S
-
-- [ ] P3 — List the changes of a run sent to a separate rclone
-  Why: a run that goes to core/command (a flag the native call doesn't take) sends no combined report back, so its card only explains why there's no Changes list.
-  Evidence: `src/rc_job_widget.cpp` offerChanges; core/command returns the child's output only.
-  Touches: `src/rclone_rc_engine.cpp`, `src/rc_job_widget.cpp`, `tests/rc_route_test.cpp`
-  Acceptance: on a local daemon the child gets `--combined=<path>` in the reports folder and its card offers Changes like a native run. A remote daemon keeps the note, since that file would need reading back over rc.
+  Acceptance: each one's first question is measured on the current rclone, and a live sign-in passes for at least one.
   Complexity: S
 

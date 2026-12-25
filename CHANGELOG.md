@@ -36,11 +36,14 @@
 -   ADDED: Mounting on Windows without WinFsp offers to install it. The app downloads the current release from WinFsp's GitHub, checks who signed it, runs the installer and then mounts.
 
 -   ADDED: After you stop a bisync running on the daemon, or rclone aborts one and asks for `--resync`, its card now explains why and offers a Resync button.
--   ADDED: New Remote sets up local, alias, crypt, S3, SFTP and WebDAV remotes in a form built from rclone's own option list, with the advanced options on a second tab. Other types still open rclone's setup in a terminal, and the form has a button for that too. A name that's already taken is refused instead of replacing that remote.
+-   ADDED: New Remote sets up local, alias, crypt, S3, B2, Azure Blob, SFTP, FTP, SMB, WebDAV and HTTP remotes in a form built from rclone's own option list, with the advanced options on a second tab. Google Drive, OneDrive and Dropbox use it too: the window asks rclone's own setup questions, browser sign-in included, and cancelling partway leaves no half-made remote in your config. Other types still open rclone's setup in a terminal, and the form has a button for that. A name that's already taken is refused instead of replacing that remote. Under the form is the matching `rclone config create` command with a Copy button, with passwords and other private values shown as placeholders like `<pass>`.
 -   ADDED: After a bisync that hit conflicts, the job card offers Review conflicts. It shows both versions with size, date and hash, and lets you keep one side's version or both.
 -   ADDED: A finished sync, copy or move offers Changes, a list of the files it added, replaced, deleted or couldn't transfer, with filters. The list stays with the job history and goes when its row does.
 -   ADDED: A Preferences switch runs a remote rclone's transfers as separate processes, so `global.` options set in that machine's environment apply too.
 -   CHANGED: Bisync's own options, such as `--resync`, `--recover`, `--workdir` and `--conflict-resolve`, go straight to rclone's bisync call, so those runs stay on the app's daemon with live progress. Options that call doesn't take, like `--localtime`, still run as a command.
+-   ADDED: Mount cards on Linux and macOS show what's still waiting to upload and how big the VFS cache is, have the Refresh listing button, and warn before unmounting with uploads waiting, like Windows.
+-   ADDED: A sync, copy or move that runs as a separate rclone on this PC offers Changes too, with the same list of added, replaced, deleted and failed files as any other run.
+-   ADDED: Help > Check for Updates can download the new version for you. It checks the file against the release's SHA256SUMS, then opens the installer, shows the portable zip, opens the Mac disk image or replaces the AppImage. A file that fails the check is thrown away.
 ### Security
 -   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
 -   SECURITY: The remote control login no longer shows up on rclone's command line or in a copied mount command.
@@ -94,6 +97,7 @@
 -   FIXED: The deletion preview checks a copy or move against a delete cap set in the remote's rclone.conf section, on a remote rclone too, and a move between aliases of one local drive no longer warns about deletes it won't make.
 -   FIXED: Multi-file deletes and pane moves honor `global.` options in rclone.conf, such as a delete cap or a backup folder, by running on the command line when a section sets one.
 -   FIXED: A retry reads rclone.conf again, so a `global.` option added between tries still applies.
+-   FIXED: A folder listing no longer stops partway when a name with an escaped quote lands at a split in rclone's output, and huge sizes or durations from rclone no longer show as negative numbers.
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
 -   CHANGED: On Qt older than 6.5, where Qt can't report the system color scheme, the app reads the system palette to decide between light and dark at startup
@@ -101,6 +105,7 @@
 -   FIXED: A packager can set `CMAKE_OSX_DEPLOYMENT_TARGET` again (it was always forced to 11.0), and the tests pass on macOS and Linux and from any working folder: the source scan finds `src/` on its own, the VSS path helper turns backslashes into slashes on every platform, two message-box checks no longer depend on a title macOS doesn't show, and the local disk check looks for the system drive instead of the temp folder's, which can be tmpfs. Found by ovlerfork's patch set for this project (patches 0001 and 0003)
 -   FIXED: Running the tests left a folder per test in your real app data folder (`%LOCALAPPDATA%` on Windows) every time. They now write to Qt's test location and clean it up when they finish
 -   FIXED: The app builds from source without Qt Test when the tests are turned off. With them on, a missing Qt Test stops the configure step and says so
+-   ADDED: `-DENABLE_SANITIZERS=ON` builds the app and tests with AddressSanitizer (plus UndefinedBehaviorSanitizer on GCC and Clang), and `-DENABLE_FUZZING=ON` adds libFuzzer targets for the listing, log and saved-task parsers. Use a separate build folder for either.
 
 ## [2.2.1] - 2026-12-07
 ### Bug Fixes

@@ -55,6 +55,12 @@ Only work that needs the maintainer's own accounts, identity, money or say-so, o
   Recommendation: make one release key the same day the Windows signing account is set up, and publish its public half in the README. Until an AppImage ships there's nothing to sign, so this can wait for the first Linux artifact. The fallback is the `SHA256SUMS` file every release already has.
   Acceptance: release AppImages carry an embedded signature that `--appimage-signature` prints and that verifies against his published public key.
 
+- [ ] P3 Sign SHA256SUMS and check the signature in the app's updater
+  Blocked on: a release signing key that the maintainer creates and keeps. The updater added on 2026-12-25 checks a download against the release's `SHA256SUMS`, which proves the file arrived whole but not who made it: someone who can change the GitHub release can swap both.
+  Recommendation: make one PGP release key the same day as the AppImage key above (one key can sign both), publish its public half in the README and build it into the app, then have `scripts/release_check.py` clearsign `SHA256SUMS` and the updater refuse a release whose signature doesn't check, reusing `src/pgp_clearsign.*`, which already checks rclone's signed sums. The risk in waiting is small while releases come only from the maintainer's own account. If the answer is no, the sums check stays as it is.
+  Why: an update that runs an installer should prove where it came from.
+  Acceptance: a release with a bad or missing signature is refused with a visible error, a good one installs, and the test feeds both through the fake release server.
+
 - [ ] P3 Weblate project and translations
   Blocked on: a Weblate account in Matt's name and people willing to translate.
   Re-tested 2026-12-25: no account yet. The hosted Weblate project pages can't be checked without signing in (they answer 403 to an anonymous request). The `tr()` retrofit that has to come first is not blocked and is in `ROADMAP.md`.
