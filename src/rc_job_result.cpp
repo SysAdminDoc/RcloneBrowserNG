@@ -894,4 +894,66 @@ qint64 DeletedBytes(const ListedDeletes &deletes) {
   return bytes;
 }
 
+QList<FinishedLine> NewFinishedFiles(const QJsonObject &transferred,
+                                     bool moving, FinishedFiles *files) {
+  QList<FinishedLine> lines;
+  QHash<QString, int> listed;
+  const QJsonArray entries = transferred.value("transferred").toArray();
+  for (const QJsonValue &value : entries) {
+    const QJsonObject entry = value.toObject();
+    const QString what = entry.value("what").toString();
+    const QString error = entry.value("error").toString();
+    const bool deleting = what == QLatin1String("deleting");
+    const bool checking = !deleting && entry.value("checked").toBool();
+    if (checking && error.isEmpty()) {
+      continue;
+    }
+    const QString name = entry.value("name").toString();
+    const qint64 size = qMax<qint64>(0, entry.value("size").toInteger(0));
+    const QString completed = entry.value("completed_at").toString();
+    const QString key = name + QChar('\n') + QString::number(size) +
+                        QChar('\n') + entry.value("started_at").toString() +
+                        QChar('\n') + completed + QChar('\n') + what;
+    // An answer lists what rclone still keeps again, so only the entries
+    // past the count already shown are new.
+    const int seen = ++listed[key];
+    if (seen <= files->shown.value(key)) {
+      continue;
+    }
+    files->shown.insert(key, seen);
+
+    FinishedLine line;
+    line.time = completed;
+    line.failed = !error.isEmpty();
+    const QString sizeText = RcloneNumber::FormatSize(size) + QChar('B');
+    if (line.failed) {
+      const QString verb = QLatin1String(
+          deleting ? "delete" : checking ? "check" : moving ? "move" : "copy");
+      line.text = QString("%1: Failed to %2: %3").arg(name, verb, error);
+    } else if (deleting) {
+      line.text = QString("%1: Deleted (%2)").arg(name, sizeText);
+      files->deletes++;
+    } else {
+      line.text = QString("%1: %2 (%3)")
+                      .arg(name, QLatin1String(moving ? "Moved" : "Copied"),
+                           sizeText);
+      files->transfers++;
+    }
+    lines << line;
+  }
+  return lines;
+}
+
+qint64 NewlyUnlisted(const QJsonObject &stats, FinishedFiles *files) {
+  const qint64 counted = stats.value("transfers").toInteger() +
+                         stats.value("deletes").toInteger();
+  const qint64 missing =
+      counted - files->transfers - files->deletes - files->unlisted;
+  if (missing <= 0) {
+    return 0;
+  }
+  files->unlisted += missing;
+  return missing;
+}
+
 } // namespace RcJobResult

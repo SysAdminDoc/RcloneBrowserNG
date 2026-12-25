@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
@@ -2063,6 +2064,82 @@ private slots:
     QCOMPARE(entry.exitCode, 0);
     QCOMPARE(entry.files, 1);
     QVERIFY(QFile::exists(dest + "/new.txt"));
+    // The pane and the history row name the file a real daemon copied.
+    QVERIFY2(mOutput.contains("new.txt: Copied (3B)"), qPrintable(mOutput));
+    QCOMPARE(entry.transferDetail.size(), 1);
+    QVERIFY2(entry.transferDetail.value(0).endsWith(
+                 "[info] new.txt: Copied (3B)"),
+             qPrintable(entry.transferDetail.value(0)));
+  }
+
+  // On a native run the output pane said "Started through rclone rc job 1."
+  // and nothing more until the job ended. rclone keeps a group's last
+  // finished files in core/transferred, so each poll shows the ones the pane
+  // hasn't shown yet, once each, and says how many rclone finished but no
+  // longer lists.
+  void aNativeRunListsEachFinishedFile() {
+    const auto file = [](const QString &name, int size, const QString &what,
+                         const QString &error = QString()) {
+      return QJsonObject{{"name", name},
+                         {"size", size},
+                         {"what", what},
+                         {"checked", what != "transferring"},
+                         {"error", error},
+                         {"started_at", "2026-12-25T00:52:54.26-05:00"},
+                         {"completed_at", "2026-12-25T00:52:55.26-05:00"}};
+    };
+    const QJsonArray firstPoll{file("a.txt", 3, "transferring"),
+                               file("b.txt", 6, "transferring"),
+                               file("same.txt", 9, "checking")};
+    // b.txt is still in rclone's list, and two of the five transfers the
+    // stats count by now never show in it.
+    const QJsonArray laterPolls{
+        file("b.txt", 6, "transferring"), file("c.txt", 1536, "transferring"),
+        file("old.txt", 5, "deleting"),
+        file("bad.txt", 7, "transferring", "permission denied")};
+    bool later = false;
+    QString paneWhileRunning;
+    const FakeRun run = runFakeCard(
+        [&](const QString &path, const QJsonObject &,
+            const FakeRcServer::Reply &reply) {
+          if (path == "core/stats") {
+            reply(QJsonObject{{"transfers", later ? 5 : 2},
+                              {"deletes", later ? 1 : 0},
+                              {"checks", 1}});
+          } else if (path == "core/transferred") {
+            reply(QJsonObject{{"transferred", later ? laterPolls : firstPoll}});
+          } else {
+            reply(QJsonObject{{"finished", later},
+                              {"success", true},
+                              {"output", QJsonObject()}});
+          }
+        },
+        [&](RcJobWidget &card) {
+          auto *pane = card.findChild<QPlainTextEdit *>("output");
+          QVERIFY(pane);
+          QTRY_VERIFY_WITH_TIMEOUT(
+              pane->toPlainText().contains("b.txt: Copied (6B)"), 10000);
+          paneWhileRunning = pane->toPlainText();
+          later = true;
+        });
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY2(paneWhileRunning.contains("a.txt: Copied (3B)"),
+             qPrintable(paneWhileRunning));
+    QVERIFY2(!run.output.contains("same.txt"), qPrintable(run.output));
+    QCOMPARE(run.output.count("b.txt: Copied (6B)"), 1);
+    QVERIFY2(run.output.contains("c.txt: Copied (1.500KiB)"),
+             qPrintable(run.output));
+    QVERIFY2(run.output.contains("old.txt: Deleted (5B)"),
+             qPrintable(run.output));
+    QVERIFY2(run.output.contains("bad.txt: Failed to copy: permission denied"),
+             qPrintable(run.output));
+    QCOMPARE(run.output.count(
+                 "2 more files finished that rclone no longer lists."),
+             1);
+    QCOMPARE(run.entry.transferDetail.size(), 5);
+    QVERIFY2(run.entry.transferDetail.value(4).endsWith(
+                 "[error] bad.txt: Failed to copy: permission denied"),
+             qPrintable(run.entry.transferDetail.value(4)));
   }
 
 private:
@@ -2238,7 +2315,7 @@ private:
       return JobHistoryEntry();
     }
     if (!job.group.startsWith(groupPrefix)) {
-      qWarning() << "took the wrong route:" << job.group;
+      qWarning() << "took the wrong route:" << job.group << job.routeNote;
       return JobHistoryEntry();
     }
     RcJobWidget card(&engine, job.jobId, job.group, "test run",

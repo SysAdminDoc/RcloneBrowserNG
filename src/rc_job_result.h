@@ -185,4 +185,40 @@ void AddDeletes(const QJsonObject &transferred, ListedDeletes *deletes);
 qint64 DeleteCount(const ListedDeletes &deletes);
 qint64 DeletedBytes(const ListedDeletes &deletes);
 
+// The files a stats group finished, as the output pane has shown them.
+// rclone keeps only about the last 100 files a group finished or checked,
+// so the card reads core/transferred on every poll and shows each entry
+// once. The key is the one ListedDeletes uses plus what the entry did, and
+// it counts how often one answer listed it, since two entries can share a
+// name, a size and both times.
+struct FinishedFiles {
+  QHash<QString, int> shown;
+  // Shown copies or moves, and shown deletes, that ended without an error:
+  // the entries core/stats counts as transfers and deletes.
+  qint64 transfers = 0;
+  qint64 deletes = 0;
+  // Finished files the pane has already said rclone no longer lists.
+  qint64 unlisted = 0;
+};
+
+struct FinishedLine {
+  // "name: Copied (3B)", worded like rclone's own log lines.
+  QString text;
+  // completed_at, as rclone wrote it.
+  QString time;
+  bool failed = false;
+};
+
+// The lines for the entries of a core/transferred answer that files hasn't
+// shown yet, in the answer's order. moving words a transfer as a move
+// (sync/move). A file that was only checked gets no line unless the check
+// failed.
+QList<FinishedLine> NewFinishedFiles(const QJsonObject &transferred,
+                                     bool moving, FinishedFiles *files);
+
+// How many more files core/stats counts as transferred or deleted than
+// files has shown, less those already reported: what rclone dropped from
+// its list between two polls. Counts them as reported.
+qint64 NewlyUnlisted(const QJsonObject &stats, FinishedFiles *files);
+
 } // namespace RcJobResult

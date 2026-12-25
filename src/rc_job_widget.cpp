@@ -453,22 +453,62 @@ void RcJobWidget::readGroup(
   mEngine->coreStats(
       mGroup, this,
       [this, done](const QJsonObject &stats, const QString &statsError) {
-        if (!mTrackDeletes || !statsError.isEmpty()) {
+        // rclone names a core/command or job/batch job's group "job/<id>"
+        // itself. A core/command child is its own rclone, so the daemon's
+        // group never lists its files, and a batch names its items when it
+        // ends.
+        if (mGroup.startsWith(QLatin1String("job/")) ||
+            !statsError.isEmpty()) {
           done(stats, statsError);
           return;
         }
-        // Read after the stats, so by the time the job has ended this lists
-        // at least the deletes they count.
+        // Read after the stats, so this lists at least the files they
+        // count, unless rclone has dropped some from its list already.
         mEngine->transferred(
             mGroup, this,
             [this, done, stats, statsError](const QJsonObject &listed,
                                             const QString &listError) {
               if (listError.isEmpty()) {
-                RcJobResult::AddDeletes(listed, &mGroupDeletes);
+                if (mTrackDeletes) {
+                  RcJobResult::AddDeletes(listed, &mGroupDeletes);
+                }
+                showFinishedFiles(listed, stats);
               }
               done(stats, statsError);
             });
       });
+}
+
+void RcJobWidget::showFinishedFiles(const QJsonObject &listed,
+                                    const QJsonObject &stats) {
+  const QList<RcJobResult::FinishedLine> lines =
+      RcJobResult::NewFinishedFiles(
+          listed, mRetryEndpoint == QLatin1String("sync/move"),
+          &mFinishedFiles);
+  QStringList shown;
+  for (const RcJobResult::FinishedLine &line : lines) {
+    shown << line.text;
+    // The process card's history lines read the same way, and stop at the
+    // same count.
+    if (mTransferDetail.size() < 10000) {
+      mTransferDetail << QString("%1 [%2] %3")
+                             .arg(line.time,
+                                  QLatin1String(line.failed ? "error" : "info"),
+                                  line.text);
+    }
+  }
+  const qint64 unlisted = RcJobResult::NewlyUnlisted(stats, &mFinishedFiles);
+  if (unlisted > 0) {
+    shown << QString(unlisted == 1 ? "%1 more file finished that rclone no "
+                                     "longer lists."
+                                   : "%1 more files finished that rclone no "
+                                     "longer lists.")
+                 .arg(unlisted);
+  }
+  // One append: a long run's files line by line stall the window.
+  if (!shown.isEmpty()) {
+    ui.output->appendPlainText(shown.join(QChar('\n')));
+  }
 }
 
 qint64 RcJobWidget::deletedBytesSoFar() const {
@@ -815,6 +855,7 @@ void RcJobWidget::submitNextAttempt() {
           carried.deletes += done.deletes;
           self->mCarriedDeletedBytes = deletedBytes;
           self->mGroupDeletes.clear();
+          self->mFinishedFiles = RcJobResult::FinishedFiles();
           self->mThisAttempt = Totals();
           self->mErrorBase = 0;
           self->mGroupErrors = 0;
@@ -918,6 +959,7 @@ JobHistoryEntry RcJobWidget::historyEntry() const {
   entry.errors = mErrors;
   entry.exitCode = mExitCode;
   entry.statusLabel = mStatusLabel;
+  entry.transferDetail = mTransferDetail;
   entry.args = mHistoryArgs;
   return entry;
 }

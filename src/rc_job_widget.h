@@ -144,6 +144,10 @@ private:
   RcJobResult::ListedDeletes mGroupDeletes;
   qint64 mCarriedDeletedBytes = 0;
   bool mTrackDeletes = false;
+  // The current group's finished files the output pane has shown, from the
+  // same core/transferred read, and the lines history keeps for them.
+  RcJobResult::FinishedFiles mFinishedFiles;
+  QStringList mTransferDetail;
   // The time cmd.Run would count for the attempts that ended: each job's
   // own duration, which a group's elapsedTime overshoots by however late
   // the poll saw the end, and the --retries-sleep before each retry.
@@ -173,10 +177,14 @@ private:
   void showAdaptiveState();
   void applyStats(const QJsonObject &stats);
   void showElapsed();
-  // Reads the group's core/stats, and its deletes when the run tracks them,
+  // Reads the group's core/stats, then the files it finished, which go to
+  // the output pane (and to the delete count when the run tracks deletes),
   // then calls done with the stats answer.
   void readGroup(
       const std::function<void(const QJsonObject &, const QString &)> &done);
+  // Appends the files of a core/transferred answer the pane hasn't shown.
+  // stats is the core/stats answer read just before it.
+  void showFinishedFiles(const QJsonObject &listed, const QJsonObject &stats);
   // What every group so far deleted in bytes, -1 when that can't be told.
   qint64 deletedBytesSoFar() const;
   // Remembers the first --max-delete stop found in text.
