@@ -387,3 +387,117 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Touches: `src/main_window.cpp`, `src/interface_polish.{h,cpp}`
   Acceptance: the icon reaches 3:1 against the button in both themes, checked the way `fileIconStandsOutOnButtons` checks the file icon.
   Complexity: S
+
+## Research-Driven Additions (2026-12-24)
+
+Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this section are unchanged.
+
+### P0
+
+- [ ] P0 — Serve on loopback with generated credentials, read-only by default
+  Why: the browse menu's Serve action starts a listener that the whole network can reach, with no authentication, writable for webdav, ftp, s3 and nfs, and its info box shows a `localhost` URL. Flaw class: insecure default exposure.
+  Evidence (Verified): `src/remote_widget.cpp`, Serve branch in the `RemoteWidget` constructor (`chosen == serveAction`, about :2019-2075). The default address is `":8080"`, and the `serve` arguments it builds carry no user, password, auth key or `--read-only`. A Grep of `src/remote_widget.cpp` for `--user`, `--pass`, `--auth-key`, `--read-only` and `8080` finds only the two `":8080"` defaults. rclone v1.76.1's GHSA-m37p-m8f8-xmgf and GHSA-4676-56q3-3xcf both affect serve paths.
+  Touches: `src/remote_widget.cpp`, a new serve-arguments unit (`src/serve_args.{h,cpp}`) with `tests/serve_args_test.cpp`, `CMakeLists.txt`, README
+  Acceptance: the default address is `127.0.0.1:8080`. http, webdav and ftp get a generated user and password, and s3 a generated auth key, all passed through the environment and shown on the serve card. `--read-only` is on unless the user turns writes on. nfs stays on loopback unless the address is changed. dlna keeps a LAN address, because discovery needs one, and its card says that anyone on the network can read the served path. The test covers each protocol's default argument list.
+  Complexity: M
+
+### P1
+
+- [ ] P1 — Raise the rclone floor to 1.76.1
+  Why: rclone v1.76.1 (2026-12-09) fixed 13 advisories, all listed as affecting `<= 1.76.0`, and the floor still accepts 1.76.0. Three of them reach the app's own features: serve s3 (GHSA-4676-56q3-3xcf), serving local paths over webdav or ftp (GHSA-m37p-m8f8-xmgf), and seafile or gofile remotes whose config values can add lines to rclone.conf (GHSA-3q5q-6wjr-539h, high).
+  Evidence (Verified): `src/rclone_security_floor.cpp:10-11` (`kMinimumVersion` "1.76.0", `kReviewedDate` "2026-11-15") and `RcloneSecurityFloor::AdvisorySummary` (:48); rclone's GitHub advisories, published 2026-12-09 at 15:23-15:24 EST; the v1.76.1 release.
+  Touches: `src/rclone_security_floor.{h,cpp}`, `tests/rclone_security_floor_test.cpp` (the 1.76.0 rows move below the floor)
+  Acceptance: 1.76.0 and its betas warn, and 1.76.1 and newer don't. The advisory summary names the three advisories above. `kReviewedDate` is 2026-12-24 or later, and `scripts/release_check.py`'s floor-age check passes.
+  Complexity: S
+
+- [ ] P1 — Keep remote-daemon mode working on rclone 1.77
+  Why: rclone master (v1.77, milestone due 2027-02-05) turns `core/command` off unless the daemon starts with `--rc-enable-command`, which can only be set on its command line or in its environment. It also refuses options marked Global in a call's `_config`, on every daemon, local ones included. On a remote daemon the app falls back to `core/command` for runs `sync/*` can't take, runs the `config dump` check before those dry runs through it, and runs the transfer dialog's previews through it. The README and Preferences tell users to start `rclone rcd` without the new flag. The local daemon never posts `core/command` (local fallbacks run as the app's own process), so it shouldn't get the flag.
+  Evidence: rclone commits 7ae2c7d462 and 1170dcf969 (2026-12-14 08:28 EST) and 5417c54210 (`--max-errors`, exit code 11) (Verified). `RcloneRcEngine::startTransfer` sends a usable request to `sync/*` and otherwise calls `startCommandRoute` (`src/rclone_rc_engine.cpp:439-452`). `startCommandRoute` returns the run to its caller for local `Fallback::OwnProcess` (:689); remote dry runs post `core/command` (`config dump`) at :725, and other remote runs reach `RcloneRcEngine::startCommand` (:782). `MainWindow::startRemoteDaemonTransfer` calls `runCommand` at `src/main_window.cpp:4330`, and `RemoteDaemon::RunCommand` (`src/remote_daemon.cpp:259`, posting `core/command` at :278) runs the dialog's previews (`src/transfer_dialog.cpp:850`, `:1237`) and the remote `config dump` check in `DryRunCheck::Run` (`src/dry_run_check.cpp:50`) (Verified). The `ui.remoteDaemonInfo` text is at `src/preferences_dialog.cpp:459-462`, and `RcloneExitCode::Describe` stops at 10 (`src/rclone_exit_code.cpp`) (Verified). Which `options/info` entries 1.77 marks Global (Needs live validation on a v1.77.0 beta).
+  Touches: `src/rc_sync_request.{h,cpp}` (keep Global-marked options out of `_config`), `src/transfer_dialog.cpp` (run a remote preview as a `sync/*` dry run when the request is usable), `src/remote_daemon.cpp` and `src/rclone_rc_engine.cpp` (recognise the `core/command` refusal), `src/preferences_dialog.cpp`, README, `src/rclone_exit_code.cpp`, `tests/rc_route_test.cpp`, `tests/exit_code_test.cpp`
+  Acceptance: against a v1.77.0 beta, local runs and remote runs that `sync/*` can take start without the daemon enabling `core/command`, and no flag rclone marks Global goes into `_config`. A remote preview of a usable request runs as a `sync/*` dry run. A remote run that still needs `core/command` gets a message naming `--rc-enable-command`, not a failed job. The Preferences and README command lines explain the flag and note that rclone before 1.77 rejects it. Exit code 11 has its own wording.
+  Complexity: M
+
+- [ ] P1 — List each finished file on native rc runs (Refs #23)
+  Why: on 2.2.1, the reporter of #23 saw size, speed and counts fill in during a native run to Google Drive, but the output pane showed only "Started through rclone rc job N." The rc card appends `job/status` output only when the job finishes, and reads rclone's finished-file list only to carry deletes across retries.
+  Evidence (Verified): #23 comment of 2026-12-12 12:32 EST. `src/rc_job_widget.cpp:63` writes the start line. `RcJobWidget::readGroup` (:451) calls `RcloneRcEngine::transferred` (`src/rclone_rc_engine.cpp:920`) only when `mTrackDeletes` is set (:456, set at :539 for retried runs). rclone v1.76.1's rc docs say `core/transferred` returns "only the last 100 completed transfers", with fields name, size, bytes, checked, what, timestamp, error and jobid. `RcJobResult::AddDeletes` already builds a per-entry key from name, size, started_at and completed_at (`src/rc_job_result.cpp:866-869`).
+  Touches: `src/rc_job_widget.{h,cpp}`, `src/rc_job_result.{h,cpp}` (reuse that key to dedupe), `tests/rc_job_widget_test.cpp` with `tests/fake_rc_server.h`. Related: P2 "Show what a finished sync, copy or move changed".
+  Acceptance: during a native run, each stats poll appends newly finished files (name, size and any error) to the output pane, once each. When the group's transfer count rises by more than the new entries returned, the pane says how many weren't listed. The history detail matches the pane. The test drives the fake rc server through two polls.
+  Complexity: M
+
+- [ ] P1 — Pass rc credentials through the environment, not the command line
+  Why: the local rc daemon (every platform) gets the rc user and password as arguments, and so do the Windows mount's rc and its unmount and VFS helpers. Flaw class: credentials in process arguments, readable by other local users on Linux and the BSDs, where the daemon is the exposed site. Rclone Manager fixed the same class in GHSA-5q5w-3j5f-v425 (published 2026-11-17).
+  Evidence (Verified): `src/rclone_rc_engine.cpp:259-260` (`RcloneRcEngine::spawnDaemon`, all platforms); Windows-only: `src/main_window.cpp:5707-5708` (`MainWindow::launchMount`), `src/mount_widget.cpp:224-227` (`MountWidget::runRcCommandAsync`) and `:439-442` (`MountWidget::beginUnmount`, the `Q_OS_WIN32` branch). `UseRclonePassword` (`src/utils.cpp`) already sets `RCLONE_CONFIG_PASS` in a child's environment.
+  Touches: those four sites, `src/utils.{h,cpp}`, `tests/rc_auth_regression_test.cpp` (it scans these sites for `--rc-user`/`--rc-pass` and has to check the environment instead)
+  Acceptance: no rclone child the app starts carries `--rc-user` or `--rc-pass` in its arguments, and each gets `RCLONE_RC_USER` and `RCLONE_RC_PASS` in its environment. `rc_auth_regression_test` asserts this. A native run and a Windows mount still authenticate.
+  Complexity: S
+
+- [ ] P1 — Fix the clang build: `kHelperTimeoutMs` is unused outside Windows
+  Why: clang's `-Wall` includes `-Wunused-const-variable`, and the project adds `-Werror` off MSVC. `kHelperTimeoutMs` is read only inside the Windows-only elevated helper. It arrived in c48650f (2026-11-15 16:59 EST), after the last successful macOS workflow run (fa8678db, 2026-11-15 03:21 EST). No macOS build has run since, and the releases since then have shipped Windows builds only. PR #24 and ovlerfork's patch 0003 both fix it.
+  Evidence: `src/rclone_installer.cpp:43` (`constexpr int kHelperTimeoutMs` in the anonymous namespace), whose only use is at :706 in `Download::installElevated` inside `#if defined(Q_OS_WIN32)` (Verified). `src/CMakeLists.txt:16` (`-pedantic -Wall -Wextra -Werror`) (Verified). clang's diagnostics reference: `-Wall` ⊃ `-Wmost` ⊃ `-Wunused` ⊃ `-Wunused-variable`, which also controls `-Wunused-const-variable` (Verified). The failure itself on a Mac (Likely: no Mac was available, but both downstream fixes point to it).
+  Touches: `src/rclone_installer.cpp`
+  Acceptance: a clang build with the project's flags (macOS, or Linux with `CXX=clang++`) compiles `rclone_installer.cpp` without a warning, and MSVC and GCC builds are unchanged.
+  Complexity: S
+
+- [ ] P1 — Tell Google Drive users when a remote relies on rclone's shared client ID
+  Why: rclone's Drive docs (v1.76.1 and master) say the shared client_id "is being retired and will stop working during 2026" and that making your own "is now required". A Drive remote set up with the defaults has an empty `client_id` and will start failing with an auth error the app can't explain. Rclone Manager v0.3.9 (2026-12-21) shipped a notice for this.
+  Evidence: rclone `docs/content/drive.md` at v1.76.1 and master (Verified). A case-insensitive Grep of `src/` for `client_id|clientId` finds nothing (Verified). `MainWindow::rcloneListRemotes` (`src/main_window.cpp:3168`) already reads `config dump`/`config/dump` for the crypt-backend check (Verified). What the failure looks like on a live remote (Needs live validation).
+  Touches: `src/main_window.cpp` (`rcloneListRemotes`), a small `src/drive_client_id.{h,cpp}` with `tests/drive_client_id_test.cpp`, README
+  Acceptance: a `type = drive` remote with an empty `client_id` and no `service_account_file` gets a one-line notice in the remotes list that links rclone's "Making your own client_id" section. Remotes with their own client_id or a service account (`service_account_file` or `service_account_credentials`) get no notice. Secret values from the dump are never logged. The test covers all three cases, locally and on a remote daemon.
+  Complexity: S
+
+- [ ] P1 — Raise the WinFsp floor to the WinFsp 2026 stable release
+  Why: WinFsp 2026 (v2.2, 2.2.26323) came out on 2026-11-19 with one more vulnerability fix than Beta5 ("Fixes vulnerability reported by Opr4."), and winget's `WinFsp.WinFsp` now installs it. The floor still names Beta5. The install advice says winget and winfsp.dev offer only WinFsp 2025, and the version warning calls Beta5 the only build with every fix.
+  Evidence (Verified): `src/winfsp_floor.h:14-27` (`kMinimumVersion` "2.2.26286", `kRecommendedRelease` "WinFsp 2026 Beta5", `kDownloadUrl` for v2.2B5, `kReviewedDate` "2026-11-15", and the winget comment at :17-20). `WinFspFloor::Warning` (`src/winfsp_floor.cpp:23-40`) and `WinFspFloor::InstallAdvice` (:42-46). WinFsp's v2.2 and v2.2B5 release notes. `winget show WinFsp.WinFsp` on 2026-12-24 reported Version 2.2.26323, Release Date 2026-11-19.
+  Touches: `src/winfsp_floor.{h,cpp}`, `tests/winfsp_floor_test.cpp`, README's WinFsp line
+  Acceptance: 2.2.26286 warns and 2.2.26323 doesn't. Both texts recommend WinFsp 2026, link the v2.2 release, drop the beta wording, and say winget now installs it.
+  Complexity: S
+
+### P2
+
+- [ ] P2 — Close Qt CVE-2026-134946 (HTTP/2 use-after-free) before Qt 6.12.2
+  Why: on 2026-12-21 Qt posted two qtbase 6.12 diffs for CVE-2026-134946. After an HTTP/2 reconnect, a reply deleted by `abortRequest()` stays registered and is used after free when HEADERS or GOAWAY arrives (QTBUG-143289). Release builds ship Qt 6.12.1, and 6.12.2 is planned for 2027-01-14. The CVE isn't on Qt's advisory list yet, so `scripts/validate_qt_version.py` doesn't know it. The app's unpinned HTTPS requests can negotiate HTTP/2, and its download and heartbeat code abort replies.
+  Evidence: download.qt.io `official_releases/qt/6.12/` lists `CVE-2026-134946-qtbase-6.12-0001.diff` and `-0002.diff` (Verified, both read). The Qt 6.12 Release wiki gives the dates (Verified). `reply->abort()` is called in `Download::get` (`src/rclone_installer.cpp:494`), in `src/task_notify.cpp:89`, in the `MainWindow` update-check, heartbeat and webhook handlers (`src/main_window.cpp:5243`, `:5273`, `:5301`, `:5436`), and on a timed-out daemon call (`src/rclone_rc_engine.cpp:1105`) (Verified). `RcCertificate::Prepare` (`src/rc_certificate.cpp:98`) turns HTTP/2 off only when a certificate is pinned, so an HTTPS remote daemon with a CA-valid certificate (`RemoteDaemon` requests, `src/remote_daemon.cpp:165-173`; `RcloneRcEngine::request`, `src/rclone_rc_engine.cpp:1139-1146`) can negotiate HTTP/2 (Verified). Reachability from a real server (Needs live validation).
+  Touches: `scripts/build_patched_qt.py` (a 6.12.1 base with the two diffs) and `scripts/validate_qt_version.py`; or, until 6.12.2, `Http2AllowedAttribute` false on the requests in `src/rclone_installer.cpp`, `src/task_notify.cpp`, `MainWindow::checkRcloneUpdate`, `checkBrowserUpdate`, `sendHeartbeat` and `sendWebhook`, and on every daemon request in `src/rc_certificate.cpp`, `src/remote_daemon.cpp` and `src/rclone_rc_engine.cpp`; plus SECURITY.md
+  Acceptance: either the release Qt carries both diffs and the validator records CVE-2026-134946, or every unpinned request sets `Http2AllowedAttribute` false and a test checks the attribute. SECURITY.md names the CVE and the route taken, and the move to 6.12.2 removes the workaround.
+  Complexity: S
+
+- [ ] P2 — Stop a native bisync without forcing `--resync`
+  Why: rclone#10558 (opened 2026-12-06, still open) reports that stopping a sync/bisync rc job with `job/stop` forces `--resync` on the next run. The rc card's Stop calls `job/stop`, and the rc card has no Resync action. Resync exists only on the process card.
+  Evidence: rclone#10558 (Verified). `RcJobWidget::cancel` (`src/rc_job_widget.cpp:925`) calls `RcloneRcEngine::stopJob` (:955) (Verified). The Resync button is in `src/job_widget.cpp:411-418` and its handler in `MainWindow` (`JobWidget::resyncRequested`, `src/main_window.cpp:4624-4628`) (Verified). Whether the app's native bisync on 1.76.1 is affected (Needs live validation).
+  Touches: `src/rc_job_widget.{h,cpp}`, `src/main_window.cpp`, `src/rclone_rc_engine.cpp` (route bisync to the own-process route if that's the fix), `tests/rc_job_widget_test.cpp`
+  Acceptance: measured on 1.76.1 by stopping a native bisync mid-run and running it again. If rclone then demands `--resync`, either bisync runs as its own process so that Stop interrupts it cleanly, or the rc card offers Resync after a stopped bisync and says why. A test covers the path taken.
+  Complexity: M
+
+- [ ] P2 — Follow macOS dark mode, taking PR #24's macOS parts
+  Why: on macOS the app always applies the light tone's stylesheet over the native style, so in dark mode the app's own widgets get light-tone colors (Likely). PR #24 (opened 2026-12-20, mergeable, no review) follows the system scheme, but it also changes the shared light and dark tokens on every platform, and its author didn't test it on Windows.
+  Evidence (Verified): `src/main_window.cpp:167-172` (`UiPolish::ApplyApplicationStyle(false)` under `Q_OS_MACOS`); `ApplyApplicationStyle` (`src/interface_polish.cpp:1122-1135`) skips Fusion on macOS but sets the stylesheet. PR #24's diff changes tokens such as window `#f4f6fa`→`#f5f5f5` and dark `#1e2228`→`#202020`, and adds `colorSchemeChanged` handling.
+  Touches: `src/main_window.cpp`, `src/interface_polish.{h,cpp}`, `tests/interface_polish_test.cpp`
+  Acceptance: macOS follows the system scheme as it changes. The Windows and Linux tokens stay as they are unless re-measured against WCAG 2.2 AA, and `interface_polish_test` passes on Windows. The macOS-only changes sit behind `Q_OS_MACOS`. PR #24 is merged, or answered with what was taken.
+  Complexity: M
+
+### P3
+
+- [ ] P3 — Take ovlerfork's portability fixes for the macOS build and tests
+  Why: ovlerfork/RcloneBrowserNG keeps a `patchset` branch, a patch queue whose `upstream.json` pins this repo at 4c83d3d with Qt 6.12.1 (updated 2026-12-09). Its patches 0001 and 0003 fix six things master still has: a deployment target that can't be overridden, a source-scanning test that finds `src/` only relative to the current directory, a VSS path test that passes only on Windows, two accessibility tests that look for message-box titles macOS doesn't show, a log test that removes the live log folder, and a mount test that trips on overlay/tmpfs and macOS's `/System/Volumes` paths.
+  Evidence (Verified, each checked against master): `src/CMakeLists.txt:34` (unconditional `CMAKE_OSX_DEPLOYMENT_TARGET 11.0`). `CMakeLists.txt:559` (`add_test(NAME rc_auth_regression_test ...)` with no `WORKING_DIRECTORY`) together with `tests/rc_auth_regression_test.cpp:46-52`. `VssSnapshot::PathInSnapshot` (`src/vss_snapshot.cpp:31-41`) keeps backslashes off Windows and is tested on every platform (`CMakeLists.txt:463-472`). `tests/accessibility_smoke_test.cpp:382` and `:493` (window-title lookups). `tests/app_log_test.cpp:46`. `tests/mount_backend_test.cpp:173`.
+  Touches: those files
+  Acceptance: `ctest` passes from any working directory on Windows, Linux and macOS, and a packager can set `CMAKE_OSX_DEPLOYMENT_TARGET`. The commit or CHANGELOG credits the fork's patches. Patch 0002 (macOS packaging) is a separate decision and isn't part of this item. The `app_log_test` change has to agree with P3 "Keep test runs out of the developer's real app data folder".
+  Complexity: S
+
+- [ ] P3 — Let users clear job history
+  Why: job history keeps up to 200 runs with their arguments and per-file detail. The dialog can view, export, restart and dry-run a row, but it can't remove one or clear the list. RcloneExplorer v5.6.0 (2026-12-19) added a persistent transfer history with Clear, and Airclone v1.1.0 (2026-12-14) added "Clear completed" to its transfer list.
+  Evidence (Verified): `JobHistoryStore::Append` (`src/job_history.h`, `maxEntries = 200`); `JobHistoryEntry::args` and `transferDetail`. `MainWindow::showJobHistory` (`src/main_window.cpp:4657`) has View Detail, Export Detail, Restart and Dry Run buttons. `src/job_history.cpp` removes entries only when it trims the oldest one (:196).
+  Touches: `src/job_history.{h,cpp}`, `src/main_window.cpp` (`showJobHistory`), `tests/job_history_test.cpp`
+  Acceptance: "Remove" and "Clear History" act at once and report in the status bar (no confirmation dialog, per project policy). They rewrite the store the way `Append` does, and the test covers both.
+  Complexity: S
+
+### Notes on existing items (2026-12-24)
+
+- P2 "Offer to install WinFsp when a mount needs it": WinFsp 2026 is now a stable release (2.2.26323, 2026-11-19), and winget's `WinFsp.WinFsp` installs it, so the offer can install the stable MSI.
+- P2 "Build the remote-creation form from `config/providers`": rclone#10651 (opened 2026-12-17) reports that `config/create` deletes an existing remote when creation fails, on v1.77.0-DEV. rclone 1.76.1 keeps a token passed to `config create`/`config update`, and rclone master refuses Exec options over `config/create` and `config/update` (commit 1170dcf969).
+- P2 "Show what a finished sync, copy or move changed": rclone's v1.76.1 rc docs say that when an operation fails, its reports are only available if it ran with `_async`, as part of the job output.
+- P2 "Keep the computer awake while jobs run": rclone#10519 (opened 2026-12-02) reports that on Linux, in-flight FUSE requests already block suspend.
+- P2 "Start RcloneBrowserNG at login": Rclone Manager v0.3.8 (2026-12-07) added "Start Early at Sign-In (Windows)" through Task Scheduler.
+- P2 "Warm and inspect the VFS cache on active mounts": its evidence line ("use no rc endpoints") is out of date. `MountWidget::confirmNoPendingVfsUploads` (`src/mount_widget.cpp:279`) already posts `vfs/queue` (:320) and `vfs/stats` (:337) before unmounting a Windows mount. What's still missing is the live display and `vfs/refresh`. RaiDrive 2026.10.49 lists files waiting to upload at the top of its monitor, and rclone#10445 asks rclone for upload progress on mounts.
+- P2 "Add Windows network-drive mount controls": Rclone Manager v0.3.7 (2026-11-27) offers mount targets shown as "Automatic · X:".
+- P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).

@@ -1,270 +1,209 @@
 # Research — RcloneBrowserNG
-Date: 2026-11-15 — replaces all prior research.
+
+Date: 2026-12-24 — replaces all prior research.
 
 ## Executive Summary
 
-Most of what the 2026-09-04 pass found is fixed in the Unreleased section of `CHANGELOG.md`: the orphaned controls, the unanchored `--include` download bug, permanent crypt-backend hiding, exit-code mapping, an on-disk log, native `sync/*` remote-control calls and a deletion preview before Sync. v2.0.2 went out as the first published release on 2026-09-05. The ground moved under it since then. rclone published 19 security advisories on 2026-10-09 and 2026-11-06, and 17 of them list 1.75.1, the version the app still treats as safe (`src/rclone_security_floor.cpp:10`), in their affected range. One of them (GHSA-w33h-3qgq-8mv8, high) is in `rclone selfupdate`, which the app offers as a one-click button for any older rclone (`src/main_window.cpp:5021-5059`). The WinFsp warning recommends "2026 Beta1 or newer", but Beta1 predates the CVE-2026-7162 fix and six later vulnerability fixes. The pinned Qt 6.11.2 is affected by three Qt Network and JSON advisories that don't affect 6.11.3 or 6.12.0. The new remote-daemon mode sends Basic auth over plain HTTP by default and can't reach a daemon with a self-signed certificate. rclone 1.76.0 also changed glob character classes and `--bwlimit` parsing in ways the filter explainer and bandwidth timetable don't follow. On features, competitors shipped safety rails NG doesn't have: a delete cap that pauses schedules (Airclone), mass-deletion protection (Alto), sleep blocking during jobs (Vorta, RcloneExplorer), an emergency stop and a per-run file report (Rclone Manager). Users in four separate trackers ask for start-at-login with auto-mount, which NG is one setting away from.
+RcloneBrowserNG 2.2.1 (released 2026-12-07) is a native Qt 6 desktop front end for rclone that runs transfers through rclone's own rc API where it can, mounts with WinFsp, macFUSE, fuse-t or nfsmount, schedules saved tasks through the OS, and can drive an `rclone rcd` on another machine. Since the 2026-11-15 pass the ground has moved under it in four places. rclone 1.76.1 (2026-12-09) fixed 13 advisories, and the app's floor still accepts 1.76.0. rclone's next release (v1.77, milestone due 2027-02-05) turns `core/command` off by default and refuses Global options in `_config`. On a remote daemon the app uses `core/command` for runs `sync/*` can't take, for transfer-dialog previews and for the `config dump` check before dry runs. WinFsp 2026 went stable with one more vulnerability fix than the Beta5 the app recommends. Google Drive's shared client ID is due to stop working during 2026. The one open issue (#23) has a residual problem: native rc runs show no per-file output until they end. The code also has an insecure default in the Serve action and passes rc credentials on the command line. Since c48650f, the code no longer builds with clang's `-Werror`, and no macOS build has run since 2026-11-15. Competitors released quickly in this window. Rclone Manager shipped three releases in four weeks, RcloneExplorer six, and RcloneExplorer now imports classic Rclone Browser's settings, which puts it in competition for the same users. NG still does two things they don't: remote-daemon mode, which rclone-ui v4 dropped, and the safety work around native rc runs.
 
 Top opportunities:
 
-1. Raise the rclone floor to 1.76.0 and name the advisories that reach this app (serve webdav and s3, selfupdate, rc JSON). P0.
-2. Stop offering `rclone selfupdate` from rclone 1.75.1 and older, where the updater trusts an unsigned hash. P0.
-3. Move the WinFsp warning to 2026 Beta5 (2.2.26286), the first build carrying every published fix. P1.
-4. Warn on plain-HTTP remote daemons and make a TLS daemon usable. P1.
-5. Cap deletions on saved and scheduled syncs with `--max-delete`. P1.
-6. Move release builds to Qt 6.12 (existing P1 item, now with two more reachable Qt advisories behind it), then patch its qtbase with the published 6.12 diffs until 6.12.1 ships. P1.
-7. Start the app at login so auto-mount works after a reboot. P2.
-8. Keep the computer awake while jobs run. P2.
-9. Announce job start, progress and finish to screen readers. P2.
-10. Show what a finished sync, copy or move changed, from rclone's `--combined` report. P2.
+1. Serve on loopback with generated credentials and read-only by default (`src/remote_widget.cpp`, Serve action). P0.
+2. Raise the rclone floor to 1.76.1, naming the three advisories that reach the app's features. P1.
+3. Keep remote-daemon mode working on rclone 1.77 (remote previews as `sync/*` dry runs, a clear `--rc-enable-command` message, Global options kept out of `_config`). P1.
+4. List each finished file on the rc card from `core/transferred` (#23 residual). P1.
+5. Pass rc credentials through `RCLONE_RC_USER`/`RCLONE_RC_PASS`, not argv. P1.
+6. Fix the clang `-Werror` break on `kHelperTimeoutMs` so macOS and FreeBSD build again. P1.
+7. Warn Google Drive remotes that rely on rclone's retiring shared client ID. P1.
+8. Raise the WinFsp floor to the 2026 stable release, now also in winget. P1.
+9. Close Qt CVE-2026-134946 (HTTP/2 use-after-free) before Qt 6.12.2 ships. P2.
+10. Make Stop on a native bisync safe (rclone#10558), and follow macOS dark mode using PR #24's macOS parts. P2.
 
 ## Product Map
 
-- **Core workflows.** Browse remotes in tabs or a dual pane, build transfers with full flag control and a dry-run deletion preview, save and schedule tasks through the OS scheduler (with plugged-in and unmetered conditions), mount with backend detection (WinFsp, macFUSE, fuse-t, `nfsmount`), serve a remote over http, webdav, ftp, dlna, s3 or nfs (`src/remote_widget.cpp:2006`), stream to a player, compare folders, combine remotes, and drive an rclone on another machine through `rclone rcd`.
-- **Personas.** Classic Rclone Browser users moving to a maintained build (kapitainsky/RcloneBrowser has 2,966 stars and its tracker now carries a successor announcement, #253). Operators running scheduled, unattended syncs. NAS and home-server owners using remote-daemon mode. Screen-reader users, who say no current GUI serves them (Reddit 1v14e3v). Confidence: Verified for the sources, Likely for the persona split.
-- **Platforms and distribution.** v2.0.2 is published with a Windows installer, a portable zip, a source archive and `SHA256SUMS` (CHANGELOG Unreleased, Distribution). Local scripts build the AppImage and a macOS DMG (the DMG on a hand-started hosted-Mac workflow that publishes nothing). A `Dockerfile` runs the desktop app on a virtual display shown in a browser on port 6080. Release builds pin Qt 6.11.2, source builds floor at Qt 6.4 (`CMakeLists.txt:17`). Nothing is code-signed (`Roadmap_Blocked.md`, P1 Code signing).
-- **Integrations and data flows.** rclone CLI processes. A local `rclone rcd` on `localhost` with per-session `--rc-user`/`--rc-pass` and `--rc-job-expire-duration 1h` (`src/rclone_rc_engine.cpp:201-202`). Native `sync/copy`, `sync/move`, `sync/sync` and `sync/bisync` calls whose `_config` and `_filter` come from the daemon's own `options/info` (`src/rc_sync_request.h`). A remote `rclone rcd` over HTTP Basic auth (`src/remote_daemon.cpp`). The GitHub releases API for the rclone update check (`src/main_window.cpp:5005-5035`). OS schedulers, webhooks and heartbeats on saved tasks, VSS snapshots on Windows, Credential Manager and DPAPI for secrets.
+- **Core workflows.** Browse remotes in tabs or a dual pane. Build copy, move, sync and bisync transfers with a dry-run deletion preview and a default delete cap of 100 on new syncs (CHANGELOG). Save and schedule tasks. Mount, and Serve a remote over http, webdav, ftp, dlna, s3 or nfs. Stream, compare folders, combine remotes, keep job history, send webhooks and heartbeats, and drive a remote `rclone rcd` with a pinned TLS certificate (`RcCertificate`, `src/rc_certificate.cpp`). Verified in code.
+- **Run routes.** A local `rclone rcd` started by `RcloneRcEngine::spawnDaemon` (`src/rclone_rc_engine.cpp:236`). Native `sync/*` calls whose `_config` and `_filter` are built from the daemon's `options/info` (`src/rc_sync_request.cpp`). On a remote daemon, `core/command` takes the runs `sync/*` can't (`RcloneRcEngine::startCommand`, :774), the transfer dialog's previews (`RemoteDaemon::RunCommand`, `src/remote_daemon.cpp:259`) and, before a dry run, a `config dump` that catches `global.dry_run` (`RcloneRcEngine::startCommandRoute`, :725, and `DryRunCheck::Run`, `src/dry_run_check.cpp:50`). Locally, `Fallback::OwnProcess` hands runs that `sync/*` can't take back to a watched process card (`MainWindow::runJobOptions`, `src/main_window.cpp:3791`, and `MainWindow::addTransfer`, :4168), and the local daemon never posts `core/command` (`startCommandRoute`, :689). Verified.
+- **Personas.** Classic Rclone Browser users looking for a maintained build (kapitainsky/RcloneBrowser has 2,969 stars and is unmaintained; NG imports its saved tasks, `importClassicTasks` in `src/identity_migration.cpp`). Operators running unattended scheduled syncs. NAS owners using remote-daemon mode. Screen-reader users (existing P2 item). Verified for the sources, Likely for the split.
+- **Platforms and distribution.** The v2.2.1 release ships a Windows setup exe, a Windows zip, a source tarball and `SHA256SUMS`. It has no macOS or Linux binary, although the README covers Windows, macOS, Linux and BSD. The macOS DMG comes from a hand-started workflow (`.github/workflows/macos-build.yml`) whose last success was fa8678db on 2026-11-15 at 03:21 EST. Release builds use Qt 6.12.1 (`scripts/validate_qt_version.py` `RECOMMENDED`), and source builds floor at Qt 6.4 (`CMakeLists.txt`). There is also a `Dockerfile`. Verified.
+- **Size.** `src/main_window.cpp` is 5,949 lines, up from 5,597 at the last pass. `src/remote_widget.cpp` is 2,817 lines. `tests/` holds about 54 files.
 
 ## Competitive Landscape
 
-**rclone/rclone-ui** (TypeScript, Apache-2.0, 2,408 stars, v4.0.0-beta.3 on 2026-11-11). Does well: reach, and an S3-first pitch ("The cross-platform GUI for rclone & S3"). Its tracker shows what a webview shell costs: #251 "failed to create webview" on Windows 11, #137 no window or tray on GNOME, #247 a tiny UI on HiDPI, #91 Settings too tall at 150%. Two schedule bugs sit beside them: #113 (sync schedules never run) and #141 (schedule saving doesn't work). Learn: schedules are where GUIs in this space break first, and NG fixed three scheduled-run bugs of its own in Unreleased. Avoid: the paid Lifetime License its v3 announcement promotes (forum 52568).
+**Zarestia-Dev/rclone-manager** (1,274 stars). v0.3.7 (2026-11-27) added a name-conflict prompt, Windows mount targets shown as "Automatic · X:" and a multi-source sync fix. v0.3.8 (2026-12-07) added sign-in from another device, notification rules, a notification when rclone stops responding, "Start Early at Sign-In (Windows)" through Task Scheduler, and CLI import. v0.3.9 (2026-12-21) added a config file editor checked with rclone, settings searchable by flag, Windows VSS with boot sync, and a "Notice for rclone's Shared Client ID". Its advisory GHSA-5q5w-3j5f-v425 (low, published 2026-11-17) reported RC credentials exposed through process arguments on Linux, fixed in #358/#359 by moving them to `RCLONE_RC_USER`/`RCLONE_RC_PASS`. Learn: the credential fix, the Drive client ID notice and sign-in start each map to NG items. Avoid: the name-conflict prompt (a confirmation dialog) and the raw config editor. Verified.
 
-**Zarestia-Dev/rclone-manager** (TypeScript, GPL-3.0, 1,230 stars, v0.3.6 on 2026-11-13). Does well: v0.3.6 added a Job Monitor with a per-run File Report (new, different, missing, matching, failed), resolution of Check and BiSync conflicts, and an RC Console. v0.3.3 added power management and an "Emergency Stop" that "immediately unmounts all remotes and halts all active serves". Learn: the file report and the emergency stop both map onto NG items below. Avoid: the visual workflow canvas and raw RC console, and the WebKitGTK dependency behind #316. A forum report of an all-black window on Zorin OS 18.1 Core (forum 53736) gives no cause. #312 (overlapping workflows stop transfers) shows the canvas has its own failure class.
+**rclone/rclone-ui** (2,613 stars). v4.0.0 (2026-12-09) says "Bug squashing & improvements". On #265 (2026-11-23) the maintainer said v4 was rewritten in Go with rclone embedded and has no remote-host setting, so users should switch to Rclone Cloud, use `rclone gui`, or stay on v3. Learn: driving an rclone on another machine is now a gap in the best-known GUI, and NG's remote-daemon mode fills it. Avoid: embedding rclone. Verified.
 
-**RcloneView** (commercial). Does well: a polished mount and scheduling product whose pricing page lists "Job Scheduling" and "Auto re-mount" as features. A Hacker News commenter called "$9.90/year" poor value "for auto-remount on login" and added that "RcloneBrowser does everything the free RcloneView does" (HN 46075442). The Mt. Sync author "got close to buying rcloneview for its paywalled features" (forum 54072). Learn: mounting at login is something people are asked to pay for, and NG has auto-mount on launch but no login entry. Avoid: paywalling basics.
+**Jackpison/RcloneExplorer** (C++, 102 stars). Six releases between 2026-11-22 and 2026-12-24. v5.4.4 added folder sizes, a global speed limit with a timetable, and Linux notifications. v5.5.1 says when WinFsp is missing. v5.6.0 (2026-12-19) added a settings window with "Find a setting", quota states on Home ("Almost full", "Sign-in expired") and persistent transfer history with Clear. v5.7.0 (2026-12-23) added two-way mirroring with a stop on mass-missing files. v6.0.0 shipped on 2026-12-24. On kapitainsky/RcloneBrowser #254 (2026-12-16) its author announced that it picks up RcloneBrowser's settings and saved tasks. Learn: this is the closest native competitor, and it is going after the classic Rclone Browser users directly. NG already imports their tasks, and clearing history is a gap (P3 item). Avoid: chasing its release pace feature by feature. Verified.
 
-**Airclone** (GigaionLLC/Airclone, Dart, AGPL-3.0, 57 stars, v0.31.2 on 2026-11-08). A desktop and mobile rclone interface. Its README: "A repeating Sync always carries a delete cap, and tripping it pauses every schedule until you look." Learn: a scheduled sync needs a deletion ceiling, because nobody is watching the preview. Avoid: the mobile scope.
+**GigaionLLC/Airclone** (68 stars). v1.0.0 (2026-12-05), v1.1.0 (2026-12-14, "Done (retried)", "Failed (N tries)", "Clear completed"), v1.2.0 (2026-12-23). Learn: retry outcomes and a clearable transfer list are table stakes. NG's cards already word retried outcomes. Verified.
 
-**Alto** (hwittenborn/alto, TypeScript, GPL-3.0, 1,631 stars, v0.12.0 on 2026-11-14). A cloud storage client. v0.9.0 added "Confirmation before propagating mass deletions, and deleted local files go to the trash", conflict resolution and an `.altoignore` file. Learn: mass-deletion protection is now expected of a sync tool. Avoid: the confirmation-dialog form, which NG's no-dialog policy rules out. NG's version is a cap with an inline result.
+**Joey-Magnus/rclone-desk** (Python with KDE/Qt, 0 stars, created 2026-12-05, v1.3.1 on 2026-12-22). Its author filed rclone#10558: stopping a bisync rc job with `job/stop` forces `--resync`. Learn: that bug sits on NG's native route too (P2 item). Verified.
 
-**RcloneExplorer** (Jackpison/RcloneExplorer, C++, MIT, 29 stars, v5.4.3 on 2026-11-14). A native, portable rclone GUI, so it competes on NG's own axis. Its 5.4.3 notes say "the computer stays awake during transfers through the desktop portal". Learn: sleep blocking during transfers. Avoid: nothing specific to copy beyond that.
+**RaiDrive 2026.10.49** (commercial, 2026-12-02). "Warns of files not yet uploaded on Windows shutdown, app exit, or drive disconnect", and its Process Monitor shows files waiting to upload at the top. Learn: upload-queue visibility matters on mounts. NG checks `vfs/queue` only at unmount (`MountWidget::confirmNoPendingVfsUploads`, `src/mount_widget.cpp:279`), and the existing VFS cache item covers showing it. Avoid: shutdown prompts (Rejected Ideas). Verified.
 
-**Vorta** (borgbase/vorta, Python, GPL-3.0, 2,530 stars, v0.12.2 on 2026-11-15). A desktop GUI over a CLI engine (Borg), the same shape as NG. v0.12.0 shipped "Block system sleep while a backup is running (#2410)", a Jobs page, and "Show the actual Borg error in the status bar instead of the full traceback (#2572)". Learn: sleep blocking is a default in a mature tool of this shape. Avoid: Borg's snapshot-repository model, which rclone doesn't have.
+**RcloneView v1.7** (commercial, November 2026). Lets you run a job straight from its Dry Run preview, adds a Mount Manager table that says why a mount isn't working, detects renamed files, and stops Drive uploads at the daily limit. Learn: mount diagnostics. Verified.
 
-**rclone's own GUI** (`rclone gui`, rclone/rclone-web 1.2.1 on 2026-11-03). rclone 1.76.0 took the GUI "out of beta" and deprecated `--rc-web-gui`. Users still trip over the old one (Reddit 1x0ox50) or don't know it exists ("I had no idea rclone had a gui", forum 53911). Learn: the upstream web GUI is now the default answer for "rclone with a GUI", so NG's case rests on what a browser tab can't do: mounts at login, OS schedules, tray, sleep control, screen-reader support. Avoid: becoming a web UI.
+**rclone itself.** Rclone Cloud (forum 54568, 2026-12-01) is a commercial data-transfer platform for organizations with SSO, secret vaults, logging, alerting and a GUI. Forum 54651 (2026-12-20) asks why the web GUI is still labelled experimental. Learn: upstream's GUI effort is going to organizations, which leaves the native single-user desktop niche to tools like NG. Avoid: org features. Verified.
 
-**The classic Rclone Browser lineage.** kapitainsky/RcloneBrowser (C++, 2,966 stars) is unmaintained. Its tracker asks how to autostart mounts (#250, 2026-04-19) and for auto-update (#249, 2026-03-29). #253 (2026-10-20) announces Rclone Browser Next (jason840709/RcloneBrowserNext, Swift, 2 stars, v0.11.0 on 2026-11-14). Alkl58/RcloneBrowser (128 stars) last made a stable release, "Rclone Browser 2.0.0 Beta", on 2023-03-17. It now publishes autobuild prereleases per commit (the latest on 2026-08-11), its Qt 6 port landed on 2026-07-05 among commits labeled "(AI)", and it fixed its #21 on 2026-08-10. The rclone 1.75.2 release thread lists `kapitainsky.RcloneBrowser` 1.8.0 in winget beside RClone Manager 0.3.3 and Rclone UI 3.7.3 (forum 54338). Learn: this is the largest pool of users NG can serve, and they keep asking for autostart and updates. Alkl58 #21 (the Checks field stays empty once rclone 1.74.4 adds a Listed count) doesn't affect NG, which reads `totalChecks` (`src/job_stats.cpp:32`). Avoid: sharing settings with the classic app, which NG #17 hit and Unreleased fixes.
+**Single-purpose newcomers.** CryptBridge (forum 54415, 2026-10-29) is a Windows 11 tray app that mounts crypt vaults as drive letters. Monti (forum 54504, 2026-11-15) is a Linux GUI over `rclone rcd`. GDrive Backup Tiger (forum 54621, 2026-12-12) is a macOS AppKit and Linux wrapper for versioned Drive backups. Learn: one-job tools keep appearing around mounts and backups. Verified.
 
-**Smaller rclone GUIs from 2026.** Monti (forum 54504, Linux, MIT, drives `rclone rcd`, written after the author's "VFS cache that had grown to 40 GB"). Mt. Sync (forum 54072, GNOME). RcloneShuttle (pieterdd, Rust, GTK4, 157 stars). LazyMount-Mac (yuanweize, 143 stars, v2.4.0 on 2026-09-23, "launchd supervision, and network state recovery"). UltraExplorer (Sudo-Rahman, v1.4.2 on 2026-11-15). rem (liriliri, 657 stars, v1.5.0 on 2026-10-08). A "New Windows rclone GUI" post on r/windowsapps (1xcqkmo). Learn: cache size visibility (Monti) and mount supervision after network changes (LazyMount). Avoid: chasing each newcomer's feature list.
-
-**OpenCfDrive** (forum 54483). Presents an rclone remote as a files-on-demand drive through the Windows Cloud Files API. Learn: there's demand for placeholder files. Avoid: building it, see Rejected Ideas.
-
-**dataraven** (HN 48096464). A managed rclone service selling notifications, logs and an audit trail. Learn: those are the parts people pay for when they can't watch a job. NG has webhooks, heartbeats and job history already. Avoid: a hosted service.
+**Discoverability.** A web search for "Rclone Browser NG" or "RcloneBrowserNG" (2026-12-24) returns only the classic project and its forks, and awesome-rclone's Desktop GUI section doesn't list NG. GitHub Pages isn't enabled for the repo (API 404) even though `_config.yml` sets a Jekyll theme. Verified. Whether to submit NG to lists is under Open Questions.
 
 ## Reported Issues
 
-**This repository** (checked with `gh` on 2026-11-15). Four open issues, each with a fix in CHANGELOG Unreleased and a maintainer reply on 2026-11-14.
+**This repository** (read with `gh` on 2026-12-24: 1 open issue, 1 open PR).
 
-- #16 "Not all remotes are shown" (2026-09-05). hrpv, who saw the same bug, confirmed on 2026-11-15 that they have crypt remotes on pCloud and Google Drive, which matches the cause found in the last pass: crypt-backing remotes were hidden with no way back. Hiding is opt-in in Unreleased. Verified.
-- #17 "Conflicts between RcloneBrowserNG and classic RCloneBrowser Portable" (2026-09-05). NG now keeps its own `rclone-browser-ng` settings and data and migrates the old ones. Verified in CHANGELOG.
-- #18 "Mounting with combined backends?" (2026-09-11). Combine remotes shipped in Unreleased.
-- #20 "can not list local on right pane" (2026-10-18). Fixed by using rclone's `:local` backend for the dual pane's local side.
-- PR #19 by giflw (merged 2026-11-14) fixed builds that treat warnings as errors, which backs the existing P3 MSVC/GCC warning-policy item. PR #14 by Dwgthomson (merged 2026-08-24) made start-minimized depend on always-show-in-tray, which the start-at-login item has to respect.
+- **#23** "Directory copies fall back to separate rclone process and don't show live progress" (unpacman, opened 2026-12-05). The folder-taken-for-a-file cause was fixed in 2.2.1. On 2026-12-12 at 12:32 EST the reporter wrote that on 2.2.1, during a transfer to Google Drive, size, speed and counts filled in, but the output pane showed only the start message. Cause, verified in code: `RcJobWidget` writes "Started through rclone rc job %1." (`src/rc_job_widget.cpp:63`) and appends `job/status` output only when the job finishes. `RcJobWidget::readGroup` (:451) asks `core/transferred` for the finished-file list only when `mTrackDeletes` is set, which happens for retried runs that carry deletes (:539). Roadmap P1.
+- **PR #24** "Visual fixes for macOS" (Gamnn, opened 2026-12-20 02:44 EST, +199/−23, mergeable, no review). Uses the macOS-native style, follows light/dark changes through `colorSchemeChanged`, refreshes remote icons, and draws empty-state labels in pure black or white. It also changes the shared `kLight`/`kDark` tokens for every platform (for example window `#f4f6fa`→`#f5f5f5`, dark `#1e2228`→`#202020`) and guards `kHelperTimeoutMs` with `#if defined(Q_OS_WIN32)`. The author hadn't tested it on Windows. Roadmap P2 (macOS parts) and P1 (the build fix). Verified from the diff.
+- **Closed since the last pass:** #18 (2026-12-07), #22 (2026-12-09), #16 and #21 (2026-12-11). Verified.
+- **Downstream fork.** ovlerfork/RcloneBrowserNG keeps a `patchset` branch, a patch queue whose `upstream.json` pins this repo at 4c83d3d with Qt 6.12.1 (updated 2026-12-09). Patch 0001 lets a packager set `CMAKE_OSX_DEPLOYMENT_TARGET`. Patch 0002 is macOS packaging. Patch 0003 fixes portability in `kHelperTimeoutMs`, `rc_auth_regression_test`'s working directory, `vss_snapshot`'s separators, the macOS message-box tests, `app_log_test` and `mount_backend_test`. Each fix was checked against master and is still needed. Roadmap P1 and P3. Verified.
 
-None of these fixes reach users until a release after v2.0.2.
+**Upstream rclone issues that touch NG** (all open on 2026-12-24, verified):
 
-**Demand from other trackers and communities.**
+- rclone#10558 (2026-12-06): `job/stop` on a sync/bisync job forces `--resync`. Roadmap P2.
+- rclone#10651 (2026-12-17): `config/create` deletes an existing remote when creation fails (v1.77.0-DEV). Bears on the existing remote-creation P2 item.
+- rclone#10564 (2026-12-07): `core/log` with a 2000-line buffer, which would give native runs a log stream. Open Questions.
+- rclone#10519 (2026-12-02): in-flight FUSE requests block suspend on Linux. Bears on the existing keep-awake item.
+- rclone#10445 (2026-11-24): progress for uploads to a mounted drive. Bears on the existing VFS cache item.
 
-- *Start at login, mount at login.* kapitainsky #250, Reddit 1wayift ("mount my Mega on startup", 2026-09-08), rclone #9245 ("Autostart rclone minimised to tray", 2026-03-09), Zarestia #91 (start minimised), HN 46075442. NG has an "Auto-mount on launch" setting (`src/main_window.cpp:350-363`) and accepts `--minimized` (`src/main.cpp:449-453`), but nothing registers it to start at login. LaunchAgents appear only for schedules (`src/schedule_manager.cpp:459`). Verified.
-- *Unattended failures nobody sees.* rclone #9899 (2026-09-10): a mount retrying forever with no alert when its OAuth token has expired. Forum 54134 asks for backup monitoring and alerts. Forum 54283 proposes Telegram notifications, and the rclone maintainer prefers a general hook mechanism.
-- *Deletion safety.* Bisync Hub (forum 54406) builds a dashboard around `TOO_MANY_DELETES`. Airclone and Alto both ship deletion ceilings. NG builds no `--max-delete` anywhere (`src/job_options.cpp`). Verified.
-- *What did this run change.* Forum 53728 asks for dry runs that tell a new file from an overwrite. Rclone Manager v0.3.6 ships a per-run file report.
-- *Accessibility.* Reddit 1v14e3v (2026-07-19): a blind user asks for a native Windows app that works with a screen reader, handles B2 with crypt and reports progress accurately.
-- *Mount hangs.* Forum 54067: Windows Explorer becomes very unresponsive when a mount can't reach its remote.
-- *Cache growth.* Forum 54504: a VFS cache grew to 40 GB unnoticed. Backs the existing P2 VFS cache item.
-- *Already met.* HN 47402570 says users want a GUI to find an existing rclone. NG does (`QStandardPaths::findExecutable("rclone")`, `src/main_window.cpp:1936`). kapitainsky #134 asked for an error log file, which shipped as the rotating log.
-- *Not actionable.* Reddit 1vh18d6 wants stats for syncs started from a terminal. A CLI rclone started without `--rc` exposes nothing to read.
-
-**Bugs in sibling projects, checked against NG.**
-
-- Zarestia #322: Quick Run Delete calls `operations/purge` and ignores Include filters. NG's batch delete also sends folders to `operations/purge` (`src/rc_delete_batch.cpp:134`), but NG deletes an explicit selection, where removing the whole selected folder is the intended result. No action.
-- rclone #9908 "MacFUSE + FSKit + mount - Finder cannot copy files" (closed). NG picks macFUSE's FSKit-capable path on macFUSE 5.2 and later (`src/mount_backend.cpp:150-167`). Needs live validation on a Mac with macFUSE 5.5.0.
+**Already met.** RcloneExplorer's classic-settings import is matched by NG's own (`importClassicTasks`, `src/identity_migration.cpp:32`, plus the Alkl58 `tasks.bin` fix in CHANGELOG). The deletion-cap default asked about in the last pass shipped at 100.
 
 ## Security, Privacy, and Reliability
 
-- **rclone floor is two releases behind.** rclone 1.75.2 (2026-10-09) and 1.76.0 (2026-11-06) fixed 18 advisories, and 17 of them list 1.75.1 as affected. The 18th, GHSA-gpw7-77cq-9f72 (b2 token leak on redirect), lists `<= v1.75.0` but names 1.75.2 as the fix. Three are rated high: GHSA-44pm-2q5p-fm63 (serve webdav `MKCOL` with `..` writes above the served root without authentication), GHSA-w33h-3qgq-8mv8 (selfupdate accepts an archive hash from an unsigned clearsign prefix, `>=1.55.0, <=1.75.1`) and GHSA-66qv-66mg-9h74 (serve sftp auth-proxy key replay). The app's Serve menu runs `serve webdav` and `serve s3` (`src/remote_widget.cpp:2006-2020`), which reach GHSA-44pm, GHSA-gj73-fh6v-92fj (webdav skips auth for `OPTIONS`), GHSA-w3h7-jxxq-vfrp and GHSA-qjw8-8hmp-c3m6 (serve s3). Remote-daemon mode exposes an rcd to the network, which reaches GHSA-f8p4-8g4j-q3m2 (oversized RC JSON exhausts memory before authorization). The Serve menu has no sftp, so GHSA-66qv doesn't reach it. A 19th advisory published the same day, GHSA-xqmq-v4wj-rw5m, was fixed in 1.74.2 and is already below the floor. Verified against each advisory's own range.
-- **One-click selfupdate runs the vulnerable updater.** The update prompt offers "Run selfupdate" for any older rclone (`src/main_window.cpp:5030`). On 1.75.1 and older, the binary doing the update is the one GHSA-w33h describes, so the safe path for those versions is a manual download. Verified.
-- **WinFsp warning names the wrong fixed build.** `src/main_window.cpp:5165-5178` warns only at 2.1.25156 and older and recommends "2026 Beta1 or newer". Beta1 (2.2.26112, 2026-04-22) lists no CVE-2026-7162 fix. Beta2 (2.2.26183, 2026-07-02) is the first that does, Beta4 (2.2.26215, 2026-08-03) adds fixes for two more reported vulnerabilities, and Beta5 (2.2.26286, 2026-10-13) adds four more. The latest stable is still 2.1 ("WinFsp 2025"). Verified from the release notes.
-- **Remote daemon over plain HTTP.** `NormalizeUrl` prepends `http://`, every request carries a Basic auth header, and nothing handles `sslErrors`, so a self-signed `https` daemon fails to connect. The README tells users to run `rclone rcd --rc-addr :5572`, which binds all interfaces, and suggests `http://nas.local:5572`. rclone's own docs say "Access to the rc API is equivalent to shell access as the user running rclone" and "Do not bind the rc to a network address you do not control", and recommend `--rc-cert`/`--rc-key`. `--rc-min-tls-version` defaults to tls1.0. Verified.
-- **Qt.** Release builds pin 6.11.2. The Qt advisory list gives CVE-2026-95620 (QNetworkAccessManager HTTP/2 use-after-free, 6.9.0 to 6.11.2), CVE-2026-96432 (QNetworkAccessManager null dereference over HTTP/2, up to 6.11.2), both fixed in 6.11.3, and neither lists 6.12.0 as affected. The app uses QNetworkAccessManager for the GitHub API (`src/main_window.cpp:4911-5079`) and the remote daemon (`src/remote_daemon.cpp:11-14`), so both are reachable from a malicious or compromised server. Likely reachable over HTTP/2 to api.github.com. CVE-2026-101201, fixed in 6.11.3 as well, is in QBinaryJson in Qt5Compat, which the app doesn't link. CVE-2026-116337 (HTTP reply status line and headers read without a size limit) and CVE-2026-105943 (QAuthenticator NTLM on Windows without the SPN) are fixed in qtbase source diffs published for 6.12 on 2026-11-09 and 2026-11-13, and in 6.12.1 and 6.8.10, but on 2026-11-15 download.qt.io lists only 6.12.0 binaries for the 6.12 branch. CVE-2026-105924 (QCborValue to JSON) isn't reachable because the app has no QCbor code. Verified.
-- **Unsigned builds.** Microsoft's Smart App Control FAQ says an unsigned app is treated as untrusted and blocked, and that recent updates let Smart App Control be turned on without a clean install. That raises the cost of the signing item already in `Roadmap_Blocked.md`. Verified for the FAQ, Likely for the effect on NG's installer.
-- **Deletion with nobody watching.** The dry-run deletion preview only helps when someone is at the screen. A scheduled sync whose source comes back empty (an unmounted drive, an expired token) deletes the destination with no ceiling. rclone's `--max-delete` stops the run with a fatal error (exit code 7) once the count is passed. rclone 1.76.0 fixed "rc ignoring global `--dry-run` and `--max-delete` settings", so the native rc route needs its own test on older daemons. Verified for the flag and the changelog, needs live validation for per-call `_config` on 1.75.x.
-- **Sleep.** No sleep inhibitor exists in `src/` (no `SetThreadExecutionState`, IOKit power assertion or inhibit call). A laptop that sleeps mid-sync stops the job, and a schedule that fires during sleep doesn't run. Verified for the code, Likely for the effect.
-- **macOS mount backends.** The fuse-t FSKit path adds `-o backend=fskit` on macOS 26 and later whenever the user hasn't chosen a backend (`src/mount_backend.cpp:160-167`). fuse-t 1.1.0 calls FSKit support "Experimental" and says the user has to run fuse-t.app and "manually enable the FSKit extension". Needs live validation for what a mount does when the extension is off.
+- **rclone 1.76.1.** Released 2026-12-09 at 15:24 EST. Its 13 advisories were all published within that minute and all list `<= 1.76.0`. Three reach features of the app: GHSA-4676-56q3-3xcf (serve s3, medium, `>= 1.65.0`), GHSA-m37p-m8f8-xmgf (hidden local symlinks followed through webdav, ftp, sftp and restic serve, medium) and GHSA-3q5q-6wjr-539h (config values with embedded newlines from seafile or gofile written into rclone.conf, high). The rc advisories (GHSA-78p8-rcgv-5g28, GHSA-5vmm-fpmj-hqm4, GHSA-2cg3-8p9w-22jx) need an unauthenticated rc, and the app's daemons and its remote-daemon instructions both use `--rc-user/--rc-pass`. The app doesn't pass `--links`, `--auth-proxy` or the cache or gitannex backends. The floor is `kMinimumVersion` "1.76.0" (`src/rclone_security_floor.cpp:10`). Verified against each advisory's own range.
+- **Serve defaults.** Flaw class: insecure default exposure. The Serve action defaults to a listener on all interfaces with no authentication, writable for webdav, ftp, s3 and nfs (`src/remote_widget.cpp`, Serve branch of the `RemoteWidget` constructor, about :2019-2075). Fix: bind `127.0.0.1` by default, generate per-serve credentials (passed through the environment), and default to `--read-only`. Roadmap P0. Verified.
+- **rc credentials in process arguments.** Flaw class: credential exposure through the command line on multi-user Linux and BSD systems. Sites: `RcloneRcEngine::spawnDaemon` (`src/rclone_rc_engine.cpp:259-260`, every platform, and the one exposed on Linux and the BSDs), plus the Windows-only `MainWindow::launchMount` (`src/main_window.cpp:5707-5708`), `MountWidget::runRcCommandAsync` and `MountWidget::beginUnmount` (`src/mount_widget.cpp:224-227`, `:439-442`). Fix: `RCLONE_RC_USER`/`RCLONE_RC_PASS` in the child's environment, as `UseRclonePassword` (`src/utils.cpp`) already does for `RCLONE_CONFIG_PASS`. Rclone Manager fixed the same class in GHSA-5q5w-3j5f-v425. Roadmap P1. Verified.
+- **rclone 1.77 hardening.** Commits 7ae2c7d462 and 1170dcf969 (2026-12-14 08:28 EST) make `core/command` opt-in through `--rc-enable-command`, which can only be set on the command line or in the environment. They also refuse Exec options (metadata_mapper, password_command, auth_proxy, sftp ssh, webdav bearer_token_command) over rc, including `config/create` and `config/update`, and refuse Global options in `_config`, pointing to `options/set`. Commit e9dc845aca makes `options/set` all-or-nothing. 5417c54210 (2026-11-25) adds `--max-errors N` with exit code 11, which `RcloneExitCode::Describe` (`src/rclone_exit_code.cpp`) doesn't know. These are good for users and break the app's remote-daemon route as it stands. Roadmap P1. Verified for the commits, needs live validation for the app's behaviour on a beta.
+- **Google Drive shared client ID.** rclone's Drive docs (v1.76.1 and master) say the shared client_id "is being retired and will stop working during 2026" and that making your own "is now required". The app has no client_id handling: a case-insensitive Grep of `src/` for `client_id|clientId` found nothing. Roadmap P1. Verified for the docs and the code, needs live validation for the failure users will see.
+- **WinFsp.** WinFsp 2026 (v2.2, `winfsp-2.2.26323.msi`) went stable on 2026-11-19 at 06:52 EST, with every Beta5 fix plus "Fixes vulnerability reported by Opr4." `winget show WinFsp.WinFsp` reports 2.2.26323 (Release Date 2026-11-19). The floor still names Beta5 (2.2.26286). The header comment (`src/winfsp_floor.h:17-20`) and `WinFspFloor::InstallAdvice` (`src/winfsp_floor.cpp:42-46`) still say winget offers only WinFsp 2025, and `WinFspFloor::Warning` (:23-40) calls Beta5 the only build with every fix. Roadmap P1. Verified.
+- **Qt.** CVE-2026-124650 (font loading stack overflow, 6.9.0 to 6.12.1, fixed in 6.12.2 and 6.8.10; announced 2026-12-14) isn't reachable: the app loads only `QFontDatabase::systemFont(FixedFont)` (`src/interface_polish.cpp:1334`, `src/item_model.cpp:97`). CVE-2026-134946: download.qt.io's 6.12 folder lists two qtbase diffs dated 2026-12-21. One adds a test, and the other sets `switchedToHttp2` on an h2 reconnect so that a reply deleted by `abortRequest()` isn't used after free when HEADERS or GOAWAY arrives (QTBUG-143289). The CVE record isn't published yet (cveawg returned no record). The app's unpinned HTTPS requests can negotiate HTTP/2, and `Download::get` (`src/rclone_installer.cpp:494`) and `src/task_notify.cpp:89` abort replies. `RcCertificate::Prepare` (`src/rc_certificate.cpp:98`) disables HTTP/2 only when a certificate is pinned, so an HTTPS remote daemon with a CA-valid certificate can negotiate it too. Qt 6.12.2 is planned for 2027-01-14 (Qt wiki). Roadmap P2. Verified for the diffs and the code, needs live validation for reachability.
+- **Build health.** `kHelperTimeoutMs` (`src/rclone_installer.cpp:43`) is read only inside the Windows-only `Download::installElevated` (:706). Under clang's `-Wall`, `-Wunused-const-variable` is on (clang diagnostics reference: `-Wall` ⊃ `-Wmost` ⊃ `-Wunused` ⊃ `-Wunused-variable`, which also controls `-Wunused-const-variable`), and `src/CMakeLists.txt:16` adds `-Werror`. GCC doesn't warn on an unused namespace-scope const in C++, so Linux GCC builds pass. The constant arrived in c48650f (2026-11-15 16:59 EST), after the last green macOS run. Both PR #24 and ovlerfork's patch 0003 fix it. Likely broken on macOS and FreeBSD (no Mac here).
+- **Bisync stop.** rclone#10558 applies to the native route's Stop (`RcJobWidget::cancel`, `src/rc_job_widget.cpp:925`, which calls `stopJob` at :955), and the rc card has no Resync action (Resync exists on `JobWidget`, `src/job_widget.cpp:415-418`). Needs live validation.
+- **Privacy.** Job history keeps up to 200 runs with arguments and per-file detail (`JobHistoryStore::Append`, `maxEntries = 200`, `src/job_history.h`), and there's no way to clear it from the app. P3. Verified.
 
 ## Architecture Assessment
 
-- `src/main_window.cpp` is 5,597 lines, up from 4,947 at the last pass. Security-relevant version decisions live inline there: the WinFsp threshold (5165-5178) and the selfupdate offer (5021-5059). Only the rclone floor has its own unit and test (`src/rclone_security_floor.cpp`, `tests/rclone_security_floor_test.cpp`). Moving the other two into the same kind of unit is what makes the P0 and P1 fixes testable.
-- `src/rc_sync_request.cpp` builds the native call's `_config` and `_filter` from the daemon's `options/info` and refuses any flag it can't map, because rclone accepts an unknown `_config` key with HTTP 200 and ignores it (`src/rc_sync_request.h:13-20`). New CLI flags such as `--max-delete` therefore reach the native route with no hand-kept table. The 1.76.0 rc fix above is the one place where the daemon version still changes the outcome.
-- Version-dependent behavior is spread over `src/rclone_security_floor.cpp`, `src/mount_backend.cpp` (macFUSE 5.2, macOS 26), the WinFsp check in `src/main_window.cpp` and per-feature checks. rclone 1.76.0 adds two more version-dependent capabilities the app could use (`operations/getfile` and report parameters on `sync/*`), and it rejects unauthorized and unknown rc calls before reading the request (the GHSA-f8p4-8g4j-q3m2 fix).
-- Remote-daemon mode disables six browse actions (`src/remote_widget.cpp:1003-1010`) and ten context-menu actions (`src/remote_widget.cpp:1828-1836`). 1.76.0's `operations/getfile` returns file contents over rc (`maxSize` defaults to 2 MiB, optional `base64`), which can lift Preview for small files.
-- `src/filter_pattern.cpp:89-107` explains a character class by replacing it with its first character. Under 1.76.0, `[!...]` is a negated class and `[^...]` excludes `/`, so the explainer describes both wrongly.
-- The bandwidth timetable editor (`src/transfer_dialog.cpp:42-90`) accepts free text and has no test. rclone 1.76.0 rejects times without a colon or with signed digits, so a saved timetable can now fail at start.
-- No code classifies a remote-daemon URL as loopback, LAN or TLS, so nothing warns and nothing tests it.
-- The app reads no CBOR, which keeps CVE-2026-105924 out of reach.
-- Two areas get no new item. Translation stays with the existing P2 `tr()` retrofit in ROADMAP.md and the Weblate entry in Roadmap_Blocked.md. No issue, forum topic or competitor release read in this pass asks for multi-user or shared setups. Plugins and a mobile app are under Rejected Ideas.
+- **`core/command` is load-bearing for remote-daemon mode.** It carries remote runs that `sync/*` can't take (`RcloneRcEngine::startTransfer` → `startCommandRoute` → `startCommand`, `src/rclone_rc_engine.cpp:439-452`, :782), the remote dry-run `config dump` check (:725, `src/dry_run_check.cpp:50`) and the transfer dialog's remote previews (`src/transfer_dialog.cpp:850`, `:1237`). The local daemon never posts it, because local fallbacks run as the app's own process (:689), so local mode is unaffected by rclone 1.77's opt-in. Running remote previews as `sync/*` dry runs where the request is usable shrinks the dependency. What remains needs a message that names `--rc-enable-command`, because the app can't add the flag to a daemon the user started.
+- **`_config` mapping.** `src/rc_sync_request.cpp` builds `_config` from `options/info` and refuses flags it can't map. In 1.77, options marked Global are refused in `_config`, so the mapper has to read that marking and route those flags elsewhere (the own-process route locally). 1.76.1 documented the missing `options/info` fields ("rc: Document the missing fields returned by config/providers and options/info"), which gives the mapper a spec to follow.
+- **Two job-card models.** `JobWidget` (process) shows live output, and `RcJobWidget` (rc) shows stats only. #23 shows that users expect the same output pane on both. `core/transferred` keeps only the last 100 completed transfers (rclone rc docs), so the rc card has to poll it with each stats tick and dedupe.
+- **Version gates are now four.** `src/rclone_security_floor.cpp`, `src/winfsp_floor.{h,cpp}`, `src/mount_backend.cpp` (macFUSE and macOS gates) and the new 1.77 gate. The floor units each have a review date that `scripts/release_check.py` enforces. That pattern worked: both floors are now visibly stale, and the release check will catch them.
+- **Theme.** macOS always calls `ApplyApplicationStyle(false)` (`src/main_window.cpp:167-172`). The function skips Fusion on macOS but still sets the light tone's stylesheet (`src/interface_polish.cpp:1122-1135`), so macOS dark mode gets light-tone stylesheet colors. Likely visible. PR #24 addresses it.
+- **Tests that assume Windows or one working directory.** `rc_auth_regression_test` looks for `src/` only relative to the current directory (`../src`, `./src`, `../../src`, `tests/rc_auth_regression_test.cpp:46-52`), and its `add_test` (`CMakeLists.txt:559`) sets no `WORKING_DIRECTORY`. `vss_snapshot_test` runs on every platform, but `VssSnapshot::PathInSnapshot` keeps backslashes off Windows (`src/vss_snapshot.cpp:31-41`). `rc_auth_regression_test` also scans for `--rc-user`/`--rc-pass` at rc start sites, so the credential item has to change it.
+- **Categories with no new item.** Translation stays with the existing P2 `tr()` retrofit and the Weblate entry in Roadmap_Blocked.md. Plugins and a mobile app stay rejected. Multi-user setups come up only through the argv credential item. Offline and resilience work is in the bisync-stop item and existing items (keep awake, VFS cache, retries). Upgrade strategy is covered by the 1.77 item, Qt 6.12.2 (Open Questions) and the existing in-app update item. Migration from classic Rclone Browser is already met.
 
 ## Rejected Ideas
 
-- **RC console.** Source: Rclone Manager v0.3.6. A raw rc prompt hands users an API that rclone's docs call "equivalent to shell access". NG's typed UI is the safer surface.
-- **Visual workflow canvas.** Source: Rclone Manager v0.3.3, and its #312 (overlapping workflows stop transfers). Saved tasks, schedules and pre/post hooks already chain jobs.
-- **Windows Cloud Files placeholders.** Source: OpenCfDrive (forum 54483). It needs a sync engine of its own and can't sit on `rclone mount`. Unchanged from the 2026-09-04 pass.
-- **A mobile app.** Source: Reddit 1qunkq2 (Rclone UI "Mobile app is launching soon"), Airclone. NG is a Qt Widgets desktop app.
-- **Paid tiers or licenses.** Source: RcloneView pricing, Rclone UI's lifetime license (forum 52568). The free, complete app is NG's position.
-- **Telegram-specific notifications.** Source: forum 54283. The generic webhook covers any service, and the rclone maintainer prefers a general hook there too.
-- **Directory listing pages.** Source: rclone 1.76.0's `index` command, Rclone Manager v0.3.6. rclone already does this from the command line, and no NG user has asked.
-- **Embedding librclone.** Source: the librclone README, which calls it experimental.
-- **A rewrite in Tauri, Electron or Rust.** Source: rclone-ui, Rclone Manager, RcloneShuttle. Native Qt is NG's distinct axis.
-- **A web UI.** Source: rclone 1.76.0 took its own GUI out of beta. The 2026-09-04 pass grouped "Docker image" with this rejection, but the `Dockerfile` in Unreleased runs the native app on a virtual display, which is a distribution channel, not a web UI.
-- **Stats for syncs started in a terminal.** Source: Reddit 1vh18d6. There's nothing to read without `--rc`.
-- **Keyboard shortcuts and confirmation dialogs.** Source: Alto's mass-deletion confirmation, kapitainsky #94 and #144 from the last pass. Project policy rules out both, so deletion safety comes as a cap and an inline result.
-- **Plugin system, fleet management, Cryptomator interop, a continuous sync daemon, Flatpak as the primary Linux channel.** Carried from the 2026-09-04 pass with the same reasons. No new source changes them.
+- **Name-conflict "ask first" prompt.** Source: Rclone Manager v0.3.7. It's a confirmation dialog, which project policy rules out. rclone's own `--backup-dir`/`--suffix` handle conflicts without one.
+- **A raw rclone.conf editor.** Source: Rclone Manager v0.3.9. It puts OAuth tokens in an editable text box, and rclone 1.77 refuses Exec options over `config/create`/`config/update` anyway. The existing remote-creation P2 item is the typed path.
+- **Settings search.** Source: Rclone Manager v0.3.9, RcloneExplorer v5.6.0. Preferences has five tabs and 35 input widgets (`src/preferences_dialog.ui`), which doesn't need search.
+- **Warning at Windows shutdown or app exit about queued uploads.** Source: RaiDrive 2026.10.49. It would be a confirmation prompt. Quitting with jobs or mounts running already stops at `MainWindow::canClose` (`src/main_window.cpp:3537`), and unmounting checks `vfs/queue` first. Showing the queue live is the existing VFS cache item.
+- **Embedding rclone.** Source: rclone-ui v4.0.0 and #265. It would end remote-daemon mode, which is exactly what v4 lost.
+- **Organization features (SSO, secret vaults, central logging).** Source: Rclone Cloud (forum 54568). That's a different product for a different buyer.
+- **Acting on CVE-2026-124650.** Source: Qt announce 2026-12-14. The app loads no font files, so there's nothing to reach.
+- **A Drive daily-upload-limit switch.** Source: RcloneView v1.7. rclone's `--drive-stop-on-upload-limit` already works through the default or per-task options, and nothing app-specific is needed.
+- **Carried from the 2026-11-15 pass, still rejected:** an RC console, a visual workflow canvas, Windows Cloud Files placeholders, a mobile app, paid tiers, Telegram-specific notifications, directory listing pages, embedding librclone, a rewrite in Tauri, Electron or Rust, a web UI, stats for terminal-started syncs, and keyboard shortcuts and confirmation dialogs (project policy).
 
 ## Sources
 
 ### Repository and tracker
-- https://github.com/SysAdminDoc/RcloneBrowserNG/issues/16
-- https://github.com/SysAdminDoc/RcloneBrowserNG/issues/17
-- https://github.com/SysAdminDoc/RcloneBrowserNG/issues/18
-- https://github.com/SysAdminDoc/RcloneBrowserNG/issues/20
-- https://github.com/SysAdminDoc/RcloneBrowserNG/pull/19
-- https://github.com/SysAdminDoc/RcloneBrowserNG/pull/14
-- https://github.com/SysAdminDoc/RcloneBrowserNG/releases/tag/v2.0.2
+- https://github.com/SysAdminDoc/RcloneBrowserNG/issues/23
+- https://github.com/SysAdminDoc/RcloneBrowserNG/pull/24
+- https://github.com/SysAdminDoc/RcloneBrowserNG/issues?q=is%3Aissue+is%3Aclosed
+- https://github.com/SysAdminDoc/RcloneBrowserNG/releases
+- https://github.com/SysAdminDoc/RcloneBrowserNG/actions/workflows/macos-build.yml
+- https://github.com/SysAdminDoc/RcloneBrowserNG/forks
+- https://github.com/ovlerfork/RcloneBrowserNG/tree/patchset/patches
 
-### OSS competitors
-- https://github.com/rclone/rclone-ui
-- https://github.com/rclone/rclone-ui/issues/251
-- https://github.com/rclone/rclone-ui/issues/137
-- https://github.com/rclone/rclone-ui/issues/247
-- https://github.com/rclone/rclone-ui/issues/91
-- https://github.com/rclone/rclone-ui/issues/113
-- https://github.com/rclone/rclone-ui/issues/141
-- https://github.com/Zarestia-Dev/rclone-manager
-- https://github.com/Zarestia-Dev/rclone-manager/releases/tag/v0.3.6
-- https://github.com/Zarestia-Dev/rclone-manager/releases/tag/v0.3.3
-- https://github.com/Zarestia-Dev/rclone-manager/issues/91
-- https://github.com/Zarestia-Dev/rclone-manager/issues/312
-- https://github.com/Zarestia-Dev/rclone-manager/issues/316
-- https://github.com/Zarestia-Dev/rclone-manager/issues/322
-- https://github.com/GigaionLLC/Airclone
-- https://github.com/hwittenborn/alto
-- https://github.com/hwittenborn/alto/releases/tag/v0.9.0
-- https://github.com/Jackpison/RcloneExplorer
-- https://github.com/Jackpison/RcloneExplorer/releases/tag/v5.4.3
-- https://github.com/kapitainsky/RcloneBrowser
-- https://github.com/kapitainsky/RcloneBrowser/issues/134
-- https://github.com/kapitainsky/RcloneBrowser/issues/249
-- https://github.com/kapitainsky/RcloneBrowser/issues/250
-- https://github.com/kapitainsky/RcloneBrowser/issues/253
-- https://github.com/Alkl58/RcloneBrowser
-- https://github.com/Alkl58/RcloneBrowser/issues/21
-- https://github.com/jason840709/RcloneBrowserNext
-- https://github.com/pieterdd/RcloneShuttle
-- https://github.com/yuanweize/LazyMount-Mac
-- https://github.com/Sudo-Rahman/UltraExplorer-Releases
-- https://github.com/liriliri/rem
-- https://github.com/rclone/rclone-web
-
-### Commercial
-- https://rcloneview.com/src/pricing
-- https://rcloneview.com/support/release-notes/v1.6/
-- https://ultra-explorer.app/
-- https://www.raidrive.com/pricing
-- https://www.airexplorer.net/en/
-- https://cyberduck.io/changelog/
-- https://mountainduck.io/changelog/
-- https://cloudmounter.net/faq/cloudmounter-version-history-win/
-
-### Adjacent tools
-- https://github.com/borgbase/vorta
-- https://github.com/borgbase/vorta/releases/tag/v0.12.0
-- https://github.com/duplicati/duplicati
-- https://github.com/kopia/kopia
-- https://github.com/garethgeorge/backrest
-- https://freefilesync.org/archive.php
-- https://extensions.gnome.org/extension/615/appindicator-support/
-
-### Awesome lists and directories
-- https://github.com/awesome-rclone/awesome-rclone
-- https://awesome-selfhosted.net/tags/file-transfer--synchronization.html
-- https://rclone.org/gui/
-
-### Community
-- https://forum.rclone.org/t/make-rclone-more-user-friendly-with-a-little-effort/53911
-- https://forum.rclone.org/t/backup-monitoring/54134
-- https://forum.rclone.org/t/proposal-opt-in-telegram-notifications-for-rclone-copy/54283
-- https://forum.rclone.org/t/bisync-hub-safety-first-operational-dashboard-conflict-engine-for-rclone-bisync/54406
-- https://forum.rclone.org/t/monti-a-desktop-gui-for-rclone-on-linux-mit/54504
-- https://forum.rclone.org/t/opencfdrive-an-rclone-remote-as-a-files-on-demand-drive-in-windows-explorer/54483
-- https://forum.rclone.org/t/rclone-manager-does-not-work-in-zorin-os-18-1-core/53736
-- https://forum.rclone.org/t/windows-unresponsiveness-with-rclone-mount-on-failing-to-connect-to-remote-expected-behavior-or-fixable/54067
-- https://forum.rclone.org/t/rclone-release-1-75-2/54338
-- https://forum.rclone.org/t/rclone-ui-v3-slim-but-mighty/52568
-- https://forum.rclone.org/t/let-dry-run-differentiate-between-creating-a-new-file-and-overwriting-an-existing-one/53728
-- https://forum.rclone.org/t/introducing-mt-sync-a-gnome-app-for-mounting-and-syncing-your-storage/54072
-- https://news.ycombinator.com/item?id=46075442
-- https://news.ycombinator.com/item?id=48096464
-- https://news.ycombinator.com/item?id=47402570
-- https://www.reddit.com/r/rclone/comments/1vh18d6/rclone_guis_dont_show_transfer_stats/
-- https://www.reddit.com/r/rclone/comments/1qunkq2/full_fledged_rclone_browser/
-- https://www.reddit.com/r/rclone/comments/1v14e3v/winscp_or_app_with_similar_interface_for_rclone/
-- https://www.reddit.com/r/rclone/comments/1wayift/please_help_me_mount_my_mega_on_startup/
-- https://www.reddit.com/r/rclone/comments/1x0ox50/despite_of_v1751_i_still_get_old_web_gui/
-- https://www.reddit.com/r/windowsapps/comments/1xcqkmo/new_windows_rclone_gui/
-- https://github.com/rclone/rclone/issues/9245
-- https://github.com/rclone/rclone/issues/9899
-- https://github.com/rclone/rclone/issues/9908
-
-### Standards and platform docs
-- https://rclone.org/rc/
-- https://raw.githubusercontent.com/rclone/rclone/v1.76.0/docs/content/rc.md
-- https://raw.githubusercontent.com/rclone/rclone/v1.76.0/docs/content/commands/rclone_sync.md
-- https://raw.githubusercontent.com/rclone/rclone/v1.76.0/docs/content/flags.md
-- https://raw.githubusercontent.com/rclone/rclone/v1.76.0/docs/content/commands/rclone_mount.md
-- https://raw.githubusercontent.com/rclone/rclone/master/docs/content/docs.md
-- https://raw.githubusercontent.com/rclone/rclone/master/librclone/README.md
-- https://doc.qt.io/qt-6/qaccessibleannouncementevent.html
-- https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions
-- https://github.com/macfuse/macfuse/wiki/FUSE-Backends
-- https://raw.githubusercontent.com/macos-fuse-t/fuse-t/main/README.md
-
-### Dependency changelogs and engineering blogs
+### rclone releases, docs and commits
+- https://github.com/rclone/rclone/releases/tag/v1.76.1
 - https://raw.githubusercontent.com/rclone/rclone/master/docs/content/changelog.md
-- https://github.com/rclone/rclone/releases/tag/v1.76.0
-- https://github.com/rclone/rclone/releases/tag/v1.75.2
-- https://github.com/winfsp/winfsp/releases
-- https://github.com/macos-fuse-t/fuse-t/releases
-- https://macfuse.github.io/2026/10/17/macfuse-5.5.0.html
-- https://www.qt.io/blog/qt-6.11.3-released
-- https://www.qt.io/blog/qt-6.12-released
-- https://download.qt.io/official_releases/qt/6.11/
-- https://download.qt.io/official_releases/qt/6.12/
+- https://raw.githubusercontent.com/rclone/rclone/v1.76.1/docs/content/rc.md
+- https://raw.githubusercontent.com/rclone/rclone/v1.76.1/docs/content/drive.md
+- https://raw.githubusercontent.com/rclone/rclone/master/docs/content/drive.md
+- https://github.com/rclone/rclone/milestones
+- https://github.com/rclone/rclone/commit/7ae2c7d462
+- https://github.com/rclone/rclone/commit/1170dcf969
+- https://github.com/rclone/rclone/commit/e9dc845aca
+- https://github.com/rclone/rclone/commit/4e5d04b05d
+- https://github.com/rclone/rclone/commit/f3f90a2794
+- https://github.com/rclone/rclone/commit/5417c54210
+- https://github.com/rclone/rclone/commit/64c536e441
+
+### rclone issues
+- https://github.com/rclone/rclone/issues/10558
+- https://github.com/rclone/rclone/issues/10564
+- https://github.com/rclone/rclone/issues/10651
+- https://github.com/rclone/rclone/issues/10519
+- https://github.com/rclone/rclone/issues/10445
 
 ### Security advisories
-- https://github.com/rclone/rclone/security/advisories/GHSA-44pm-2q5p-fm63
-- https://github.com/rclone/rclone/security/advisories/GHSA-w33h-3qgq-8mv8
-- https://github.com/rclone/rclone/security/advisories/GHSA-66qv-66mg-9h74
-- https://github.com/rclone/rclone/security/advisories/GHSA-gj73-fh6v-92fj
-- https://github.com/rclone/rclone/security/advisories/GHSA-w3h7-jxxq-vfrp
-- https://github.com/rclone/rclone/security/advisories/GHSA-qjw8-8hmp-c3m6
-- https://github.com/rclone/rclone/security/advisories/GHSA-35g6-9fjv-rmx5
-- https://github.com/rclone/rclone/security/advisories/GHSA-f8p4-8g4j-q3m2
-- https://github.com/rclone/rclone/security/advisories/GHSA-gpw7-77cq-9f72
-- https://github.com/rclone/rclone/security/advisories/GHSA-55qp-jrwr-x827
-- https://github.com/rclone/rclone/security/advisories/GHSA-hvpr-p4pv-4f46
-- https://github.com/rclone/rclone/security/advisories/GHSA-xqmq-v4wj-rw5m
-- https://github.com/rclone/rclone/security/advisories/GHSA-rrwf-2qr6-p832
-- https://github.com/rclone/rclone/security/advisories/GHSA-3rqf-7h69-gg5v
-- https://github.com/rclone/rclone/security/advisories/GHSA-hwj7-wp9g-wrv9
-- https://github.com/rclone/rclone/security/advisories/GHSA-3xpx-hjg2-vrjh
-- https://github.com/rclone/rclone/security/advisories/GHSA-vmgx-g9c5-669p
-- https://github.com/rclone/rclone/security/advisories/GHSA-m97j-7x65-wh93
-- https://github.com/rclone/rclone/security/advisories/GHSA-r5wv-vqqh-2r9c
+- https://github.com/rclone/rclone/security/advisories/GHSA-m37p-m8f8-xmgf
+- https://github.com/rclone/rclone/security/advisories/GHSA-4676-56q3-3xcf
+- https://github.com/rclone/rclone/security/advisories/GHSA-78p8-rcgv-5g28
+- https://github.com/rclone/rclone/security/advisories/GHSA-5wv3-crj9-jw4r
+- https://github.com/rclone/rclone/security/advisories/GHSA-hr55-97hj-34hr
+- https://github.com/rclone/rclone/security/advisories/GHSA-3q5q-6wjr-539h
+- https://github.com/rclone/rclone/security/advisories/GHSA-5f2f-778v-7g74
+- https://github.com/rclone/rclone/security/advisories/GHSA-vmj2-h639-gg4g
+- https://github.com/rclone/rclone/security/advisories/GHSA-5vmm-fpmj-hqm4
+- https://github.com/rclone/rclone/security/advisories/GHSA-v5v6-qgjq-r9hx
+- https://github.com/rclone/rclone/security/advisories/GHSA-gfgg-6j9x-grfq
+- https://github.com/rclone/rclone/security/advisories/GHSA-g3mf-7mc3-g25h
+- https://github.com/rclone/rclone/security/advisories/GHSA-2cg3-8p9w-22jx
+- https://github.com/Zarestia-Dev/rclone-manager/security/advisories/GHSA-5q5w-3j5f-v425
+- https://github.com/Zarestia-Dev/rclone-manager/issues/359
+
+### Qt
+- https://lists.qt-project.org/pipermail/announce/2026-December/000714.html
+- https://download.qt.io/official_releases/qt/6.12/
+- https://download.qt.io/official_releases/qt/6.12/CVE-2026-134946-qtbase-6.12-0001.diff
+- https://download.qt.io/official_releases/qt/6.12/CVE-2026-134946-qtbase-6.12-0002.diff
+- https://cveawg.mitre.org/api/cve/CVE-2026-134946
+- https://wiki.qt.io/Qt_6.12_Release
 - https://wiki.qt.io/List_of_known_vulnerabilities_in_Qt_products
+
+### Mount backends
+- https://github.com/winfsp/winfsp/releases/tag/v2.2
+- https://github.com/winfsp/winfsp/releases/tag/v2.2B5
+- https://github.com/macfuse/macfuse/releases
+- https://github.com/macos-fuse-t/fuse-t/releases
+
+### OSS competitors
+- https://github.com/Zarestia-Dev/rclone-manager/releases/tag/v0.3.7
+- https://github.com/Zarestia-Dev/rclone-manager/releases/tag/v0.3.8
+- https://github.com/Zarestia-Dev/rclone-manager/releases/tag/v0.3.9
+- https://github.com/rclone/rclone-ui/releases/tag/v4.0.0
+- https://github.com/rclone/rclone-ui/issues/265
+- https://github.com/Jackpison/RcloneExplorer/releases
+- https://github.com/GigaionLLC/Airclone/releases/tag/v1.1.0
+- https://github.com/Joey-Magnus/rclone-desk
+- https://github.com/kapitainsky/RcloneBrowser/issues/254
+
+### Commercial
+- https://www.raidrive.com/update/
+- https://rcloneview.com/support/release-notes/v1.7
+
+### Awesome lists and discovery
+- https://raw.githubusercontent.com/awesome-rclone/awesome-rclone/main/README.md
+- https://forum.rclone.org/search.json?q=RcloneBrowserNG
+- https://forum.rclone.org/search.json?q=gui%20after%3A2026-11-20%20order%3Alatest
+
+### Community
+- https://forum.rclone.org/t/54607
+- https://forum.rclone.org/t/54651
+- https://forum.rclone.org/t/54568
+- https://forum.rclone.org/t/54415
+- https://forum.rclone.org/t/54504
+- https://forum.rclone.org/t/54621
+
+### Platform and compiler docs
+- https://clang.llvm.org/docs/DiagnosticsReference.html
 
 ## Open Questions
 
-1. Answered: the WinFsp warning recommends the prerelease (2026 Beta5) and says it's a beta, because the latest stable, 2.1 from 2025-06-05, carries none of the 2026 fixes. It links Beta5's GitHub release page, since winfsp.dev/rel and winget's WinFsp.WinFsp only offer that stable build (WinFsp.WinFsp.Beta stops at 2024 Beta2). Revisit when a stable 2026 build ships (the release check fails once the floor's review date is 180 days old).
-2. What deletion cap should a new scheduled sync get by default: off, a fixed count, or a share of the destination's file count?
-3. Answered: remote-daemon mode trusts a self-signed certificate by its SHA-256 fingerprint, the way SSH trusts a host key. A NAS on a home network rarely has a CA-valid certificate, and a reverse proxy is more setup than `--rc-cert`. A trusted fingerprint is a pin, so it also refuses a CA-valid certificate that isn't the one trusted. Certificates the system already trusts keep working with no fingerprint saved, and the README offers an SSH tunnel for anyone who'd rather not use TLS at all.
-4. With fuse-t 1.2.9 on macOS 26, does `-o backend=fskit` fail or fall back when the FSKit extension hasn't been enabled? This needs a Mac.
+1. **Qt 6.12.2.** It's planned for 2027-01-14 (Qt wiki) and should carry the CVE-2026-124650 and CVE-2026-134946 fixes. Moving release builds to it waits on Qt's release. Roadmap_Blocked.md is where this repo keeps waits on someone else's release, and this pass didn't write that file. The P2 item covers the interim.
+2. **rclone 1.77 behaviour.** Does `core/command` without `--rc-enable-command` return a distinct, parseable error? Which `options/info` entries come back marked Global? Both need a v1.77.0 beta, and the P1 item measures them first.
+3. **A log stream for native runs.** rclone#10564 (`core/log`) would give the rc card real log lines, not just finished-file entries. It's unmerged as of 2026-12-24.
+4. **fuse-t FSKit, carried from 2026-11-15.** With fuse-t 1.2.9 on macOS 26, does `-o backend=fskit` fail or fall back when the FSKit extension hasn't been enabled? This needs a Mac. fuse-t has published nothing after 1.2.9, and macFUSE nothing after 5.5.0.
+5. **Listing NG on awesome-rclone.** It isn't listed, and web search doesn't find NG by name. Opening that pull request is the maintainer's call, made from their own account.
+6. **Answered.** The deletion-cap default from the last pass shipped: new syncs start with `--max-delete 100` (CHANGELOG).
