@@ -39,13 +39,13 @@ struct Tone {
 // Measured against WCAG 2.2 AA: text pairs (muted text and the status badges
 // on their soft fills included) reach 4.5:1, and control boundaries and the
 // focus ring reach 3:1 against every surface they sit on.
-const Tone kLight = {"#f4f6fa", "#ffffff", "#f2f5f9", "#ffffff", "#dce2eb",
-                     "#bcc5d2", "#1d2530", "#5f6b7a", "#2563d0", "#1f56b8",
+const Tone kLight = {"#f5f5f5", "#ffffff", "#f2f2f2", "#ffffff", "#dedede",
+                     "#bdbdbd", "#1d2530", "#5f6b7a", "#2563d0", "#1f56b8",
                      "#e9f1ff", "#18794a", "#e7f5ed", "#8f5700", "#fff3db",
                      "#b4323a", "#fcebee", "#ffffff", "#838d9c", "#d6e4fc",
                      "#1d2530"};
-const Tone kDark = {"#1e2228", "#24292f", "#2b3139", "#191d23", "#384150",
-                    "#536070", "#f0f3f7", "#9aa5b4", "#7fb4ff", "#99c4ff",
+const Tone kDark = {"#202020", "#292929", "#303030", "#191919", "#3d3d3d",
+                    "#565656", "#f0f3f7", "#9aa5b4", "#7fb4ff", "#99c4ff",
                     "#243550", "#6dcf8a", "#1f3828", "#edb55c", "#3f321d",
                     "#ff8585", "#3e2527", "#0a1220", "#677386", "#2d4a78",
                     "#f0f3f7"};
@@ -53,6 +53,35 @@ const Tone kDark = {"#1e2228", "#24292f", "#2b3139", "#191d23", "#384150",
 // The tone the stylesheet was last built from, for the few places that put
 // colors into rich text, where the stylesheet doesn't reach.
 Tone gCurrentTone = kLight;
+
+void updateEmptyStateLabel(QLabel *label) {
+  if (!label || !label->property("emptyState").toBool()) {
+    return;
+  }
+  const QString title = label->property("emptyTitle").toString();
+  const QString detail = label->property("emptyDetail").toString();
+  const bool dark = QColor(QString::fromLatin1(gCurrentTone.window)).lightness() < 128;
+  const QString ink = dark ? QString("#ffffff") : QString("#000000");
+  QString html =
+      QString("<div style='font-size:13px; font-weight:600; color:%1;'>%2"
+              "</div>")
+          .arg(ink, title.toHtmlEscaped());
+  if (!detail.isEmpty()) {
+    html += QString("<div style='margin-top:4px; font-size:12px; color:%1;'>"
+                    "%2</div>")
+                .arg(ink, detail.toHtmlEscaped());
+  }
+  label->setText(html);
+}
+
+void refreshEmptyStateLabels() {
+  const QWidgetList widgets = QApplication::allWidgets();
+  for (QWidget *widget : widgets) {
+    if (auto *label = qobject_cast<QLabel *>(widget)) {
+      updateEmptyStateLabel(label);
+    }
+  }
+}
 
 double srgbChannel(double value) {
   value /= 255.0;
@@ -348,6 +377,7 @@ private:
 // arrow only from an image file, so without one every combo and spin box lost
 // its arrow. They're painted here in the theme's colors, once per color, into
 // a folder that lasts as long as the app.
+#if !defined(Q_OS_MACOS)
 QString arrowImage(bool up, const QString &color) {
   static QTemporaryDir dir(QDir::tempPath() +
                            QStringLiteral("/rclone-browser-ng-XXXXXX"));
@@ -380,7 +410,10 @@ QString arrowImage(bool up, const QString &color) {
   }
   return image.save(path, "PNG") ? path : QString();
 }
+#endif  // !defined(Q_OS_MACOS)
 
+
+#if !defined(Q_OS_MACOS)
 QString arrowStyleFor(const Tone &t) {
   const QString down = arrowImage(false, t.muted);
   const QString downOff = arrowImage(false, t.borderStrong);
@@ -426,7 +459,85 @@ QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
 )")
       .arg(down, downOff, up, upOff);
 }
+#endif  // !defined(Q_OS_MACOS)
 
+
+#if defined(Q_OS_MACOS)
+// Keep native macOS controls native; style only application-owned surfaces.
+QString macStyleFor(const Tone &t) {
+  return QString(R"(
+QWidget[polishCard="true"] { background: %1; border: 1px solid %5; border-radius: 8px; }
+QWidget[toolbarSurface="true"] { background: %3; }
+QWidget[actionBar="true"] { background: %2; border-top: 1px solid %5; }
+QWidget[contentSurface="true"] { background-color: %1; }
+/* Keep command output readable independently of the native palette. */
+QPlainTextEdit, QTextEdit {
+  color: %7; background-color: %4; selection-color: %18;
+  selection-background-color: %20; border: 1px solid %5;
+}
+QPlainTextEdit:disabled, QTextEdit:disabled { color: %8; background-color: %3; }
+QLabel[status="running"], QAbstractButton[status="running"] { color: %9; }
+QLabel[status="success"], QAbstractButton[status="success"] { color: %12; }
+QLabel[status="warning"], QAbstractButton[status="warning"] { color: %14; }
+QLabel[status="error"], QAbstractButton[status="error"] { color: %16; }
+QLabel[status="idle"], QAbstractButton[status="idle"] { color: %8; }
+QLabel:link { color: %9; }
+QLabel:visited { color: %10; }
+QScrollArea QLineEdit {
+  color: %7; background-color: %4; selection-color: %18;
+  selection-background-color: %20; border: 1px solid %5;
+  border-radius: 4px; padding: 3px 6px;
+}
+QWidget[actionBar="true"] QPushButton {
+  color: %7; background-color: %3; border: 1px solid %5;
+  border-radius: 5px; padding: 4px 9px;
+}
+QWidget[actionBar="true"] QPushButton:hover:enabled { background-color: %11; border-color: %9; }
+QWidget[actionBar="true"] QPushButton:disabled { color: %7; background-color: %1; border-color: %5; }
+QWidget[actionBar="true"] QPushButton[primary="true"] { color: %18; background-color: %9; border-color: %9; }
+QWidget[actionBar="true"] QPushButton[primary="true"]:disabled { color: %7; background-color: %3; border-color: %5; }
+/* Primary action buttons in the Tasks bar use the normal theme foreground. */
+QWidget[actionBar="true"] QPushButton[primary="true"] { color: %7; }
+QWidget[actionBar="true"] QPushButton[destructive="true"] { color: %16; }
+QToolButton[disclosure="true"] { color: %7; background: transparent; border: 0; padding: 3px 4px; }
+QToolButton[disclosure="true"]:hover { background: %11; border-radius: 4px; }
+QLabel[validationState="error"] { color: %16; }
+QLabel[validationState="warning"] { color: %14; }
+QLabel[validationState="success"] { color: %12; }
+QLabel[muted="true"] { color: %8; }
+QStatusBar {
+  background-color: %3; color: %7; border-top: 1px solid %5; padding: 2px 4px;
+}
+QStatusBar::item { border: 0; }
+QStatusBar QLabel { color: %7; }
+QStatusBar QLabel[muted="true"] { color: %8; }
+QStatusBar QLineEdit {
+  color: %7; background-color: %4; selection-color: %18;
+  selection-background-color: %20; border: 1px solid %5;
+  border-radius: 4px; padding: 2px 5px;
+}
+QStatusBar QLineEdit:focus { border: 1px solid %9; }
+QStatusBar QToolButton {
+  color: %7; background-color: %2; border: 1px solid %5;
+  border-radius: 4px; padding: 3px 9px;
+}
+QStatusBar QToolButton:hover { background-color: %3; border-color: %6; }
+QStatusBar QToolButton:checked { color: %7; background-color: %11; border-color: %9; }
+QStatusBar QToolButton:disabled { color: %8; background-color: %3; }
+QToolButton[status="running"] { color: %9; }
+QToolButton[status="success"] { color: %12; }
+QToolButton[status="warning"] { color: %14; }
+QToolButton[status="error"] { color: %16; }
+QToolButton[status="idle"] { color: %8; }
+)").arg(t.surface, t.surfaceRaised, t.surfaceRaised, t.field,
+         t.border, t.borderStrong, t.text, t.muted, t.accent,
+         t.accentHover, t.accentSoft, t.success, t.successSoft,
+         t.warning, t.warningSoft, t.danger, t.dangerSoft,
+         t.selectionText, t.control, t.selection, t.selectionInk);
+}
+#endif
+
+#if !defined(Q_OS_MACOS)
 QString styleFor(const Tone &t) {
   return QString(R"(
 /* ── Base ─────────────────────────────────────────────── */
@@ -1024,6 +1135,8 @@ QToolTip {
            t.selectionInk) +
          arrowStyleFor(t);
 }
+#endif  // !defined(Q_OS_MACOS)
+
 
 void setBoolProperty(QWidget *widget, const char *name, bool value) {
   if (!widget) {
@@ -1132,6 +1245,31 @@ void ApplyApplicationStyle(bool dark) {
     QApplication::setPalette(paletteFor(tone));
   }
 #endif
+#if defined(Q_OS_MACOS)
+  qApp->setStyleSheet(macStyleFor(tone));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+  static const bool colorSchemeConnection = []() {
+    QObject::connect(QGuiApplication::styleHints(),
+                     &QStyleHints::colorSchemeChanged, qApp,
+                     [](Qt::ColorScheme scheme) {
+                       UiPolish::ApplyApplicationStyle(
+                           scheme == Qt::ColorScheme::Dark);
+                     });
+    return true;
+  }();
+  Q_UNUSED(colorSchemeConnection);
+#else
+  static const bool paletteConnection = []() {
+    QObject::connect(qApp, &QGuiApplication::paletteChanged, qApp,
+                     [](const QPalette &palette) {
+                       UiPolish::ApplyApplicationStyle(
+                           palette.color(QPalette::Window).lightness() < 128);
+                     });
+    return true;
+  }();
+  Q_UNUSED(paletteConnection);
+#endif
+#else
   qApp->setStyleSheet(styleFor(tone));
 
   static SpinBoxTextInset *spinBoxInset = nullptr;
@@ -1145,6 +1283,8 @@ void ApplyApplicationStyle(bool dark) {
       SpinBoxTextInset::apply(spinBox);
     }
   }
+#endif
+  refreshEmptyStateLabels();
 }
 
 void Repolish(QWidget *widget) {
@@ -1177,29 +1317,28 @@ void SetActionBar(QWidget *widget) {
   setBoolProperty(widget, "actionBar", true);
 }
 
+void SetContentSurface(QWidget *widget) {
+  if (!widget) {
+    return;
+  }
+  widget->setAttribute(Qt::WA_StyledBackground, true);
+  setBoolProperty(widget, "contentSurface", true);
+}
+
+
 void SetEmptyState(QLabel *label, const QString &title, const QString &detail) {
   if (!label) {
     return;
   }
   label->setProperty("emptyState", true);
+  label->setProperty("emptyTitle", title);
+  label->setProperty("emptyDetail", detail);
   label->setAccessibleName(title);
   label->setAccessibleDescription(detail);
   label->setAlignment(Qt::AlignCenter);
   label->setWordWrap(true);
   label->setTextFormat(Qt::RichText);
-  // Qt's rich text ignores CSS opacity, so the two lines get their own
-  // colors: the title in body text, the detail in the muted tone.
-  QString html =
-      QString("<div style='font-size:13px; font-weight:600; color:%1;'>%2"
-              "</div>")
-          .arg(QString::fromLatin1(gCurrentTone.text), title.toHtmlEscaped());
-  if (!detail.isEmpty()) {
-    html += QString("<div style='margin-top:4px; font-size:12px; color:%1;'>"
-                    "%2</div>")
-                .arg(QString::fromLatin1(gCurrentTone.muted),
-                     detail.toHtmlEscaped());
-  }
-  label->setText(html);
+  updateEmptyStateLabel(label);
   Repolish(label);
 }
 
