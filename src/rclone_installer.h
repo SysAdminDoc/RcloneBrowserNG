@@ -123,7 +123,7 @@ public:
   // Downloads, verifies and installs into destDir. When destDir can't be
   // written, Windows asks once for admin rights if destDir is the helper's
   // own folder, and the binary goes to FallbackDir() if that is refused.
-  void start(const QString &destDir);
+  virtual void start(const QString &destDir);
   void cancel();
 
   QString version() const { return mVersion; }
@@ -136,12 +136,35 @@ signals:
   void finished(const QString &rclonePath);
   void failed(const QString &error);
 
+  // For a download of something else that shares this one's connection,
+  // progress dialog and admin step.
+protected:
+  void get(const QUrl &url, std::function<void(const QByteArray &)> done,
+           bool reportProgress = false);
+#if defined(Q_OS_WIN32)
+  struct ShellRun {
+    QString program;
+    QStringList arguments;
+    bool elevated = true;
+    bool visible = false;
+    // 0 waits for as long as the program runs.
+    int timeoutMs = 0;
+  };
+  // Runs a program through the shell, which is what can ask for admin rights.
+  // done gets its exit code, or why it never ran or never ended.
+  void runThroughShell(
+      const ShellRun &run,
+      std::function<void(const QString &problem, quint32 code)> done);
+#endif
+  void succeed(const QString &path);
+  void fail(const QString &error);
+
+  QString mVersion;
+
 private:
   const QUrl &base() const;
   // The address of version.txt, or of a file in this version's release.
   QUrl at(const QString &file) const;
-  void get(const QUrl &url, std::function<void(const QByteArray &)> done,
-           bool reportProgress = false);
   void fetchVersion();
   void fetchSums();
   void fetchArchive();
@@ -150,13 +173,10 @@ private:
   void installElevated(const QString &staged);
   void installFallback(const QString &reason);
   bool writeBinary(const QString &dir, QString *path, QString *error);
-  void succeed(const QString &path);
-  void fail(const QString &error);
   void stopWork();
 
   Source mSource;
   QString mDestDir;
-  QString mVersion;
   QByteArray mExpected;
   QByteArray mBinary;
   QByteArray mBinarySha;
@@ -191,5 +211,11 @@ void OfferDownload(
 void RunDownload(
     QWidget *parent, const Download::Source &source, const QString &destDir,
     std::function<void(SetupChoice choice, const QString &rclonePath)> done);
+// The same for a job of its own, which it takes over. name is what the dialog
+// says is being downloaded, and hint is added to what went wrong.
+void RunDownload(
+    QWidget *parent, Download *job, const QString &name, const QString &hint,
+    const QString &destDir,
+    std::function<void(SetupChoice choice, const QString &path)> done);
 
 } // namespace RcloneInstaller

@@ -101,6 +101,7 @@ set(SOURCE
   task_notify.cpp
   rclone_security_floor.cpp
   winfsp_floor.cpp
+  winfsp_installer.cpp
   drive_client_id.cpp
   selection_arguments.cpp
   sync_preview.cpp
@@ -173,6 +174,7 @@ set(OTHER
   big_uint.h
   pgp_clearsign.h
   winfsp_floor.h
+  winfsp_installer.h
   drive_client_id.h
   remote_daemon.h
   remote_preview.h
@@ -216,7 +218,8 @@ if(WIN32)
   add_executable(RcloneBrowser WIN32 ${SOURCE} ${OTHER} ${UI} ${QRC})
   target_link_libraries(RcloneBrowser Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
   # iphlpapi: network interface counters for adaptive bandwidth.
-  target_link_libraries(RcloneBrowser version advapi32 iphlpapi wbemuuid ole32 oleaut32)
+  # wintrust, crypt32: who signed the WinFsp installer.
+  target_link_libraries(RcloneBrowser version advapi32 iphlpapi wbemuuid ole32 oleaut32 wintrust crypt32)
   add_executable(RcloneBrowserPassword rclone_password_helper.cpp utils.cpp
     identity_migration.cpp job_options_store.cpp job_options.cpp
     bwlimit_timetable.cpp rclone_number.cpp)

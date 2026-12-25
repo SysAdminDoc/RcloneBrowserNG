@@ -814,29 +814,56 @@ void Download::installElevated(const QString &staged) {
 #if defined(Q_OS_WIN32)
   emit stage(QStringLiteral("Saving rclone to %1...")
                  .arg(QDir::toNativeSeparators(mDestDir)));
+  ShellRun run;
+  run.program = HelperProgram();
+  run.arguments = HelperArguments(staged, mBinarySha);
+  run.timeoutMs = kHelperTimeoutMs;
+  runThroughShell(run, [this](const QString &problem, quint32 code) {
+    if (!problem.isEmpty()) {
+      installFallback(problem);
+      return;
+    }
+    const QString path = QDir(mDestDir).filePath(BinaryName(mSource.platform));
+    if (code == 0 && QFileInfo(path).isFile()) {
+      succeed(QFileInfo(path).absoluteFilePath());
+      return;
+    }
+    installFallback(HelperExitMessage(static_cast<int>(code)));
+  });
+#else
+  Q_UNUSED(staged);
+  installFallback(QStringLiteral("it can't be written to"));
+#endif
+}
+
+#if defined(Q_OS_WIN32)
+void Download::runThroughShell(
+    const ShellRun &run,
+    std::function<void(const QString &problem, quint32 code)> done) {
   QStringList quoted;
-  for (const QString &argument : HelperArguments(staged, mBinarySha)) {
+  for (const QString &argument : run.arguments) {
     quoted << QuoteForShell(argument);
   }
   const std::wstring program =
-      QDir::toNativeSeparators(HelperProgram()).toStdWString();
+      QDir::toNativeSeparators(run.program).toStdWString();
   const std::wstring parameters = quoted.join(QLatin1Char(' ')).toStdWString();
 
   SHELLEXECUTEINFOW info = {};
   info.cbSize = sizeof(info);
-  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-  info.lpVerb = L"runas";
+  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC |
+               SEE_MASK_FLAG_NO_UI | SEE_MASK_NO_CONSOLE;
+  info.lpVerb = run.elevated ? L"runas" : L"open";
   info.lpFile = program.c_str();
   info.lpParameters = parameters.c_str();
-  info.nShow = SW_HIDE;
+  info.nShow = run.visible ? SW_SHOWNORMAL : SW_HIDE;
   if (!ShellExecuteExW(&info) || info.hProcess == nullptr) {
     const DWORD code = GetLastError();
-    installFallback(
-        code == ERROR_CANCELLED
-            ? QStringLiteral("the administrator prompt was declined")
-            : QStringLiteral("the administrator step couldn't start (error "
-                             "%1)")
-                  .arg(code));
+    done(code == ERROR_CANCELLED
+             ? QStringLiteral("the administrator prompt was declined")
+             : QStringLiteral("the administrator step couldn't start (error "
+                              "%1)")
+                   .arg(code),
+         0);
     return;
   }
   mHelperProcess = info.hProcess;
@@ -844,10 +871,11 @@ void Download::installElevated(const QString &staged) {
   mHelperPoll->setInterval(100);
   auto elapsed = std::make_shared<QElapsedTimer>();
   elapsed->start();
-  connect(mHelperPoll, &QTimer::timeout, this, [this, elapsed]() {
+  const int timeoutMs = run.timeoutMs;
+  connect(mHelperPoll, &QTimer::timeout, this, [=]() {
     const HANDLE process = static_cast<HANDLE>(mHelperProcess);
     const bool exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
-    if (!exited && !elapsed->hasExpired(kHelperTimeoutMs)) {
+    if (!exited && (timeoutMs == 0 || !elapsed->hasExpired(timeoutMs))) {
       return;
     }
     DWORD code = STILL_ACTIVE;
@@ -859,21 +887,14 @@ void Download::installElevated(const QString &staged) {
     mHelperPoll = nullptr;
     CloseHandle(process);
     mHelperProcess = nullptr;
-    const QString path = QDir(mDestDir).filePath(BinaryName(mSource.platform));
-    if (exited && code == 0 && QFileInfo(path).isFile()) {
-      succeed(QFileInfo(path).absoluteFilePath());
-      return;
-    }
-    installFallback(exited ? HelperExitMessage(static_cast<int>(code))
-                           : QStringLiteral("the administrator step didn't "
-                                            "finish within a minute"));
+    done(exited ? QString()
+                : QStringLiteral("the administrator step didn't finish in "
+                                 "time"),
+         code);
   });
   mHelperPoll->start();
-#else
-  Q_UNUSED(staged);
-  installFallback(QStringLiteral("it can't be written to"));
-#endif
 }
+#endif
 
 void Download::installFallback(const QString &reason) {
   const QString fallback = FallbackDir();
@@ -974,11 +995,20 @@ void OfferDownload(
 void RunDownload(
     QWidget *parent, const Download::Source &source, const QString &destDir,
     std::function<void(SetupChoice choice, const QString &rclonePath)> done) {
-  auto *job = new Download(source, parent);
+  RunDownload(parent, new Download(source, parent), QStringLiteral("rclone"),
+              QStringLiteral("You can choose an rclone you already have in "
+                             "Preferences."),
+              destDir, std::move(done));
+}
+
+void RunDownload(
+    QWidget *parent, Download *job, const QString &name, const QString &hint,
+    const QString &destDir,
+    std::function<void(SetupChoice choice, const QString &path)> done) {
   auto *dialog = new QProgressDialog(
-      QStringLiteral("Finding the current rclone..."),
+      QStringLiteral("Finding the current %1...").arg(name),
       QStringLiteral("Cancel"), 0, 0, parent);
-  dialog->setWindowTitle(QStringLiteral("Downloading rclone"));
+  dialog->setWindowTitle(QStringLiteral("Downloading %1").arg(name));
   dialog->setWindowModality(Qt::WindowModal);
   dialog->setMinimumDuration(0);
   dialog->setAutoClose(false);
@@ -997,7 +1027,7 @@ void RunDownload(
   QObject::connect(job, &Download::stage, dialog,
                    &QProgressDialog::setLabelText);
   QObject::connect(job, &Download::progress, dialog,
-                   [job, dialog](qint64 received, qint64 total) {
+                   [job, dialog, name](qint64 received, qint64 total) {
                      if (total <= 0) {
                        return;
                      }
@@ -1005,8 +1035,8 @@ void RunDownload(
                      dialog->setValue(
                          static_cast<int>(received * 1000 / total));
                      dialog->setLabelText(
-                         QStringLiteral("Downloading rclone v%1... %2 of %3 MB")
-                             .arg(job->version(), Megabytes(received),
+                         QStringLiteral("Downloading %1 v%2... %3 of %4 MB")
+                             .arg(name, job->version(), Megabytes(received),
                                   Megabytes(total)));
                    });
   QObject::connect(dialog, &QProgressDialog::canceled, job,
@@ -1019,7 +1049,8 @@ void RunDownload(
                      done(SetupChoice::Later, QString());
                    });
   QObject::connect(job, &Download::finished, dialog,
-                   [parent, job, settled, settle, done](const QString &path) {
+                   [parent, job, name, settled, settle,
+                    done](const QString &path) {
                      if (*settled) {
                        return;
                      }
@@ -1027,21 +1058,21 @@ void RunDownload(
                      settle();
                      if (!note.isEmpty()) {
                        QMessageBox::information(
-                           parent, QStringLiteral("rclone downloaded"), note);
+                           parent, QStringLiteral("%1 downloaded").arg(name),
+                           note);
                      }
                      done(SetupChoice::Installed, path);
                    });
   QObject::connect(job, &Download::failed, dialog,
-                   [parent, settled, settle, done](const QString &error) {
+                   [parent, name, hint, settled, settle,
+                    done](const QString &error) {
                      if (*settled) {
                        return;
                      }
                      settle();
                      QMessageBox::warning(
-                         parent, QStringLiteral("rclone download failed"),
-                         error + QStringLiteral(
-                                     "\n\nYou can choose an rclone you "
-                                     "already have in Preferences."));
+                         parent, QStringLiteral("%1 download failed").arg(name),
+                         error + QStringLiteral("\n\n") + hint);
                      done(SetupChoice::ChooseManually, QString());
                    });
   dialog->show();

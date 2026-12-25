@@ -42,6 +42,7 @@
 #include "schedule_dialog.h"
 #include "vss_snapshot.h"
 #include "winfsp_floor.h"
+#include "winfsp_installer.h"
 #include "drive_client_id.h"
 #ifdef Q_OS_MACOS
 #include "osx_helper.h"
@@ -6902,13 +6903,16 @@ void MainWindow::startMount(const QString &remote, const QString &folder,
 
   const QString winFspDll = findWinFspDll();
   if (winFspDll.isEmpty()) {
-    QMessageBox box(QMessageBox::Warning, "WinFsp required",
-                    WinFspFloor::InstallAdvice(),
-                    QMessageBox::Ok | QMessageBox::Cancel, this);
-    box.setDefaultButton(QMessageBox::Ok);
-    if (box.exec() == QMessageBox::Ok) {
-      QDesktopServices::openUrl(QUrl(WinFspFloor::kDownloadUrl));
-    }
+    WinFspInstaller::Offer(
+        this, WinFspInstaller::Source(),
+        [this, remote, folder, keepMounted, restartAttempt]() {
+          if (findWinFspDll().isEmpty()) {
+            setStatusMessage("WinFsp isn't ready yet. Restart Windows, then "
+                             "mount again.");
+            return;
+          }
+          startMount(remote, folder, keepMounted, restartAttempt);
+        });
     return;
   }
 

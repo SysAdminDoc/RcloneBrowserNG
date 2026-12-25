@@ -116,14 +116,21 @@ if(BUILD_TESTING)
   add_executable(winfsp_floor_test
     tests/winfsp_floor_test.cpp
     src/winfsp_floor.cpp
+    src/winfsp_installer.cpp
+    src/rclone_installer.cpp
+    src/big_uint.cpp
+    src/pgp_clearsign.cpp
+    src/rclone_security_floor.cpp
     src/utils.cpp
   )
   target_include_directories(winfsp_floor_test PRIVATE src)
   target_link_libraries(winfsp_floor_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
-    target_link_libraries(winfsp_floor_test advapi32)
+    target_link_libraries(winfsp_floor_test advapi32 wintrust crypt32)
   endif()
   add_test(NAME winfsp_floor_test COMMAND winfsp_floor_test)
+  set_tests_properties(winfsp_floor_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
   add_executable(drive_client_id_test
     tests/drive_client_id_test.cpp
@@ -705,6 +712,7 @@ if(BUILD_TESTING)
     src/task_notify.cpp
     src/rclone_security_floor.cpp
     src/winfsp_floor.cpp
+    src/winfsp_installer.cpp
     src/drive_client_id.cpp
     src/rc_job_result.cpp
     src/rc_job_widget.cpp
@@ -794,7 +802,7 @@ if(BUILD_TESTING)
     RCLONE_STUB_PATH="$<TARGET_FILE:rclone_stub>")
   target_link_libraries(accessibility_smoke_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
-    target_link_libraries(accessibility_smoke_test version advapi32 iphlpapi wbemuuid ole32 oleaut32)
+    target_link_libraries(accessibility_smoke_test version advapi32 iphlpapi wbemuuid ole32 oleaut32 wintrust crypt32)
   elseif(APPLE)
     find_library(ACCESSIBILITY_COCOA_LIBRARY Cocoa REQUIRED)
     target_link_libraries(accessibility_smoke_test ${ACCESSIBILITY_COCOA_LIBRARY})
@@ -816,7 +824,7 @@ if(BUILD_TESTING)
   target_compile_definitions(ui_gallery PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(ui_gallery Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
   if(WIN32)
-    target_link_libraries(ui_gallery version advapi32 iphlpapi wbemuuid ole32 oleaut32)
+    target_link_libraries(ui_gallery version advapi32 iphlpapi wbemuuid ole32 oleaut32 wintrust crypt32)
   elseif(APPLE)
     target_link_libraries(ui_gallery ${ACCESSIBILITY_COCOA_LIBRARY})
   endif()
@@ -830,7 +838,7 @@ if(BUILD_TESTING)
   target_compile_definitions(layout_regression_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(layout_regression_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
-    target_link_libraries(layout_regression_test version advapi32 iphlpapi wbemuuid ole32 oleaut32)
+    target_link_libraries(layout_regression_test version advapi32 iphlpapi wbemuuid ole32 oleaut32 wintrust crypt32)
   elseif(APPLE)
     find_library(LAYOUT_REGRESSION_COCOA_LIBRARY Cocoa REQUIRED)
     target_link_libraries(layout_regression_test ${LAYOUT_REGRESSION_COCOA_LIBRARY})
@@ -852,7 +860,7 @@ if(BUILD_TESTING)
   target_compile_definitions(remotes_list_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(remotes_list_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
-    target_link_libraries(remotes_list_test version advapi32 iphlpapi wbemuuid ole32 oleaut32)
+    target_link_libraries(remotes_list_test version advapi32 iphlpapi wbemuuid ole32 oleaut32 wintrust crypt32)
   elseif(APPLE)
     find_library(REMOTES_LIST_COCOA_LIBRARY Cocoa REQUIRED)
     target_link_libraries(remotes_list_test ${REMOTES_LIST_COCOA_LIBRARY})

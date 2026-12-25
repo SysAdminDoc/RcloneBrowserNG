@@ -1,7 +1,20 @@
+#include "fake_rclone_release.h"
 #include "winfsp_floor.h"
+#include "winfsp_installer.h"
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QDate>
+#include <QFile>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
+
+#include <cstring>
 
 // The WinFsp check used to warn only at 2.1.25156 and older and recommend
 // 2026 Beta1, which lacks CVE-2026-7162 and seven later fixes. Pin the floor
@@ -10,7 +23,21 @@
 class WinFspFloorTest : public QObject {
   Q_OBJECT
 
+private:
+  QTemporaryDir mDir;
+
 private slots:
+  void initTestCase() {
+    // The download reads the saved proxy, so its settings are this test's own.
+    QVERIFY(mDir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       mDir.path());
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName(QStringLiteral("rbng-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("winfsp_floor_test"));
+  }
+
   void warnsBelowTheFloor_data() {
     QTest::addColumn<QString>("version");
     QTest::addColumn<bool>("warns");
@@ -120,6 +147,123 @@ private slots:
 #endif
   }
 
+  void installsWinFspOnlyWhenItsSignatureIsGood_data() {
+#if defined(Q_OS_WIN32)
+    QTest::addColumn<QString>("publisher");
+    QTest::addColumn<bool>("changed");
+    QTest::addColumn<int>("exitCode");
+    QTest::addColumn<QString>("problem");
+    const QString microsoft = QStringLiteral("Microsoft Corporation");
+    QTest::newRow("installed") << microsoft << false << 0 << QString();
+    QTest::newRow("restart needed") << microsoft << false << 3010 << QString();
+    QTest::newRow("cancelled in the installer")
+        << microsoft << false << 1602 << QStringLiteral("was cancelled");
+    QTest::newRow("signed by someone else")
+        << QString::fromLatin1(WinFspInstaller::kPublisher) << false << 0
+        << QStringLiteral("signed by \"Microsoft Corporation\"");
+    QTest::newRow("changed after signing")
+        << microsoft << true << 0 << QStringLiteral("changed after");
+    // The real release from GitHub, up to the point of installing it.
+    if (qEnvironmentVariableIsSet("RCLONE_BROWSER_TEST_LIVE_WINFSP")) {
+      QTest::newRow("the real one")
+          << QString::fromLatin1(WinFspInstaller::kPublisher) << false << 0
+          << QString();
+    }
+#endif
+  }
+
+  // This program stands in for Windows Installer (see main), and a Microsoft
+  // DLL for the MSI, since it carries a signature of its own.
+  void installsWinFspOnlyWhenItsSignatureIsGood() {
+#if !defined(Q_OS_WIN32)
+    QSKIP("WinFsp is Windows only");
+#else
+    QFETCH(QString, publisher);
+    QFETCH(bool, changed);
+    QFETCH(int, exitCode);
+    QFETCH(QString, problem);
+
+    WinFspInstaller::Source source;
+    source.publisher = publisher;
+    source.installer = QCoreApplication::applicationFilePath();
+    FakeRelease release;
+    const bool live = QString(QTest::currentDataTag()) == "the real one";
+    if (!live) {
+      QFile signedFile(
+          QStringLiteral("C:/Windows/System32/vcruntime140.dll"));
+      if (!signedFile.open(QIODevice::ReadOnly)) {
+        QSKIP("the Visual C++ runtime isn't installed");
+      }
+      QByteArray msi = signedFile.readAll();
+      if (changed) {
+        const qsizetype middle = msi.size() / 2;
+        msi[middle] = static_cast<char>(msi.at(middle) ^ 1);
+      }
+      release.serve("/files/winfsp.msi", msi);
+      release.serve(
+          "/latest",
+          QString(R"({"tag_name": "v2.2", "assets": [
+            {"name": "winfsp-tests-2.2.26323.zip",
+             "browser_download_url": "%1/files/tests.zip"},
+            {"name": "winfsp-2.2.26323.msi",
+             "browser_download_url": "%1/files/winfsp.msi"}]})")
+              .arg(release.base().toString())
+              .toUtf8());
+      source.release = QUrl(release.base().toString() + "/latest");
+    }
+
+    const QString log = mDir.filePath("installer.txt");
+    QFile::remove(log);
+    qputenv("RB_INSTALLER_LOG", QFile::encodeName(log));
+    qputenv("RB_INSTALLER_EXIT", QByteArray::number(exitCode));
+
+    QStringList boxes;
+    QTimer answer;
+    connect(&answer, &QTimer::timeout, this, [&boxes]() {
+      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (box == nullptr) {
+        return;
+      }
+      boxes << box->text();
+      for (QAbstractButton *button : box->buttons()) {
+        if (button->text() == "Install WinFsp") {
+          button->click();
+          return;
+        }
+      }
+      box->close();
+    });
+    answer.start(50);
+
+    int installed = 0;
+    WinFspInstaller::Offer(nullptr, source, [&installed]() { ++installed; });
+    // Qt waits twice as long again after a miss, and a test gets 5 minutes.
+    QTRY_VERIFY_WITH_TIMEOUT(installed > 0 || boxes.size() > 1, 60000);
+    QCOMPARE(boxes.size(), problem.isEmpty() ? 1 : 2);
+    QCOMPARE(installed, problem.isEmpty() ? 1 : 0);
+    QVERIFY2(boxes.last().contains(problem), qPrintable(boxes.last()));
+
+    // The installer runs only for a file that passed, and nothing can change
+    // the file while it does.
+    QFile seen(log);
+    const bool ran = seen.open(QIODevice::ReadOnly);
+    QCOMPARE(ran, problem.isEmpty() || exitCode != 0);
+    if (ran) {
+      const QStringList lines =
+          QString::fromUtf8(seen.readAll()).split('\n', Qt::SkipEmptyParts);
+      QCOMPARE(lines.size(), 5);
+      QCOMPARE(lines.at(0), QString("/i"));
+      QVERIFY2(QRegularExpression(R"(\\winfsp-2\.\d+\.\d+\.msi$)")
+                   .match(lines.at(1))
+                   .hasMatch(),
+               qPrintable(lines.at(1)));
+      QCOMPARE(lines.at(2), QString("/qb"));
+      QCOMPARE(lines.at(3), QString("/norestart"));
+      QCOMPARE(lines.at(4), QString("locked"));
+    }
+#endif
+  }
+
   void reviewDateIsParseableAndNotInTheFuture() {
     // scripts/release_check.py ages this date out. A typo there would
     // either never expire or block every release.
@@ -142,5 +286,25 @@ private slots:
   }
 };
 
-QTEST_APPLESS_MAIN(WinFspFloorTest)
+int main(int argc, char **argv) {
+  // Windows Installer's part: write down what it was given, whether the file
+  // could be written to, and end the way the test says.
+  if (argc > 2 && std::strcmp(argv[1], "/i") == 0) {
+    const QCoreApplication app(argc, argv);
+    const QStringList given = QCoreApplication::arguments().mid(1);
+    QFile msi(given.at(1));
+    const bool writable =
+        msi.open(QIODevice::ReadWrite | QIODevice::ExistingOnly);
+    QFile log(qEnvironmentVariable("RB_INSTALLER_LOG"));
+    if (!log.open(QIODevice::WriteOnly)) {
+      return 1;
+    }
+    log.write((given.join('\n') + (writable ? "\nwritable" : "\nlocked"))
+                  .toUtf8());
+    return qEnvironmentVariableIntValue("RB_INSTALLER_EXIT");
+  }
+  QApplication app(argc, argv);
+  WinFspFloorTest test;
+  return QTest::qExec(&test, argc, argv);
+}
 #include "winfsp_floor_test.moc"
