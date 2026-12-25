@@ -203,6 +203,9 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.tabs->setDocumentMode(true);
   ui.jobsArea->setFrameShape(QFrame::NoFrame);
   ui.tasksArea->setFrameShape(QFrame::NoFrame);
+#if defined(Q_OS_MACOS)
+  // Only the macOS stylesheet paints these; elsewhere the palette already
+  // gives the scroll areas their surface.
   UiPolish::SetContentSurface(ui.jobsArea);
   UiPolish::SetContentSurface(ui.jobsArea->viewport());
   UiPolish::SetContentSurface(ui.jobsArea->widget());
@@ -211,6 +214,7 @@ MainWindow::MainWindow(bool initializeRuntime)
   UiPolish::SetContentSurface(ui.tasksArea->widget());
   UiPolish::SetContentSurface(ui.tasksListWidget);
   UiPolish::SetContentSurface(ui.tasksListWidget->viewport());
+#endif
   ui.verticalLayout->setContentsMargins(12, 12, 12, 12);
   ui.verticalLayout_2->setContentsMargins(12, 12, 12, 12);
   ui.verticalLayout_4->setContentsMargins(0, 0, 0, 0);

@@ -39,6 +39,9 @@ struct Tone {
 // Measured against WCAG 2.2 AA: text pairs (muted text and the status badges
 // on their soft fills included) reach 4.5:1, and control boundaries and the
 // focus ring reach 3:1 against every surface they sit on.
+#if defined(Q_OS_MACOS)
+// macOS keeps its native controls, so the app's own surfaces are neutral
+// grays that sit beside them without a blue cast.
 const Tone kLight = {"#f5f5f5", "#ffffff", "#f2f2f2", "#ffffff", "#dedede",
                      "#bdbdbd", "#1d2530", "#5f6b7a", "#2563d0", "#1f56b8",
                      "#e9f1ff", "#18794a", "#e7f5ed", "#8f5700", "#fff3db",
@@ -49,6 +52,18 @@ const Tone kDark = {"#202020", "#292929", "#303030", "#191919", "#3d3d3d",
                     "#243550", "#6dcf8a", "#1f3828", "#edb55c", "#3f321d",
                     "#ff8585", "#3e2527", "#0a1220", "#677386", "#2d4a78",
                     "#f0f3f7"};
+#else
+const Tone kLight = {"#f4f6fa", "#ffffff", "#f2f5f9", "#ffffff", "#dce2eb",
+                     "#bcc5d2", "#1d2530", "#5f6b7a", "#2563d0", "#1f56b8",
+                     "#e9f1ff", "#18794a", "#e7f5ed", "#8f5700", "#fff3db",
+                     "#b4323a", "#fcebee", "#ffffff", "#838d9c", "#d6e4fc",
+                     "#1d2530"};
+const Tone kDark = {"#1e2228", "#24292f", "#2b3139", "#191d23", "#384150",
+                    "#536070", "#f0f3f7", "#9aa5b4", "#7fb4ff", "#99c4ff",
+                    "#243550", "#6dcf8a", "#1f3828", "#edb55c", "#3f321d",
+                    "#ff8585", "#3e2527", "#0a1220", "#677386", "#2d4a78",
+                    "#f0f3f7"};
+#endif
 
 // The tone the stylesheet was last built from, for the few places that put
 // colors into rich text, where the stylesheet doesn't reach.
@@ -60,16 +75,27 @@ void updateEmptyStateLabel(QLabel *label) {
   }
   const QString title = label->property("emptyTitle").toString();
   const QString detail = label->property("emptyDetail").toString();
-  const bool dark = QColor(QString::fromLatin1(gCurrentTone.window)).lightness() < 128;
-  const QString ink = dark ? QString("#ffffff") : QString("#000000");
+#if defined(Q_OS_MACOS)
+  // The label sits on a native macOS surface, not one of the app's tokens,
+  // so both lines take plain black or white.
+  const bool dark =
+      QColor(QString::fromLatin1(gCurrentTone.window)).lightness() < 128;
+  const QString titleInk = dark ? QString("#ffffff") : QString("#000000");
+  const QString detailInk = titleInk;
+#else
+  // Qt's rich text ignores CSS opacity, so the two lines get their own
+  // colors: the title in body text, the detail in the muted tone.
+  const QString titleInk = QString::fromLatin1(gCurrentTone.text);
+  const QString detailInk = QString::fromLatin1(gCurrentTone.muted);
+#endif
   QString html =
       QString("<div style='font-size:13px; font-weight:600; color:%1;'>%2"
               "</div>")
-          .arg(ink, title.toHtmlEscaped());
+          .arg(titleInk, title.toHtmlEscaped());
   if (!detail.isEmpty()) {
     html += QString("<div style='margin-top:4px; font-size:12px; color:%1;'>"
                     "%2</div>")
-                .arg(ink, detail.toHtmlEscaped());
+                .arg(detailInk, detail.toHtmlEscaped());
   }
   label->setText(html);
 }
