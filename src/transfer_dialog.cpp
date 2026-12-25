@@ -1374,17 +1374,11 @@ void TransferDialog::acceptWithDeletionPreview() {
   }
   // A dry run changes nothing, an edit is not a run, and a queued transfer
   // gets reviewed in the staging list before it goes anywhere.
-  if (mDryRun || mIsEditMode || mEnqueued || mPreviewInFlight ||
-      !wouldDeleteAtDestination()) {
+  if (mDryRun || mIsEditMode || mEnqueued || mPreviewInFlight) {
     accept();
     return;
   }
 
-  // The preview lists every delete, cap or not, and the summary says when
-  // the cap will stop the real run.
-  // The summary reads the caps and flags from the options the check runs
-  // with. Its Run button runs what the dialog holds then, so nothing that
-  // changes them stays live while the check runs.
   const bool remoteDaemon = RemoteDaemon::IsEnabled();
   const SyncPreview::Command previewed =
       ui.rbMove->isChecked()     ? SyncPreview::Command::Move
@@ -1403,6 +1397,23 @@ void TransferDialog::acceptWithDeletionPreview() {
       withSelection(getJobOptions()->getOptions()),
       remoteDaemon ? QProcessEnvironment()
                    : QProcessEnvironment::systemEnvironment());
+  // Copy and Move get the check for a delete cap in the extra or default
+  // options. A Move deletes a file it replaces and counts it, and either can
+  // delete an older copy in the backup, so a cap can stop them partway
+  // (measured on v1.76.1).
+  const JobOptions::DeleteCaps given = JobOptions::DeleteCapsIn(planned);
+  const bool capped = previewed != SyncPreview::Command::Bisync &&
+                      (given.count >= 0 || given.bytes >= 0);
+  if (!wouldDeleteAtDestination() && !capped) {
+    accept();
+    return;
+  }
+
+  // The preview lists every delete, cap or not, and the summary says when
+  // the cap will stop the real run.
+  // The summary reads the caps and flags from the options the check runs
+  // with. Its Run button runs what the dialog holds then, so nothing that
+  // changes them stays live while the check runs.
   QStringList command = withSelection(getJobOptions()->getPreviewOptions());
   if (!command.contains("--use-json-log")) {
     command << "--use-json-log";
@@ -1916,7 +1927,11 @@ void TransferDialog::updateDeleteCapOption() {
       "from wiping the destination while nobody is watching.");
   mDeleteCap->setToolTip(
       sync ? about
-           : QStringLiteral("Only Sync deletes at the destination.\n\n") +
+           : QStringLiteral(
+                 "This sets the cap for Sync. For Copy or Move, put "
+                 "--max-delete in the extra options. rclone counts the files "
+                 "a Move replaces, and older copies that either one replaces "
+                 "in a backup.\n\n") +
                  about);
   mDeleteCapCount->setToolTip(about);
 }

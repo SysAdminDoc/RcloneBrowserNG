@@ -901,6 +901,45 @@ private slots:
                                   : QString());
     }
   }
+
+  // Move deletes the file it replaces before it moves the new one in, and
+  // rclone counts that delete: `move --max-delete 0` over an existing file
+  // exits 7 (measured on v1.76.1). Such a run used to start with no word
+  // about it, and the cap's tooltip said only Sync deletes.
+  void aMoveWithADeleteCapIsPreviewed() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("Set RCLONE_BROWSER_TEST_RCLONE to run the preview.");
+    }
+    const QString previous = GetRclone();
+    SetRclone(rclone);
+    auto restore = qScopeGuard([previous] { SetRclone(previous); });
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir dir(root.path());
+    QVERIFY(dir.mkpath("src") && dir.mkpath("dst"));
+    QVERIFY(writeFile(dir.filePath("src/a.txt"), "new contents"));
+    QVERIFY(writeFile(dir.filePath("dst/a.txt"), "old"));
+
+    PreviewOutcome outcome;
+    acceptTransfer(dir.filePath("src"), dir.filePath("dst"), "rbMove",
+                   "--max-delete 0", false, outcome);
+    if (QTest::currentTestFailed()) {
+      return;
+    }
+    QCOMPARE(outcome.title, QString("Move will move 1 file"));
+    QVERIFY2(outcome.labels.join('\n').contains(
+                 "could stop at the delete cap of 0"),
+             qPrintable(outcome.labels.join('\n')));
+    QVERIFY(QFileInfo::exists(dir.filePath("src/a.txt")));
+
+    TransferDialog dialog(false, false, "remote", QDir(), true);
+    dialog.findChild<QRadioButton *>("rbMove")->setChecked(true);
+    const QString tip =
+        findAccessible(&dialog, "Cap how many files Sync deletes")->toolTip();
+    QVERIFY2(!tip.contains("Only Sync deletes") && tip.contains("Move"),
+             qPrintable(tip));
+  }
 };
 
 QTEST_MAIN(AccessibilitySmokeTest)
