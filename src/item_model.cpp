@@ -495,7 +495,9 @@ bool ItemModel::canDropMimeData(const QMimeData *data, Qt::DropAction action,
     return true;
   }
 
-  if (!data->hasUrls()) {
+  // Files from another program are only ever copied. Taking one as a move
+  // would tell Explorer it may delete the originals.
+  if (action != Qt::CopyAction || !data->hasUrls()) {
     return false;
   }
   // A dropped file is on this computer, where a remote rclone can't read it.

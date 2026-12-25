@@ -768,6 +768,11 @@ private slots:
     files.setUrls({QUrl::fromLocalFile(QDir::tempPath())});
     QVERIFY(model.dropMimeData(&files, Qt::CopyAction, -1, -1, root));
     QCOMPARE(drops, 1);
+    // A Shift drag from Explorer offers a move. Taking it would let Explorer
+    // delete the originals after the upload only copied them.
+    QVERIFY(!model.canDropMimeData(&files, Qt::MoveAction, -1, -1, root));
+    QVERIFY(!model.dropMimeData(&files, Qt::MoveAction, -1, -1, root));
+    QCOMPARE(drops, 1);
   }
 
   void scheduleDialogControls() {
