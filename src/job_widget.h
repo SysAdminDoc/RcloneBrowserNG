@@ -32,6 +32,9 @@ public:
   // Appends every line rclone prints to path, which rclone would have
   // written itself with --log-file. Call before the process starts.
   void setLogFile(const QString &path);
+  // Where rclone writes this run's list of changed files (--combined),
+  // which the card trims to the changes and shows when the run ends.
+  void setReportPath(const QString &path) { mReportPath = path; }
   bool isRunning() const { return mRunning; }
   bool wasSuccessful() const { return mSuccess; }
   bool wasCancelled() const { return mUserCancelled; }
@@ -104,9 +107,11 @@ private:
   // pane can have dropped by the time the run ends.
   QStringList mConflictLog;
   QList<BisyncConflicts::Conflict> mConflicts;
+  QString mReportPath;
 
   void keepConflictLine(const QString &line);
   void offerConflictReview();
+  void offerChanges();
   void setProgressOverflow(int hiddenCount);
   void clearFileProgress();
 };

@@ -18,6 +18,9 @@ struct JobHistoryEntry {
   QString statusLabel;
   QStringList transferDetail;
   QStringList args;
+  // The run's list of changed files (RunReport), in the reports folder.
+  // Dropping the row deletes it.
+  QString reportPath;
 };
 
 QString RedactedJobDetail(const JobHistoryEntry &entry);
@@ -45,6 +48,9 @@ bool WriteJobHistory(QIODevice *device, const QVector<JobHistoryEntry> &entries,
 class JobHistoryStore {
 public:
   static QString GetPersistenceFilePath();
+  // A new file name in the reports folder beside the history, for a run's
+  // list of changed files.
+  static QString NewReportPath();
   static QVector<JobHistoryEntry> Load(QString *error = nullptr);
   static bool Append(const JobHistoryEntry &entry, QString *error = nullptr,
                      int maxEntries = 200);

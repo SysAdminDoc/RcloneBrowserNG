@@ -246,6 +246,23 @@ if(BUILD_TESTING)
   target_link_libraries(bisync_conflicts_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME bisync_conflicts_test COMMAND bisync_conflicts_test)
 
+  add_executable(run_report_test
+    tests/run_report_test.cpp
+    src/run_report.cpp
+    src/rc_sync_request.cpp
+    src/rclone_number.cpp
+    src/job_history.cpp
+    src/rclone_capabilities.cpp
+    src/utils.cpp
+  )
+  target_include_directories(run_report_test PRIVATE src tests)
+  target_compile_definitions(run_report_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
+  target_link_libraries(run_report_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
+  if(WIN32)
+    target_link_libraries(run_report_test advapi32)
+  endif()
+  add_test(NAME run_report_test COMMAND run_report_test)
+
   add_executable(remote_list_parser_test
     tests/remote_list_parser_test.cpp
     src/remote_list_parser.cpp
@@ -336,6 +353,9 @@ if(BUILD_TESTING)
   add_executable(folder_compare_test
     tests/folder_compare_test.cpp
     src/folder_compare.cpp
+    src/run_report.cpp
+    src/rc_sync_request.cpp
+    src/rclone_number.cpp
     src/interface_polish.cpp
     src/utils.cpp
   )
@@ -424,6 +444,8 @@ if(BUILD_TESTING)
     tests/rc_job_widget_test.cpp
     src/rc_job_widget.cpp
     src/bisync_conflicts.cpp
+    src/run_report.cpp
+    src/run_report_dialog.cpp
     src/shell_quote.cpp
     src/job_widget.ui
     src/adaptive_bandwidth.cpp
@@ -721,6 +743,8 @@ if(BUILD_TESTING)
     src/folder_compare.cpp
     src/bisync_conflicts.cpp
     src/bisync_conflict_dialog.cpp
+    src/run_report.cpp
+    src/run_report_dialog.cpp
     src/remote_provider.cpp
     src/provider_form.cpp
     src/mount_backend.cpp

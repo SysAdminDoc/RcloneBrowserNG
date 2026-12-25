@@ -1,6 +1,7 @@
 #include "main_window.h"
 #include "bisync_conflict_dialog.h"
 #include "bwlimit_timetable.h"
+#include "run_report.h"
 
 #include <algorithm>
 #include "dry_run_check.h"
@@ -3492,6 +3493,8 @@ void MainWindow::noteConfigReloadIfChanged(const QDateTime &before) {
 RcloneRcEngine *MainWindow::rcEngine() {
   if (!mRcEngine) {
     mRcEngine = new RcloneRcEngine(this);
+    // Each sync, copy and move card keeps its list of changed files.
+    mRcEngine->setReportChanges(true);
     applyRemoteDaemonSettings();
     sharedBandwidth()->setEngine(mRcEngine);
   }
@@ -5616,6 +5619,15 @@ void MainWindow::startTransferProcess(
       RcSyncRequest::IsDryRun(runArgs)
           ? QStringList()
           : sharedBandwidth()->joinProcess(transfer, runArgs);
+  // rclone writes the run's list of changed files for the card, which the
+  // history then keeps. History's own args stay without it, so a Restart
+  // writes a list of its own.
+  const QString reportPath = RunReport::Wanted(runArgs)
+                                 ? JobHistoryStore::NewReportPath()
+                                 : QString();
+  if (!reportPath.isEmpty()) {
+    runArgs = RunReport::WithReport(runArgs, reportPath);
+  }
   QStringList processArgs = GetRcloneConf() + shareArgs + runArgs;
 
   AppLog::Write(AppLog::Level::Info, "job",
@@ -5624,6 +5636,7 @@ void MainWindow::startTransferProcess(
   if (!logFile.isEmpty()) {
     widget->setLogFile(logFile);
   }
+  widget->setReportPath(reportPath);
   // The card owns the snapshot, so closing it can't leave one behind.
   const QPointer<VssSession> session = snapshot;
   const bool readsSnapshot = snapshot != nullptr;

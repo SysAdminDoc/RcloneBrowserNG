@@ -45,6 +45,9 @@ QJsonObject toObject(const JobHistoryEntry &entry) {
     }
     obj.insert("args", argsArr);
   }
+  if (!entry.reportPath.isEmpty()) {
+    obj.insert("reportPath", entry.reportPath);
+  }
   return obj;
 }
 
@@ -69,6 +72,7 @@ JobHistoryEntry fromObject(const QJsonObject &obj) {
   for (const auto &val : argsArr) {
     entry.args.append(val.toString());
   }
+  entry.reportPath = obj.value("reportPath").toString();
   return entry;
 }
 
@@ -87,6 +91,10 @@ QDir historyDir() {
 
   return QDir(
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+}
+
+QString reportsFolder() {
+  return historyDir().absoluteFilePath(QStringLiteral("run-reports"));
 }
 
 // Loads the history, hands it to `change` and saves what's left.
@@ -110,6 +118,13 @@ bool changeHistory(
     return false;
   }
 
+  QSet<QString> reports;
+  for (const JobHistoryEntry &entry : std::as_const(entries)) {
+    if (!entry.reportPath.isEmpty()) {
+      reports.insert(entry.reportPath);
+    }
+  }
+
   change(&entries);
 
   QSaveFile file(JobHistoryStore::GetPersistenceFilePath());
@@ -127,6 +142,19 @@ bool changeHistory(
       *error = "Could not commit job history.";
     }
     return false;
+  }
+  // The rows that went take their lists of changes along. Only a file in
+  // the reports folder is ever deleted, whatever the history file says.
+  for (const JobHistoryEntry &entry : std::as_const(entries)) {
+    reports.remove(entry.reportPath);
+  }
+  const QString folder = QDir(reportsFolder()).canonicalPath();
+  for (const QString &path : std::as_const(reports)) {
+    const QFileInfo info(path);
+    if (!folder.isEmpty() && info.isFile() &&
+        QDir(info.absolutePath()).canonicalPath() == folder) {
+      QFile::remove(path);
+    }
   }
   return true;
 }
@@ -237,6 +265,15 @@ QString JobHistoryStore::GetPersistenceFilePath() {
     dir.mkpath(".");
   }
   return dir.absoluteFilePath(kHistoryFileName);
+}
+
+QString JobHistoryStore::NewReportPath() {
+  const QDir dir(reportsFolder());
+  dir.mkpath(QStringLiteral("."));
+  return dir.absoluteFilePath(
+      QString("%1-%2.txt")
+          .arg(QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz"))
+          .arg(QRandomGenerator::global()->generate(), 8, 16, QChar('0')));
 }
 
 QVector<JobHistoryEntry> JobHistoryStore::Load(QString *error) {

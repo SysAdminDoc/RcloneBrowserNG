@@ -7,6 +7,8 @@
 #include "rc_job_result.h"
 #include "rc_sync_request.h"
 #include "rclone_exit_code.h"
+#include "run_report.h"
+#include "run_report_dialog.h"
 #include "shell_quote.h"
 #include "utils.h"
 
@@ -399,6 +401,7 @@ void RcJobWidget::poll() {
                                        : QLatin1String("output"))
                           .toString());
                 }
+                keepReport(status);
                 const bool success = result.success;
                 const QString jobError = result.error;
                 const int exitCode = result.exitCode;
@@ -1089,6 +1092,7 @@ void RcJobWidget::finish(bool success, const QString &error, int exitCode) {
     offerResync(stoppedBisync);
   }
   offerConflictReview();
+  offerChanges();
   emit finished(ui.info->text());
 }
 
@@ -1119,6 +1123,80 @@ void RcJobWidget::offerResync(bool stopped) {
                    [this]() { emit resyncRequested(); });
   ui.showDetails->setChecked(true);
   ui.showOutput->setChecked(true);
+}
+
+void RcJobWidget::keepReport(const QJsonObject &status) {
+  if (!RunReport::Wanted(mHistoryArgs)) {
+    return;
+  }
+  const QJsonValue combined =
+      status.value("output").toObject().value(QLatin1String("combined"));
+  if (!combined.isArray()) {
+    // The engine asks every sync/* job for it (setReportChanges), which
+    // rclone answers from 1.76.0 on.
+    if (!mReportPath.isEmpty()) {
+      mReportNote =
+          QString("Attempt %1 went to a separate rclone, which doesn't send "
+                  "its list of changed files back, so this list covers the "
+                  "tries before it.")
+              .arg(mAttempt);
+    } else {
+      mReportNote =
+          mFromCommand
+              ? QStringLiteral("This run went to a separate rclone, which "
+                               "doesn't send its list of changed files back.")
+              : QStringLiteral("This rclone didn't send a list of changed "
+                               "files. That needs rclone 1.76.0 or later.");
+    }
+    return;
+  }
+  // Each try lists its own files, after the tries before it, and only the
+  // changes are kept between tries.
+  QStringList lines;
+  if (!mReportKept.isEmpty()) {
+    lines << mReportKept;
+  }
+  for (const QJsonValue &line : combined.toArray()) {
+    lines << line.toString();
+  }
+  mReportKept =
+      RunReport::Kept(lines.join(QLatin1Char('\n')), mHistoryArgs.value(0));
+  const QString path =
+      mReportPath.isEmpty() ? JobHistoryStore::NewReportPath() : mReportPath;
+  QSaveFile file(path);
+  if (file.open(QIODevice::WriteOnly)) {
+    file.write(mReportKept.toUtf8());
+    if (file.commit()) {
+      mReportPath = path;
+      mReportNote.clear();
+      return;
+    }
+  }
+  mReportNote = QString("The list of changed files couldn't be saved to %1: %2")
+                    .arg(path, file.errorString());
+}
+
+void RcJobWidget::offerChanges() {
+  if (mReportPath.isEmpty() && mReportNote.isEmpty()) {
+    return;
+  }
+  auto *changes = new QToolButton(this);
+  changes->setIcon(
+      QApplication::style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+  changes->setAccessibleName("Show the files this run changed");
+  UiPolish::SetCompactToolButton(
+      changes, "Changes",
+      mReportPath.isEmpty()
+          ? mReportNote
+          : QStringLiteral("List the files this run added, replaced or "
+                           "deleted, and any it couldn't transfer."));
+  ui.horizontalLayout->insertWidget(ui.horizontalLayout->indexOf(ui.cancel),
+                                    changes);
+  QObject::connect(changes, &QToolButton::clicked, this, [this]() {
+    RunReportDialog dialog(mInfo, mReportPath, mHistoryArgs.value(0),
+                           mReportNote, this);
+    dialog.exec();
+  });
 }
 
 void RcJobWidget::offerConflictReview() {
@@ -1157,6 +1235,7 @@ JobHistoryEntry RcJobWidget::historyEntry() const {
   entry.statusLabel = mStatusLabel;
   entry.transferDetail = mTransferDetail;
   entry.args = mHistoryArgs;
+  entry.reportPath = mReportPath;
   return entry;
 }
 

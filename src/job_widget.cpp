@@ -5,6 +5,8 @@
 #include "process_stop.h"
 #include "rclone_capabilities.h"
 #include "rc_sync_request.h"
+#include "run_report.h"
+#include "run_report_dialog.h"
 #include "shell_quote.h"
 #include "utils.h"
 #if !defined(Q_OS_WIN32)
@@ -445,6 +447,7 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
                            mConflictLog.join(QLatin1Char('\n')));
                        offerConflictReview();
                      }
+                     offerChanges();
 
                      emit finished(ui.info->text());
                    });
@@ -482,6 +485,51 @@ void JobWidget::offerConflictReview() {
                    [this]() { emit reviewConflictsRequested(); });
 }
 
+void JobWidget::offerChanges() {
+  if (mReportPath.isEmpty() || !QFileInfo::exists(mReportPath)) {
+    mReportPath.clear();
+    return;
+  }
+  const QString path = mReportPath;
+  const QString command = mTransferArgs.value(0);
+  // rclone lists every file that was already the same too, which for a
+  // large folder is most of a big file, so it's cut down to the changes
+  // away from the window's thread.
+  QThread *trim = QThread::create([path, command]() {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+      return;
+    }
+    const QByteArray kept =
+        RunReport::Kept(QString::fromUtf8(file.readAll()), command).toUtf8();
+    file.close();
+    QSaveFile out(path);
+    if (out.open(QIODevice::WriteOnly)) {
+      out.write(kept);
+      out.commit();
+    }
+  });
+  QObject::connect(trim, &QThread::finished, trim, &QObject::deleteLater);
+  trim->start(QThread::LowPriority);
+
+  auto *changes = new QToolButton(this);
+  changes->setIcon(
+      QApplication::style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+  changes->setAccessibleName("Show the files this run changed");
+  UiPolish::SetCompactToolButton(
+      changes, "Changes",
+      "List the files this run added, replaced or deleted, and any it "
+      "couldn't transfer.");
+  ui.horizontalLayout->insertWidget(ui.horizontalLayout->indexOf(ui.cancel),
+                                    changes);
+  QObject::connect(changes, &QToolButton::clicked, this,
+                   [this, path, command]() {
+                     RunReportDialog dialog(mInfo, path, command, QString(),
+                                            this);
+                     dialog.exec();
+                   });
+}
+
 void JobWidget::showDetails() { ui.showDetails->setChecked(true); }
 
 void JobWidget::setLogFile(const QString &path) {
@@ -516,6 +564,7 @@ JobHistoryEntry JobWidget::historyEntry() const {
   entry.statusLabel = mStatusLabel;
   entry.transferDetail = mTransferDetail;
   entry.args = mTransferArgs;
+  entry.reportPath = mReportPath;
   return entry;
 }
 

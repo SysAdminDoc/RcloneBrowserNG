@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "interface_polish.h"
+#include "run_report.h"
 #include "utils.h"
 
 namespace {
@@ -66,24 +67,11 @@ QString repairActionLabel(FolderCompareDialog::RepairAction action) {
 QVector<FolderCompareEntry> ParseRcloneCheckCombinedOutput(
     const QString &output) {
   QVector<FolderCompareEntry> entries;
-  const QStringList lines = output.split('\n');
-  for (QString line : lines) {
-    if (line.endsWith('\r')) {
-      line.chop(1);
-    }
-    if (line.size() < 3 || line.at(1) != ' ') {
-      continue;
-    }
-
+  for (const RunReport::Line &line : RunReport::SplitLines(output)) {
     bool ok = false;
-    const FolderCompareStatus status = parseStatus(line.at(0), &ok);
-    if (!ok) {
-      continue;
-    }
-
-    const QString path = line.mid(2);
-    if (!path.isEmpty()) {
-      entries.append(FolderCompareEntry{status, path});
+    const FolderCompareStatus status = parseStatus(line.mark, &ok);
+    if (ok && !line.path.isEmpty()) {
+      entries.append(FolderCompareEntry{status, line.path});
     }
   }
   return entries;

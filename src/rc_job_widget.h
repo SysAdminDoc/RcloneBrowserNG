@@ -80,6 +80,11 @@ private:
   QString mSource;
   QString mDest;
   QList<BisyncConflicts::Conflict> mConflicts;
+  // The run's list of changed files, from the "combined" report in its
+  // output, or why there's none.
+  QString mReportPath;
+  QString mReportNote;
+  QString mReportKept;
   qint64 mBytes = 0;
   int mFiles = 0;
   int mErrors = 0;
@@ -250,4 +255,6 @@ private:
   // or 1 from success.
   void finish(bool success, const QString &error, int exitCode = -1);
   void offerConflictReview();
+  void keepReport(const QJsonObject &status);
+  void offerChanges();
 };
