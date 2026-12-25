@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "rc_sync_request.h"
+#include "test_rclone.h"
 
 using RcSyncRequest::Build;
 using RcSyncRequest::ConfigGlobalsReason;
@@ -922,6 +923,97 @@ private slots:
     dump.insert("bk", section);
     const QString reason = DryRunGlobalReason(dump, QStringList());
     QVERIFY2(reason.isEmpty(), qPrintable(reason));
+  }
+
+  // Each form through the installed rclone: a `sync --dry-run` that really
+  // deletes, and the check naming what turned it off from the config that
+  // run reads. @S, @D and @C stand for the source, the destination and a
+  // second rclone.conf.
+  void findsWhatReallyTurnsADryRunOff_data() {
+    QTest::addColumn<QString>("config");
+    QTest::addColumn<QString>("second");
+    QTest::addColumn<QString>("variable");
+    QTest::addColumn<QStringList>("args");
+    QTest::addColumn<QString>("found");
+    const QString plain = "[dd]\ntype = alias\nremote = @D\n";
+    const QString off = plain + "global.dry_run = false\n";
+    const QString none;
+    QTest::newRow("a section")
+        << off << none << none << QStringList{"@S", "dd:"} << "the dd remote";
+    QTest::newRow("an alias of that remote")
+        << off + "[al]\ntype = alias\nremote = dd:\n" << none << none
+        << QStringList{"@S", "al:"} << "the dd remote";
+    QTest::newRow("[local] under a plain path")
+        << "[local]\ntype = local\nglobal.dry_run = false\n" << none << none
+        << QStringList{"@S", "@D"} << "the local remote";
+    QTest::newRow("a --config in the options")
+        << plain << off << none << QStringList{"--config", "@C", "@S", "dd:"}
+        << "the dd remote";
+    QTest::newRow("the remote's variable")
+        << plain << none << "RCLONE_CONFIG_DD_GLOBAL.DRY_RUN=false"
+        << QStringList{"@S", "dd:"} << "RCLONE_CONFIG_DD_GLOBAL.DRY_RUN";
+    QTest::newRow("[local]'s variable")
+        << none << none << "RCLONE_CONFIG_LOCAL_GLOBAL.DRY_RUN=false"
+        << QStringList{"@S", "@D"} << "RCLONE_CONFIG_LOCAL_GLOBAL.DRY_RUN";
+    QTest::newRow("a path in a variable")
+        << plain << none << "RCLONE_ALIAS_REMOTE=:local,global.dry_run=false:@D"
+        << QStringList{"@S", "dd:"} << "RCLONE_ALIAS_REMOTE";
+  }
+
+  void findsWhatReallyTurnsADryRunOff() {
+    QFETCH(QString, config);
+    QFETCH(QString, second);
+    QFETCH(QString, variable);
+    QFETCH(QStringList, args);
+    QFETCH(QString, found);
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir root(dir.path());
+    QVERIFY(root.mkpath("src") && root.mkpath("dst"));
+    const auto fill = [&root](QString text) {
+      return text.replace("@S", root.filePath("src"))
+          .replace("@D", root.filePath("dst"))
+          .replace("@C", root.filePath("second.conf"));
+    };
+    const QStringList names{"src/keep.txt", "dst/extra.txt", "rclone.conf",
+                            "second.conf"};
+    const QStringList contents{"x", "x", fill(config), fill(second)};
+    for (qsizetype i = 0; i < names.size(); i++) {
+      QFile file(root.filePath(names[i]));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(contents[i].toUtf8());
+    }
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    if (!variable.isEmpty()) {
+      environment.insert(variable.section('=', 0, 0),
+                         fill(variable.section('=', 1)));
+    }
+    QStringList command{"sync", "--dry-run"};
+    for (const QString &arg : args) {
+      command << fill(arg);
+    }
+    const QStringList app{"--config", root.filePath("rclone.conf")};
+
+    QProcess dump;
+    dump.setProcessEnvironment(environment);
+    dump.start(rclone, app + ConfigDumpArguments(command));
+    QVERIFY(dump.waitForFinished(60000));
+    QJsonObject read;
+    QVERIFY(ParseConfigDump(dump.readAllStandardOutput(), &read));
+    const QString reason =
+        DryRunGlobalReason(read, environment.toStringList());
+    QVERIFY2(reason.contains(found), qPrintable(reason));
+
+    QProcess run;
+    run.setProcessEnvironment(environment);
+    run.start(rclone, app + command);
+    QVERIFY(run.waitForFinished(60000));
+    QVERIFY2(!QFile::exists(root.filePath("dst/extra.txt")),
+             "rclone kept this dry run dry, so there's nothing to refuse");
   }
 
   void dumpsTheConfigTheCommandReads_data() {
