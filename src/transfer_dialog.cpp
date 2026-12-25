@@ -638,7 +638,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     group->setObjectName("efficiencyGroup");
     auto *form = new QFormLayout(group);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    const auto describe = [](QWidget *field, const QString &name,
+    const auto describeField = [](QWidget *field, const QString &name,
                              const QString &tip) {
       field->setAccessibleName(name);
       field->setToolTip(tip);
@@ -646,14 +646,14 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     };
     e.checkFirst =
         new QCheckBox("Check every file before transferring any", group);
-    describe(e.checkFirst, "Check every file first",
+    describeField(e.checkFirst, "Check every file first",
              "rclone --check-first. Everything to transfer is found before "
              "the first file starts, so checks don't compete with transfers "
              "and the time left is right from the start.");
     e.trackRenames = new QCheckBox(
         "Move renamed files on the destination instead of sending them again",
         group);
-    describe(e.trackRenames, "Track renames",
+    describeField(e.trackRenames, "Track renames",
              "rclone --track-renames, for Sync. Needs a hash both ends share "
              "and a destination that can move or copy on the server.");
     e.orderBy = new QComboBox(group);
@@ -663,34 +663,34 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     e.orderBy->addItem("By name", "name,ascending");
     e.orderBy->addItem("Oldest first", "modtime,ascending");
     e.orderBy->addItem("Newest first", "modtime,descending");
-    describe(e.orderBy, "Transfer order",
+    describeField(e.orderBy, "Transfer order",
              "rclone --order-by. Sorting works best with every file checked "
              "first, since only files already found can be sorted.");
     e.maxDuration = new QLineEdit(group);
     e.maxDuration->setPlaceholderText("No limit, or 1h30m or 8h");
-    describe(e.maxDuration, "Stop after this long",
+    describeField(e.maxDuration, "Stop after this long",
              "rclone --max-duration. No new file starts after this long. A "
              "plain number is seconds. Add s, m, h, d, w, M or y.");
     e.maxTransfer = new QLineEdit(group);
     e.maxTransfer->setPlaceholderText("No limit, or 750G");
-    describe(e.maxTransfer, "Stop after this much data",
+    describeField(e.maxTransfer, "Stop after this much data",
              "rclone --max-transfer, such as Google Drive's 750G a day. A "
              "plain number is KiB. Add b, k, M or G for other units.");
     e.cutoffMode = new QComboBox(group);
     e.cutoffMode->addItem("Stop at once", QString());
     e.cutoffMode->addItem("Finish the files under way", "soft");
     e.cutoffMode->addItem("Don't start a file that won't fit", "cautious");
-    describe(e.cutoffMode, "How to stop at a limit",
+    describeField(e.cutoffMode, "How to stop at a limit",
              "rclone --cutoff-mode, for a stop by the time or data limit "
              "above.");
     e.partialSuffix = new QLineEdit(group);
     e.partialSuffix->setPlaceholderText(".partial");
-    describe(e.partialSuffix, "Partial file suffix",
+    describeField(e.partialSuffix, "Partial file suffix",
              "rclone --partial-suffix: what a file's name ends in until it's "
              "fully written. Blank keeps rclone's own.");
     e.inplace =
         new QCheckBox("Write files in place, without a temporary name", group);
-    describe(e.inplace, "Write files in place",
+    describeField(e.inplace, "Write files in place",
              "rclone --inplace. Saves a rename, but a transfer that stops "
              "leaves a half-written file under the real name.");
     form->addRow(e.checkFirst);

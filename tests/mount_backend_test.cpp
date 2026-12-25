@@ -242,11 +242,12 @@ private slots:
     QVERIFY(NetworkDriveArguments(false, QString(), {}).isEmpty());
 
     // A:, C: and Z: taken (bits 0, 2 and 25), so the list runs Y: to D:.
-    const QStringList free = FreeDriveLetters((1u << 0) | (1u << 2) | (1u << 25));
-    QCOMPARE(free.first(), QString("Y:"));
-    QCOMPARE(free.last(), QString("D:"));
-    QCOMPARE(free.size(), 22);
-    QVERIFY(!free.contains("C:"));
+    const QStringList letters =
+        FreeDriveLetters((1u << 0) | (1u << 2) | (1u << 25));
+    QCOMPARE(letters.first(), QString("Y:"));
+    QCOMPARE(letters.last(), QString("D:"));
+    QCOMPARE(letters.size(), 22);
+    QVERIFY(!letters.contains("C:"));
 
     QTemporaryFile file;
     QVERIFY(file.open());

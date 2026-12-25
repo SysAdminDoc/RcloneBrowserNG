@@ -1403,9 +1403,9 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     driveLetter->setToolTip(
         "Drive letters no disk or share is using right now.");
     QObject::connect(driveLetter, &QComboBox::activated, &dlg,
-                     [mountPoint, driveLetter](int index) {
-                       if (index > 0) {
-                         mountPoint->setText(driveLetter->itemText(index));
+                     [mountPoint, driveLetter](int picked) {
+                       if (picked > 0) {
+                         mountPoint->setText(driveLetter->itemText(picked));
                        }
                      });
     layout->addRow("Drive letter:", driveLetter);

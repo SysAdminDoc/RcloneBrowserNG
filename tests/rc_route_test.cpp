@@ -1119,8 +1119,7 @@ private slots:
                               rate = response.value("bytesPerSecond").toDouble(-1);
                               got = true;
                             });
-      QTest::qWaitFor([&]() { return got; }, 10000);
-      return rate;
+      return QTest::qWaitFor([&]() { return got; }, 10000) ? rate : -1.0;
     };
     bool up = false;
     engine.ensureStartedAsync(this, [&](bool ok, const QString &error) {
@@ -1168,9 +1167,10 @@ private slots:
                          .toUtf8()
                          .toBase64());
       QNetworkReply *reply = network.post(request, QByteArray("{}"));
-      QTest::qWaitFor([reply]() { return reply->isFinished(); }, 5000);
+      const bool answered =
+          QTest::qWaitFor([reply]() { return reply->isFinished(); }, 5000);
       const double rate =
-          reply->error() == QNetworkReply::NoError
+          answered && reply->error() == QNetworkReply::NoError
               ? QJsonDocument::fromJson(reply->readAll())
                     .object()
                     .value("bytesPerSecond")
