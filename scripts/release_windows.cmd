@@ -35,6 +35,8 @@ if defined COMMIT (
 ) else (
   set "FULLVER=%VERSION%"
 )
+rem The app's updater (src/app_update.cpp) finds the installer and the zip by
+rem the end of these names, and checks them against the release's SHA256SUMS.
 set "NAME=RcloneBrowserNG-%FULLVER%-windows-x64"
 set "TARGET=%ROOT%\release\%NAME%"
 set "BUILD=%ROOT%\build\build\Release"

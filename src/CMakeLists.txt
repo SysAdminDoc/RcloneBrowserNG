@@ -107,6 +107,7 @@ set(SOURCE
   rclone_security_floor.cpp
   winfsp_floor.cpp
   winfsp_installer.cpp
+  app_update.cpp
   drive_client_id.cpp
   selection_arguments.cpp
   sync_preview.cpp
@@ -185,6 +186,7 @@ set(OTHER
   pgp_clearsign.h
   winfsp_floor.h
   winfsp_installer.h
+  app_update.h
   drive_client_id.h
   remote_daemon.h
   remote_preview.h

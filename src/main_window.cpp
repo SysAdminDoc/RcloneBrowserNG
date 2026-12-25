@@ -46,6 +46,7 @@
 #include "vss_snapshot.h"
 #include "winfsp_floor.h"
 #include "winfsp_installer.h"
+#include "app_update.h"
 #include "drive_client_id.h"
 #ifdef Q_OS_MACOS
 #include "osx_helper.h"
@@ -6987,9 +6988,8 @@ void MainWindow::checkBrowserUpdate(bool asked) {
   if (!mNetworkManager)
     mNetworkManager = new QNetworkAccessManager(this);
 
-  QNetworkReply *reply = mNetworkManager->get(Http1Request(QUrl(
-      "https://api.github.com/repos/SysAdminDoc/RcloneBrowserNG/releases/"
-      "latest")));
+  QNetworkReply *reply = mNetworkManager->get(
+      Http1Request(QUrl(QString::fromLatin1(AppUpdate::kLatestReleaseUrl))));
 
   QTimer::singleShot(10000, reply, [reply]() {
     if (reply->isRunning())
@@ -7015,8 +7015,9 @@ void MainWindow::checkBrowserUpdate(bool asked) {
     settings->setValue("Settings/lastRcloneBrowserUpdateCheck",
                        QDate::currentDate().toString());
 
-    QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-    if (!doc.isObject() || !doc.object().contains("tag_name")) {
+    const AppUpdate::Release release =
+        AppUpdate::ParseRelease(reply->readAll());
+    if (release.version.isEmpty()) {
       if (asked) {
         setStatusMessage(QString());
         QMessageBox::warning(this, "Check for Updates",
@@ -7025,11 +7026,7 @@ void MainWindow::checkBrowserUpdate(bool asked) {
       return;
     }
 
-    QString latest = doc.object().value("tag_name").toString().trimmed();
-    if (latest.startsWith(QChar('v'), Qt::CaseInsensitive)) {
-      latest.remove(0, 1);
-    }
-
+    const QString latest = release.version;
     if (compareVersion(latest.toStdString(), RCLONE_BROWSER_VERSION) != 1) {
       if (asked) {
         setStatusMessage(
@@ -7045,19 +7042,62 @@ void MainWindow::checkBrowserUpdate(bool asked) {
       setStatusMessage(QString());
     }
     {
-      QMessageBox box(QMessageBox::Information, "App update available",
-                      QString("A newer version of Rclone Browser NG is "
-                              "available.\n\nInstalled: v" RCLONE_BROWSER_VERSION
-                              "\nAvailable: v%1")
-                          .arg(latest),
+      // The app fetches the update itself where this copy has a file in the
+      // release; a distribution's package keeps to its own updates.
+      const AppUpdate::Source source;
+      const bool canApply =
+          !AppUpdate::PickAsset(release, source.kind, source.cpu).name.isEmpty();
+      QString text = QString("A newer version of Rclone Browser NG is "
+                             "available.\n\nInstalled: v" RCLONE_BROWSER_VERSION
+                             "\nAvailable: v%1")
+                         .arg(latest);
+      QString applyLabel;
+      QString how;
+      switch (source.kind) {
+      case AppUpdate::Kind::Installer:
+        applyLabel = "Download and Install";
+        how = "The installer is checked against the release's SHA256SUMS "
+              "before it opens.";
+        break;
+      case AppUpdate::Kind::PortableZip:
+        applyLabel = "Download Zip";
+        how = "The zip is checked against the release's SHA256SUMS and shown "
+              "in its folder, to unzip over this copy.";
+        break;
+      case AppUpdate::Kind::Dmg:
+        applyLabel = "Download and Open";
+        how = "The disk image is checked against the release's SHA256SUMS "
+              "before it opens.";
+        break;
+      case AppUpdate::Kind::AppImage:
+        applyLabel = "Download and Apply Update";
+        how = "The new AppImage is checked against the release's SHA256SUMS, "
+              "then replaces this one for the next start.";
+        break;
+      case AppUpdate::Kind::None:
+        break;
+      }
+      if (canApply) {
+        text += "\n\n" + how;
+      }
+      QMessageBox box(QMessageBox::Information, "App update available", text,
                       QMessageBox::NoButton, this);
-      auto *downloadBtn =
-          box.addButton("Open Downloads", QMessageBox::AcceptRole);
+      QPushButton *applyBtn =
+          canApply ? box.addButton(applyLabel, QMessageBox::AcceptRole)
+                   : nullptr;
+      auto *downloadBtn = box.addButton(
+          "Open Downloads",
+          canApply ? QMessageBox::ActionRole : QMessageBox::AcceptRole);
       box.addButton("Later", QMessageBox::RejectRole);
+      box.setDefaultButton(applyBtn != nullptr ? applyBtn : downloadBtn);
       box.exec();
-      if (box.clickedButton() == downloadBtn) {
-        QDesktopServices::openUrl(QUrl(
-            "https://github.com/SysAdminDoc/RcloneBrowserNG/releases/latest"));
+      if (applyBtn != nullptr && box.clickedButton() == applyBtn) {
+        AppUpdate::Apply(this, release, source,
+                         [this](const QString &status) {
+                           setStatusMessage(status);
+                         });
+      } else if (box.clickedButton() == downloadBtn) {
+        QDesktopServices::openUrl(QUrl(AppUpdate::kReleasesPage));
       }
     }
   });

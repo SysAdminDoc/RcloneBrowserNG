@@ -49,6 +49,8 @@ fi
 JOBS="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)"
 BUILD="$ROOT/build"
 RELEASE="$ROOT/release"
+# The app's updater (src/app_update.cpp) finds the disk image by the end of
+# this name and checks it against the release's SHA256SUMS before opening it.
 NAME="RcloneBrowserNG-${FULLVER}-macos-${ARCH}"
 
 # Clean previous build

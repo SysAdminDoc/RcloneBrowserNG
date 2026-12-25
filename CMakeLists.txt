@@ -629,6 +629,24 @@ if(BUILD_TESTING)
   set_tests_properties(rclone_installer_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  add_executable(app_update_test
+    tests/app_update_test.cpp
+    src/app_update.cpp
+    src/rclone_installer.cpp
+    src/big_uint.cpp
+    src/pgp_clearsign.cpp
+    src/rclone_security_floor.cpp
+    src/utils.cpp
+  )
+  target_include_directories(app_update_test PRIVATE src tests)
+  target_link_libraries(app_update_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
+  if(WIN32)
+    target_link_libraries(app_update_test advapi32)
+  endif()
+  add_test(NAME app_update_test COMMAND app_update_test)
+  set_tests_properties(app_update_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(remote_daemon_test
     tests/remote_daemon_test.cpp
     src/remote_daemon.cpp
@@ -792,6 +810,7 @@ if(BUILD_TESTING)
     src/rclone_security_floor.cpp
     src/winfsp_floor.cpp
     src/winfsp_installer.cpp
+    src/app_update.cpp
     src/drive_client_id.cpp
     src/rc_job_result.cpp
     src/rc_job_widget.cpp

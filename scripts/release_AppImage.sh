@@ -146,6 +146,8 @@ if [ -z "$APPIMAGE" ]; then
   exit 1
 fi
 
+# The app's updater (src/app_update.cpp) finds this file by the end of its
+# name and checks it against the release's SHA256SUMS before swapping it in.
 ARTIFACT_NAME="RcloneBrowserNG-${FULLVER}-linux-${ARCH}.AppImage"
 mv "$APPIMAGE" "$RELEASE/$ARTIFACT_NAME"
 
