@@ -29,6 +29,10 @@ namespace RcloneInstaller {
 
 inline constexpr char kHelperFlag[] = "--install-rclone";
 inline constexpr char kDefaultBaseUrl[] = "https://downloads.rclone.org";
+// The same files on rclone's GitHub releases, asked once when the server
+// above doesn't answer.
+inline constexpr char kMirrorBaseUrl[] =
+    "https://github.com/rclone/rclone/releases";
 
 // rclone's name for this OS and CPU ("windows-amd64", "osx-arm64",
 // "linux-arm64"), or empty when rclone publishes no build for it.
@@ -107,6 +111,10 @@ public:
     // SHA256SUMS must carry a signature from one of these. Only tests add a
     // key of their own.
     QList<QByteArray> trustedKeys = RcloneReleaseKeys();
+    // Asked when base doesn't answer, laid out like a GitHub project's
+    // releases page. Empty means kMirrorBaseUrl when base is rclone's own
+    // server and nothing otherwise.
+    QUrl mirror = QUrl();
   };
 
   explicit Download(const Source &source, QObject *parent = nullptr);
@@ -129,9 +137,12 @@ signals:
   void failed(const QString &error);
 
 private:
-  QUrl at(const QString &path) const;
+  const QUrl &base() const;
+  // The address of version.txt, or of a file in this version's release.
+  QUrl at(const QString &file) const;
   void get(const QUrl &url, std::function<void(const QByteArray &)> done,
            bool reportProgress = false);
+  void fetchVersion();
   void fetchSums();
   void fetchArchive();
   void extract(const QByteArray &archive);
@@ -150,6 +161,9 @@ private:
   QByteArray mBinary;
   QByteArray mBinarySha;
   QString mNote;
+  bool mOnMirror = false;
+  // Why the first server didn't do, for when the second doesn't either.
+  QString mFirstFailure;
   bool mDone = false;
   QNetworkAccessManager *mNetwork = nullptr;
   QNetworkReply *mReply = nullptr;

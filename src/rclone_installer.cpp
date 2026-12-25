@@ -2,6 +2,7 @@
 #include "http1_request.h"
 #include "pgp_clearsign.h"
 #include "rclone_security_floor.h"
+#include "utils.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -9,9 +10,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QLocale>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
@@ -66,6 +70,104 @@ bool SameDir(const QString &a, const QString &b) {
   return left == right;
 #endif
 }
+
+// A proxy field from Preferences, "http://user:pass@host:8080" or a bare
+// "host:8080". NoProxy when it's empty or can't be read.
+QNetworkProxy ProxyFrom(const QString &text, QNetworkProxy::ProxyType type) {
+  const QString trimmed = text.trimmed();
+  if (trimmed.isEmpty()) {
+    return QNetworkProxy(QNetworkProxy::NoProxy);
+  }
+  const QUrl url(trimmed.contains(QLatin1String("://"))
+                     ? trimmed
+                     : QStringLiteral("http://") + trimmed);
+  if (url.host().isEmpty()) {
+    return QNetworkProxy(QNetworkProxy::NoProxy);
+  }
+  const bool socks =
+      type == QNetworkProxy::Socks5Proxy ||
+      url.scheme().startsWith(QLatin1String("socks"), Qt::CaseInsensitive);
+  return QNetworkProxy(
+      socks ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy,
+      url.host(), static_cast<quint16>(url.port(socks ? 1080 : 80)),
+      url.userName(QUrl::FullyDecoded), url.password(QUrl::FullyDecoded));
+}
+
+// The no-proxy list as rclone reads it: names cover their subdomains, and an
+// address can be a range (127.0.0.0/8). "*" means every host.
+bool SkipsProxy(const QString &noProxy, const QString &host) {
+  const QHostAddress address(host);
+  for (const QString &part : noProxy.split(QLatin1Char(','))) {
+    QString entry = part.trimmed();
+    if (entry.isEmpty()) {
+      continue;
+    }
+    if (entry == QLatin1String("*")) {
+      return true;
+    }
+    if (!address.isNull()) {
+      const auto range = QHostAddress::parseSubnet(entry);
+      if (entry == host ||
+          (range.second >= 0 && address.isInSubnet(range))) {
+        return true;
+      }
+      continue;
+    }
+    while (entry.startsWith(QLatin1Char('*')) ||
+           entry.startsWith(QLatin1Char('.'))) {
+      entry.remove(0, 1);
+    }
+    if (host.compare(entry, Qt::CaseInsensitive) == 0 ||
+        host.endsWith(QLatin1Char('.') + entry, Qt::CaseInsensitive)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The proxy saved in Preferences, which rclone gets through its environment,
+// or the system's when none is saved.
+class SavedProxyFactory : public QNetworkProxyFactory {
+public:
+  SavedProxyFactory() {
+    const auto settings = GetSettings();
+    if (!settings->value("Settings/useProxy").toBool()) {
+      return;
+    }
+    const auto read = [&settings](const char *key,
+                                  QNetworkProxy::ProxyType type) {
+      return ProxyFrom(settings->value(QLatin1String(key)).toString(), type);
+    };
+    mHttp = read("Settings/http_proxy", QNetworkProxy::HttpProxy);
+    mHttps = read("Settings/https_proxy", QNetworkProxy::HttpProxy);
+    mSocks = read("Settings/socksProxy", QNetworkProxy::Socks5Proxy);
+    mNoProxy = settings->value("Settings/no_proxy").toString();
+  }
+
+  QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override {
+    const bool https = query.protocolTag().compare(QLatin1String("https"),
+                                                   Qt::CaseInsensitive) == 0;
+    // A saved proxy for the other kind of address still beats going around
+    // the proxy.
+    for (const QNetworkProxy &proxy :
+         {https ? mHttps : mHttp, mSocks, https ? mHttp : mHttps}) {
+      if (proxy.type() == QNetworkProxy::NoProxy) {
+        continue;
+      }
+      if (SkipsProxy(mNoProxy, query.peerHostName())) {
+        return {QNetworkProxy(QNetworkProxy::NoProxy)};
+      }
+      return {proxy};
+    }
+    return systemProxyForQuery(query);
+  }
+
+private:
+  QNetworkProxy mHttp{QNetworkProxy::NoProxy};
+  QNetworkProxy mHttps{QNetworkProxy::NoProxy};
+  QNetworkProxy mSocks{QNetworkProxy::NoProxy};
+  QString mNoProxy;
+};
 
 QString Megabytes(qint64 bytes) {
   return QLocale().toString(static_cast<double>(bytes) / (1024.0 * 1024.0),
@@ -390,17 +492,36 @@ void SetHelperProgram(const QString &path) { HelperOverride() = path; }
 
 Download::Download(const Source &source, QObject *parent)
     : QObject(parent), mSource(source),
-      mNetwork(new QNetworkAccessManager(this)) {}
+      mNetwork(new QNetworkAccessManager(this)) {
+  if (mSource.mirror.isEmpty() &&
+      mSource.base == QUrl(QString::fromLatin1(kDefaultBaseUrl))) {
+    mSource.mirror = QUrl(QString::fromLatin1(kMirrorBaseUrl));
+  }
+  mNetwork->setProxyFactory(new SavedProxyFactory);
+}
 
 Download::~Download() { stopWork(); }
 
-QUrl Download::at(const QString &path) const {
-  QUrl url = mSource.base;
-  QString base = url.path();
-  while (base.endsWith(QLatin1Char('/'))) {
-    base.chop(1);
+const QUrl &Download::base() const {
+  return mOnMirror ? mSource.mirror : mSource.base;
+}
+
+QUrl Download::at(const QString &file) const {
+  QUrl url = base();
+  QString path = url.path();
+  while (path.endsWith(QLatin1Char('/'))) {
+    path.chop(1);
   }
-  url.setPath(base + QLatin1Char('/') + path);
+  // GitHub keeps the files under /download/<tag>/, and the newest release's
+  // under /latest/download/ as well.
+  if (mVersion.isEmpty()) {
+    path += mOnMirror ? QStringLiteral("/latest/download/")
+                      : QStringLiteral("/");
+  } else {
+    path += (mOnMirror ? QStringLiteral("/download/v") : QStringLiteral("/v")) +
+            mVersion + QLatin1Char('/');
+  }
+  url.setPath(path + file);
   return url;
 }
 
@@ -408,6 +529,8 @@ void Download::start(const QString &destDir) {
   mDestDir = destDir;
   mDone = false;
   mNote.clear();
+  mOnMirror = false;
+  mFirstFailure.clear();
   if (mSource.platform.isEmpty()) {
     fail(QStringLiteral("rclone doesn't publish a build for this system (%1 "
                         "on %2). Install rclone another way and choose it in "
@@ -423,12 +546,19 @@ void Download::start(const QString &destDir) {
              .arg(mWork->errorString()));
     return;
   }
-  emit stage(QStringLiteral("Finding the current rclone..."));
+  fetchVersion();
+}
+
+void Download::fetchVersion() {
+  mVersion.clear();
+  emit stage(mOnMirror
+                 ? QStringLiteral("Finding the current rclone on GitHub...")
+                 : QStringLiteral("Finding the current rclone..."));
   get(at(QStringLiteral("version.txt")), [this](const QByteArray &body) {
     mVersion = ParseVersionText(body);
     if (mVersion.isEmpty()) {
       fail(QStringLiteral("%1 didn't answer with an rclone version.")
-               .arg(mSource.base.host()));
+               .arg(base().host()));
       return;
     }
     // version.txt isn't signed, and an old release's list carries a real
@@ -438,7 +568,7 @@ void Download::start(const QString &destDir) {
       fail(QStringLiteral("%1 offered rclone v%2, which is older than v%3, "
                           "the oldest version this app accepts. Nothing was "
                           "installed.")
-               .arg(mSource.base.host(), mVersion,
+               .arg(base().host(), mVersion,
                     QString::fromLatin1(RcloneSecurityFloor::kMinimumVersion)));
       return;
     }
@@ -494,6 +624,7 @@ void Download::get(const QUrl &url,
   connect(reply, &QNetworkReply::downloadProgress, this,
           [this, reply, reportProgress](qint64 received, qint64 total) {
             if (received > kMaxDownload || total > kMaxDownload) {
+              reply->setProperty("tooLarge", true);
               reply->abort();
               return;
             }
@@ -512,12 +643,23 @@ void Download::get(const QUrl &url,
     const int status =
         reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || status != 200) {
-      const QString why = reply->error() == QNetworkReply::OperationCanceledError
-                              ? QStringLiteral("the download was too large or "
-                                               "stopped")
-                              : reply->errorString();
-      fail(QStringLiteral("Couldn't download %1: %2")
-               .arg(url.toString(QUrl::RemoveUserInfo), why));
+      const bool tooLarge = reply->property("tooLarge").toBool();
+      const QString why = tooLarge ? QStringLiteral("the download was too large")
+                                   : reply->errorString();
+      const QString problem =
+          QStringLiteral("Couldn't download %1: %2")
+              .arg(url.toString(QUrl::RemoveUserInfo), why);
+      // A server that can't be reached or doesn't have the file gets one
+      // more try on GitHub. A file that fails a check never does.
+      if (!tooLarge && !mOnMirror && !mSource.mirror.isEmpty()) {
+        mOnMirror = true;
+        mFirstFailure = problem;
+        fetchVersion();
+        return;
+      }
+      fail(mFirstFailure.isEmpty()
+               ? problem
+               : mFirstFailure + QStringLiteral("\n\n") + problem);
       return;
     }
     done(reply->readAll());
@@ -526,7 +668,7 @@ void Download::get(const QUrl &url,
 
 void Download::fetchSums() {
   emit stage(QStringLiteral("Checking rclone v%1...").arg(mVersion));
-  get(at(QStringLiteral("v%1/SHA256SUMS").arg(mVersion)),
+  get(at(QStringLiteral("SHA256SUMS")),
       [this](const QByteArray &body) {
         // The list comes from the same server as the zip, so its hash alone
         // only proves the download wasn't damaged. rclone's signature on the
@@ -553,8 +695,7 @@ void Download::fetchSums() {
 
 void Download::fetchArchive() {
   emit stage(QStringLiteral("Downloading rclone v%1...").arg(mVersion));
-  get(at(QStringLiteral("v%1/%2")
-             .arg(mVersion, ArchiveName(mVersion, mSource.platform))),
+  get(at(ArchiveName(mVersion, mSource.platform)),
       [this](const QByteArray &body) { extract(body); }, true);
 }
 

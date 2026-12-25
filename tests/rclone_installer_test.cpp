@@ -14,6 +14,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -101,8 +102,15 @@ void AnswerNextQuestion(const QString &text, const QString &grabAs) {
 class RcloneInstallerTest : public QObject {
   Q_OBJECT
 
+private:
+  QTemporaryDir mSettingsDir;
+
 private slots:
   void initTestCase() {
+    QVERIFY(mSettingsDir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       mSettingsDir.path());
     QStandardPaths::setTestModeEnabled(true);
     QCoreApplication::setOrganizationName(QStringLiteral("rbng-test"));
     QCoreApplication::setApplicationName(QStringLiteral("rclone_installer_test"));
@@ -434,6 +442,87 @@ private slots:
     QVERIFY2(captive.error.contains("didn't answer with an rclone version"),
              qPrintable(captive.error));
     QVERIFY(QDir(dest.path()).isEmpty());
+  }
+
+  // A saved proxy used to reach rclone but not the download that gets
+  // rclone. The host here doesn't exist, so only a proxy can answer for it.
+  void everyRequestGoesThroughTheSavedProxy() {
+    const QString platform = RcloneInstaller::PlatformTag();
+    if (RcloneInstaller::ExtractorFor("a.zip", "m", "out").program.isEmpty()) {
+      QSKIP("This system has no unzip or bsdtar.");
+    }
+    FakeRelease proxy;
+    proxy.publish("9.9.9", platform, "through the proxy");
+    RcloneInstaller::Download::Source source = Trusting(proxy, platform);
+    source.base = QUrl("http://downloads.invalid");
+    QSettings settings;
+    const auto restore = qScopeGuard([&settings]() { settings.clear(); });
+    settings.setValue("Settings/useProxy", true);
+    settings.setValue("Settings/http_proxy", proxy.base().toString());
+    settings.sync();
+
+    QTemporaryDir dest;
+    RcloneInstaller::Download download(source);
+    const Outcome outcome = Run(download, dest.path());
+    QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+    QCOMPARE(ReadAll(outcome.path), QByteArray("through the proxy"));
+    QCOMPARE(proxy.proxied(),
+             (QStringList{"http://downloads.invalid/version.txt",
+                          "http://downloads.invalid/v9.9.9/SHA256SUMS",
+                          "http://downloads.invalid/v9.9.9/" +
+                              RcloneInstaller::ArchiveName("9.9.9", platform)}));
+
+    // A host on the no-proxy list is asked directly, and with the proxy off
+    // nothing reaches it either.
+    for (const bool proxyOn : {true, false}) {
+      settings.setValue("Settings/useProxy", proxyOn);
+      settings.setValue("Settings/no_proxy", "localhost, downloads.invalid");
+      settings.sync();
+      RcloneInstaller::Download direct(source);
+      QVERIFY(!Run(direct, dest.path()).error.isEmpty());
+      QCOMPARE(proxy.proxied().size(), 3);
+    }
+  }
+
+  void triesGitHubOnceWhenRcloneOrgDoesNotAnswer_data() {
+    QTest::addColumn<bool>("reachable");
+    QTest::addColumn<bool>("signedByRclone");
+    QTest::newRow("404") << true << true;
+    QTest::newRow("no answer") << false << true;
+    QTest::newRow("404, GitHub's list isn't signed") << true << false;
+  }
+
+  void triesGitHubOnceWhenRcloneOrgDoesNotAnswer() {
+    QFETCH(bool, reachable);
+    QFETCH(bool, signedByRclone);
+    const QString platform = RcloneInstaller::PlatformTag();
+    if (RcloneInstaller::ExtractorFor("a.zip", "m", "out").program.isEmpty()) {
+      QSKIP("This system has no unzip or bsdtar.");
+    }
+    FakeRelease rcloneOrg;
+    FakeRelease gitHub;
+    gitHub.publish("9.9.9", platform, "from GitHub", false, true);
+    if (!signedByRclone) {
+      gitHub.serve("/download/v9.9.9/SHA256SUMS", "no signature here");
+    }
+    RcloneInstaller::Download::Source source = Trusting(rcloneOrg, platform);
+    if (!reachable) {
+      // Nothing listens on the port of a server that's gone.
+      source.base = FakeRelease().base();
+    }
+    source.mirror = gitHub.base();
+    QTemporaryDir dest;
+    RcloneInstaller::Download download(source);
+    const Outcome outcome = Run(download, dest.path());
+    QCOMPARE(gitHub.hits("/latest/download/version.txt"), 1);
+    if (signedByRclone) {
+      QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+      QCOMPARE(ReadAll(outcome.path), QByteArray("from GitHub"));
+    } else {
+      QVERIFY2(outcome.error.contains("signature check"),
+               qPrintable(outcome.error));
+      QVERIFY(QDir(dest.path()).isEmpty());
+    }
   }
 
   void refusesAMachineRcloneDoesNotBuildFor() {
