@@ -1151,6 +1151,104 @@ private slots:
              qPrintable(run.output));
   }
 
+  // As above, but by attempt 3 the daemon's --max-delete isn't a number, so
+  // the run stays in attempt 2's group, which already counted a 7-byte
+  // delete. A cap of 0 there would refuse even a 0-byte delete that a group
+  // of its own lets through. A cap at what the group listed deleting
+  // refuses every delete with a size and lets that one through.
+  void aSizeCapInTheSameGroupLetsAZeroByteDeleteThrough() {
+    const QJsonObject unsaid{
+        {"MaxDelete", "x"}, {"MaxDeleteSize", 25}, {"MaxTransfer", -1}};
+    const FakeRun run = runFakeCard(
+        [](const QString &path, const QJsonObject &body,
+           const FakeRcServer::Reply &reply) {
+          if (path == "job/status") {
+            const bool last = body.value("jobid").toInt() == 3;
+            reply(QJsonObject{{"finished", true},
+                              {"success", last},
+                              {"error", last ? QString() : QString("boom")},
+                              {"output", QJsonObject()}});
+            return;
+          }
+          const QString group = body.value("group").toString();
+          if (path == "core/transferred") {
+            QJsonArray listed;
+            if (group == "rclonebrowser-1-attempt-2") {
+              listed << QJsonObject{{"name", "small.txt"},
+                                    {"what", "deleting"},
+                                    {"size", 7},
+                                    {"started_at", "2026-11-16T12:00:00Z"},
+                                    {"completed_at", "2026-11-16T12:00:00Z"}};
+            }
+            reply(QJsonObject{{"transferred", listed}});
+            return;
+          }
+          reply(QJsonObject{{"errors", 1},
+                            {"retryError", true},
+                            {"lastError", "boom"},
+                            {"deletes", 1}});
+        },
+        {}, QJsonObject(), capsOff(), "sync/copy", 3, {capsOff(), unsaid});
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY2(run.success, qPrintable(run.output));
+    QCOMPARE(run.resubmits, 2);
+    const QJsonObject third = run.resubmittedAll.value(1);
+    QCOMPARE(third.value("_group").toString(),
+             QString("rclonebrowser-1-attempt-2"));
+    QCOMPARE(
+        third.value("_config").toObject().value("MaxDeleteSize").toString(),
+        QString("7b"));
+    QVERIFY2(run.output.contains("Attempt 3/3 succeeded"),
+             qPrintable(run.output));
+  }
+
+  // A daemon that won't say its caps keeps a run that transferred bytes in
+  // one group, which then still has the retry flag an earlier try raised.
+  // Here every try counts a hash failure of its own next to the soft
+  // --max-transfer stop it returns. cmd.Run clears the flag between tries
+  // and each try raises it again, so the CLI tries 3 times and exits 8.
+  // The card used to take the flag for an old one and stop after try 2.
+  void aSoftStopInTheSameGroupWithANewRetryErrorIsRetried() {
+    const QString stop = "max transfer limit reached as set by --max-transfer";
+    const QString hash = "failed to hash: Access is denied.";
+    int current = 1;
+    const FakeRun run = runFakeCard(
+        [&](const QString &path, const QJsonObject &body,
+            const FakeRcServer::Reply &reply) {
+          if (path == "job/status") {
+            current = body.value("jobid").toInt();
+            reply(QJsonObject{{"finished", true},
+                              {"success", false},
+                              {"error", stop},
+                              {"output", QJsonObject()}});
+            return;
+          }
+          if (path == "core/transferred") {
+            reply(QJsonObject{{"transferred", QJsonArray()}});
+            return;
+          }
+          reply(QJsonObject{{"errors", current},
+                            {"retryError", true},
+                            {"lastError", hash},
+                            {"bytes", 100}});
+        },
+        {}, QJsonObject(), QJsonObject());
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY2(run.success, qPrintable(run.output));
+    QCOMPARE(run.resubmits, 2);
+    QCOMPARE(run.resubmitted.value("_group").toString(),
+             QString("rclonebrowser-1"));
+    QVERIFY2(run.output.contains("Attempt 2/3 failed with 2 errors and: " +
+                                 stop),
+             qPrintable(run.output));
+    QVERIFY2(run.output.contains("Attempt 3/3 failed with 2 errors and: " +
+                                 stop),
+             qPrintable(run.output));
+    QVERIFY2(!run.output.contains("not attempting retries"),
+             qPrintable(run.output));
+    QCOMPARE(run.entry.exitCode, 8);
+  }
+
   // cmd.Run's elapsed time is each attempt's own time plus the
   // --retries-sleep before each retry. A group's elapsedTime keeps growing
   // after its job ends, so the card adds up job/status' duration instead.
@@ -1234,6 +1332,12 @@ private slots:
     QTest::newRow("empty") << QString() << qint64(-1);
     QTest::newRow("sign only") << QString("-") << qint64(-1);
     QTest::newRow("words") << QString("soon") << qint64(-1);
+    // ParseDuration takes no padding and nothing past about 292 years.
+    QTest::newRow("padded") << QString(" 1s") << qint64(-1);
+    QTest::newRow("trailing space") << QString("1s ") << qint64(-1);
+    QTest::newRow("overflow") << QString("9999999999h") << qint64(-1);
+    QTest::newRow("largest")
+        << QString("2562047h47m16.854775807s") << qint64(9223372036854);
   }
 
   void readingAGoDuration() {
@@ -1302,10 +1406,18 @@ private slots:
     wait = RcJobResult::RetryAfterWait({frozen}, "later");
     QCOMPARE(wait.waitMs, qint64(61000));
     QCOMPARE(wait.left, QString("1m1s"));
+    // A time left Go's ParseDuration refuses isn't one at all.
+    wait = RcJobResult::RetryAfterWait(
+        {"try again after 2026-11-16T12:00:00Z ( 1m1s)"}, "later");
+    QCOMPARE(wait.waitMs, qint64(0));
+    wait = RcJobResult::RetryAfterWait(
+        {"try again after 2026-11-16T12:00:00Z (9999999999h)"});
+    QCOMPARE(wait.waitMs, qint64(0));
   }
 
   // cmd.Run (cmd/cmd.go:275-281, v1.76.0) sleeps until the stats' retry-after
   // time and logs it before its attempt line, then sleeps --retries-sleep.
+  // It sleeps out the retry-after time after the last try as well.
   void aRetryAfterWaitComesBeforeTheNextAttempt_data() {
     QTest::addColumn<QList<double>>("durations");
     QTest::addColumn<bool>("lastSucceeds");
@@ -1319,9 +1431,9 @@ private slots:
     QTest::newRow("before a retry")
         << QList<double>{2.5, 1.6} << true << QString("1s") << qint64(1000)
         << 1 << qint64(2000) << QString("6s") << QString() << QString("1s");
-    QTest::newRow("not after the last try")
+    QTest::newRow("after the last try too")
         << QList<double>{1.2, 1.2, 1.2} << false << QString("250ms")
-        << qint64(0) << 2 << qint64(500) << QString("4s") << QString()
+        << qint64(0) << 3 << qint64(750) << QString("4s") << QString()
         << QString("250ms");
     QTest::newRow("already past")
         << QList<double>{2.5, 1.6} << true << QString("-2s") << qint64(0)
@@ -1397,9 +1509,12 @@ private slots:
       QVERIFY2(waitAt >= 0 && attemptAt > waitAt, qPrintable(run.output));
     }
     if (!lastSucceeds) {
-      // No line before the last attempt's, where the card has no wait.
+      // The last wait comes between the last two attempt lines, and the run
+      // ends only once it's over.
       const qsizetype lastAt = run.output.indexOf("Attempt 3/3 failed with ");
-      QVERIFY2(lastAt > run.output.lastIndexOf(waitLine),
+      const qsizetype lastWait = run.output.lastIndexOf(waitLine);
+      QVERIFY2(lastWait > run.output.indexOf("Attempt 2/3 failed with ") &&
+                   lastAt > lastWait,
                qPrintable(run.output));
     }
     QVERIFY2(wallMs >= minWallMs, qPrintable(QString::number(wallMs)));
@@ -1800,19 +1915,27 @@ private slots:
     const bool noRetryLine = mOutput.contains(
         "Can't retry any of the errors - not attempting retries");
     QVERIFY2(noRetryLine == !lockDest, qPrintable(mOutput));
+    if (!lockDest) {
+      // The count v1.76.1's CLI gives for the same files.
+      QVERIFY2(mOutput.contains("Attempt 1/3 failed with 2 errors and: max "
+                                "transfer limit reached as set by "
+                                "--max-transfer"),
+               qPrintable(mOutput));
+    }
     if (lockDest) {
       // The CLI names the stop on every attempt line, not the hash failure
-      // the group counted.
+      // the group counted, and counts 4 errors on each (v1.76.1).
       static const QRegularExpression attemptLine(
-          QStringLiteral("^Attempt \\d/3 failed with \\d+ errors and: (.*)$"),
+          QStringLiteral("^Attempt \\d/3 failed with (\\d+) errors and: (.*)$"),
           QRegularExpression::MultilineOption);
       QRegularExpressionMatchIterator lines = attemptLine.globalMatch(mOutput);
       int count = 0;
       while (lines.hasNext()) {
-        const QString named = lines.next().captured(1);
-        QVERIFY2(named == QLatin1String("max transfer limit reached as set "
-                                        "by --max-transfer"),
+        const QRegularExpressionMatch line = lines.next();
+        QVERIFY2(line.captured(2) == QLatin1String("max transfer limit reached "
+                                                   "as set by --max-transfer"),
                  qPrintable(mOutput));
+        QVERIFY2(line.captured(1) == QLatin1String("4"), qPrintable(mOutput));
         count++;
       }
       QCOMPARE(count, 3);

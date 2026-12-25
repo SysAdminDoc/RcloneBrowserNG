@@ -401,12 +401,11 @@ void RcJobWidget::poll() {
                       // couldn't set). cmd.Run retries any try whose group
                       // has a retry error, so the card does too. A flag an
                       // earlier try left in the group says nothing about
-                      // this one (see noteLimitStop).
+                      // this one (see raisedRetryFlag).
                       const bool retryableStop =
                           success && exitCode == 8 && haveStats &&
                           !finalStats.value("fatalError").toBool() &&
-                          finalStats.value("retryError").toBool() &&
-                          !mRetryFlagCarried;
+                          raisedRetryFlag(finalStats, returned);
                       // A try that returned nothing can still have counted
                       // errors of that kind with no limit in play. cmd.Run
                       // then takes the group's last error as the try's and
@@ -432,21 +431,46 @@ void RcJobWidget::poll() {
                               retryableStop, countedError)) {
                         return;
                       }
-                      if (countedError) {
-                        finish(false, tryError);
+                      const auto conclude = [this, success, jobError,
+                                             exitCode, countedError, tryError,
+                                             finalStats, haveStats,
+                                             returned]() {
+                        if (countedError) {
+                          finish(false, tryError);
+                          return;
+                        }
+                        // A success with an exit code is a limit stop (8 or
+                        // 10). The 9 of --error-on-no-transfer comes later.
+                        if (success && exitCode > 0) {
+                          noteLimitStop(finalStats, haveStats, exitCode,
+                                        returned);
+                        } else if (success && mAttempt > 1) {
+                          ui.output->appendPlainText(
+                              QString("Attempt %1/%2 succeeded")
+                                  .arg(mAttempt)
+                                  .arg(mAttempts));
+                        }
+                        finish(success, jobError, exitCode);
+                      };
+                      if (mHoldOffMs > 0) {
+                        // Polling stays held off through the wait.
+                        mPollInFlight = true;
+                        mConcludeAfterHoldOff = conclude;
+                        QTimer::singleShot(
+                            static_cast<int>(qMin<qint64>(
+                                mHoldOffMs, std::numeric_limits<int>::max())),
+                            this, [this]() {
+                              if (!mConcludeAfterHoldOff) {
+                                return;
+                              }
+                              // cmd.Run's elapsed time takes the wait in.
+                              mElapsedDone += mHoldOffMs / 1000.0;
+                              showElapsed();
+                              concludeAfterHoldOff();
+                            });
                         return;
                       }
-                      // A success with an exit code is a limit stop (8 or
-                      // 10). The 9 of --error-on-no-transfer comes later.
-                      if (success && exitCode > 0) {
-                        noteLimitStop(finalStats, haveStats, exitCode);
-                      } else if (success && mAttempt > 1) {
-                        ui.output->appendPlainText(
-                            QString("Attempt %1/%2 succeeded")
-                                .arg(mAttempt)
-                                .arg(mAttempts));
-                      }
-                      finish(success, jobError, exitCode);
+                      conclude();
                     });
               }
             });
@@ -717,16 +741,18 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
     lastError = jobError;
   }
   // cmd.Run sleeps out a backend's retry-after time before its attempt
-  // line, then sleeps --retries-sleep. It does both after the last try as
-  // well, where the card has no next try to wait for.
+  // line, then sleeps --retries-sleep. It sleeps out the retry-after time
+  // after the last try too, so the card holds the run open for it there
+  // (the --retries-sleep after the last try only delays the exit).
   mRetryAfterMs = 0;
-  if (mAttempt < mAttempts && !mCancelBeforeRetry) {
+  mHoldOffMs = 0;
+  if (!mCancelBeforeRetry) {
     const RcJobResult::RetryAfter wait = RcJobResult::RetryAfterWait(
         mRetryAfterSeen + QStringList{stats.value("lastError").toString(),
                                       lastError, jobError},
         mJobEndTime);
     if (wait.waitMs > 0) {
-      mRetryAfterMs = wait.waitMs;
+      (mAttempt < mAttempts ? mRetryAfterMs : mHoldOffMs) = wait.waitMs;
       const QString waitLine =
           QString("Received retry after error - sleeping until %1 (%2)")
               .arg(wait.until, wait.left);
@@ -771,8 +797,36 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
   return true;
 }
 
+bool RcJobWidget::raisedRetryFlag(const QJsonObject &stats,
+                                  const QString &stop) const {
+  if (!stats.value("retryError").toBool()) {
+    return false;
+  }
+  if (!mRetryFlagCarried) {
+    return true;
+  }
+  // The flag was already up when this try started, in a group an earlier
+  // try used too. cmd.Run's ResetErrors would have cleared it, so it's this
+  // try's only if this try counted an error of its own other than the stop
+  // it returned and that error isn't one rclone never retries. A backend's
+  // own no-retry error can't be told apart here.
+  const QString lastError = stats.value("lastError").toString();
+  return stats.value("errors").toInt() > mErrorBase && lastError != stop &&
+         !RcJobResult::IsNoRetryError(lastError);
+}
+
+void RcJobWidget::concludeAfterHoldOff() {
+  const std::function<void()> conclude = std::move(mConcludeAfterHoldOff);
+  mConcludeAfterHoldOff = nullptr;
+  mHoldOffMs = 0;
+  mPollInFlight = false;
+  if (conclude) {
+    conclude();
+  }
+}
+
 void RcJobWidget::noteLimitStop(const QJsonObject &stats, bool haveStats,
-                                int exitCode) {
+                                int exitCode, const QString &stop) {
   // A --max-transfer or --max-duration stop maps to a successful exit, but
   // cmd.Run still counted it as an error and says why it didn't retry, on
   // any attempt. core/command's child prints these lines itself, and
@@ -787,8 +841,7 @@ void RcJobWidget::noteLimitStop(const QJsonObject &stats, bool haveStats,
   if (exitCode == 10 || (haveStats && stats.value("fatalError").toBool())) {
     ui.output->appendPlainText(
         QStringLiteral("Fatal error received - not attempting retries"));
-  } else if (haveStats && (!stats.value("retryError").toBool() ||
-                           mRetryFlagCarried)) {
+  } else if (haveStats && !raisedRetryFlag(stats, stop)) {
     // A --max-transfer stop with --cutoff-mode soft or cautious counts no
     // fatal error. A group's retry flag from an earlier attempt says nothing
     // here, and the job returned the stop, a no-retry error, so it had no
@@ -836,7 +889,7 @@ void RcJobWidget::submitNextAttempt() {
       mRetryPayload, mAttemptPayload, mAttempt + 1,
       static_cast<qint64>(mCarried.bytes + mThisAttempt.bytes),
       mCarried.deletes + mThisAttempt.deletes, mDaemonMain, deletedBytes,
-      mCarriedDeletedBytes < 0);
+      mCarriedDeletedBytes < 0, RcJobResult::DeletedBytes(mGroupDeletes));
   const QJsonObject payload = next.payload;
   const bool sameGroup = next.sameGroup;
   const QString group = payload.value(QStringLiteral("_group")).toString();
@@ -866,9 +919,9 @@ void RcJobWidget::submitNextAttempt() {
             group.isEmpty() ? QString("job/%1").arg(jobId) : group;
         self->mAttemptPayload = payload;
         // cmd.Run's elapsed time takes in its retry-after and
-        // --retries-sleep waits before a retry. It also waits after the last
-        // attempt, when the card has nothing to wait for, so there the CLI's
-        // time comes out one wait longer.
+        // --retries-sleep waits before a retry. It also sleeps
+        // --retries-sleep after the last attempt, when the card has nothing
+        // to wait for, so there the CLI's time comes out that much longer.
         self->mElapsedDone +=
             (self->mRetryAfterMs + self->mRetrySleepMs) / 1000.0;
         self->mAttemptClock.start();
@@ -1016,6 +1069,12 @@ void RcJobWidget::cancel() {
     }
     mUserCancelled = true;
     finish(false, "Cancelled.");
+    return;
+  }
+  if (mRunning && mConcludeAfterHoldOff) {
+    // The last try ended and the card is sleeping out a backend's hold-off
+    // before it reports. There's nothing to stop, so the result stands now.
+    concludeAfterHoldOff();
     return;
   }
   if (mRunning && mJobEnded) {

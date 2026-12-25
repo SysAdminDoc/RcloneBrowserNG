@@ -215,8 +215,18 @@ private:
   void startNextAttempt();
   // Posts the next attempt once the daemon's caps are read again.
   void submitNextAttempt();
+  // Whether the try that returned the limit stop `stop` raised the group's
+  // retry flag itself, as cmd.Run sees it after its ResetErrors.
+  bool raisedRetryFlag(const QJsonObject &stats, const QString &stop) const;
   // The line cmd.Run prints when a limit stop (exit 8 or 10) ends the run.
-  void noteLimitStop(const QJsonObject &stats, bool haveStats, int exitCode);
+  void noteLimitStop(const QJsonObject &stats, bool haveStats, int exitCode,
+                     const QString &stop);
+  // How the card ends a run whose last try a backend asked to hold off
+  // after: cmd.Run logs the wait and sleeps it out before it exits, and so
+  // does the card, unless Cancel comes first.
+  qint64 mHoldOffMs = 0;
+  std::function<void()> mConcludeAfterHoldOff;
+  void concludeAfterHoldOff();
   // exitCode: the child rclone's, read from a core/command log; -1 takes 0
   // or 1 from success.
   void finish(bool success, const QString &error, int exitCode = -1);

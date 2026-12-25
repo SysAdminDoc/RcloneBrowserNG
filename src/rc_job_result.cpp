@@ -11,6 +11,8 @@
 #include <QRegularExpression>
 #include <QTimeZone>
 
+#include <limits>
+
 namespace RcJobResult {
 
 namespace {
@@ -605,52 +607,22 @@ int ExitCodeForError(const QString &error, bool fatal, bool noRetry) {
 }
 
 qint64 GoDurationMs(const QString &text) {
-  // time.ParseDuration's grammar: an optional sign, then one or more
-  // decimal numbers, each with a unit.
-  static const QRegularExpression part(
-      QStringLiteral("(\\d+(?:\\.\\d*)?|\\.\\d+)(ns|us|\\x{00B5}s|\\x{03BC}s|"
-                     "ms|s|m|h)"));
-  QString rest = text.trimmed();
-  double sign = 1.0;
-  if (rest.startsWith(QLatin1Char('-')) || rest.startsWith(QLatin1Char('+'))) {
-    sign = rest.startsWith(QLatin1Char('-')) ? -1.0 : 1.0;
-    rest = rest.mid(1);
-  }
-  if (rest == QLatin1String("0")) {
-    return 0;
-  }
-  if (rest.isEmpty()) {
+  // time.ParseDuration itself, so padding and a value past about 292 years
+  // are refused as Go refuses them.
+  qint64 ns = 0;
+  if (!RcloneNumber::ParseGoDuration(text, &ns)) {
     return -1;
   }
-  double ms = 0.0;
-  qsizetype at = 0;
-  while (at < rest.size()) {
-    const QRegularExpressionMatch m = part.match(
-        rest, at, QRegularExpression::NormalMatch,
-        QRegularExpression::AnchorAtOffsetMatchOption);
-    if (!m.hasMatch()) {
-      return -1;
-    }
-    const double value = m.captured(1).toDouble();
-    const QString unit = m.captured(2);
-    double perUnit = 0.0;
-    if (unit == QLatin1String("h")) {
-      perUnit = 3600000.0;
-    } else if (unit == QLatin1String("m")) {
-      perUnit = 60000.0;
-    } else if (unit == QLatin1String("s")) {
-      perUnit = 1000.0;
-    } else if (unit == QLatin1String("ms")) {
-      perUnit = 1.0;
-    } else if (unit == QLatin1String("ns")) {
-      perUnit = 0.000001;
-    } else {
-      perUnit = 0.001;
-    }
-    ms += value * perUnit;
-    at = m.capturedEnd(0);
+  // Rounded half away from zero, and clear of the most negative value.
+  constexpr qint64 kHalf = 500000;
+  if (ns < 0) {
+    return ns < std::numeric_limits<qint64>::min() + kHalf
+               ? ns / 1000000
+               : (ns - kHalf) / 1000000;
   }
-  return static_cast<qint64>(sign * ms + (sign < 0 ? -0.5 : 0.5));
+  return ns > std::numeric_limits<qint64>::max() - kHalf
+             ? ns / 1000000
+             : (ns + kHalf) / 1000000;
 }
 
 RetryAfter RetryAfterWait(const QStringList &texts, const QString &tryEnd) {
@@ -820,7 +792,8 @@ NextAttempt PlanNextAttempt(const QJsonObject &original,
                             qint64 bytesSoFar, qint64 deletesSoFar,
                             const QJsonObject &daemonMain,
                             qint64 deletedBytesSoFar,
-                            bool deletedBytesLost) {
+                            bool deletedBytesLost,
+                            qint64 groupListedBytes) {
   static const QString kGroup = QStringLiteral("_group");
   static const QString kConfig = QStringLiteral("_config");
   static const QString kMaxDelete = QStringLiteral("MaxDelete");
@@ -848,8 +821,14 @@ NextAttempt PlanNextAttempt(const QJsonObject &original,
     next.payload = current;
     next.sameGroup = true;
     if (noSizeLeft) {
+      // The group already holds what it deleted, so a cap of 0 would refuse
+      // a 0-byte delete that a group of its own lets through. A cap at what
+      // the group listed deleting refuses every delete with a size, since
+      // the group's count is at least that, and lets those through when the
+      // list holds them all.
       QJsonObject stays = current.value(kConfig).toObject();
-      stays.insert(kMaxDeleteSize, QStringLiteral("0b"));
+      stays.insert(kMaxDeleteSize,
+                   QString("%1b").arg(qMax<qint64>(0, groupListedBytes)));
       next.payload.insert(kConfig, stays);
     }
     return next;

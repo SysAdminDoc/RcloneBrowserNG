@@ -113,8 +113,9 @@ bool IsNoLowLevelRetryError(const QString &error);
 // beyond its text.
 int ExitCodeForError(const QString &error, bool fatal, bool noRetry);
 
-// Milliseconds in a Go duration as time.Duration.String() writes it
-// ("1m29.5s", "750ms", "-2s"), or -1 when the text isn't one.
+// Milliseconds in a Go duration as time.ParseDuration reads it ("1m29.5s",
+// "750ms", "-2s"), rounded half away from zero, or -1 when Go refuses the
+// text (padding, a bare number, a value past about 292 years).
 qint64 GoDurationMs(const QString &text);
 
 // The wait cmd.Run makes before its next try when a backend asked for one
@@ -156,7 +157,11 @@ RetryAfter RetryAfterWait(const QStringList &texts,
 // were never all listed and the run left that group anyway, which it does
 // while no size cap is set. No group holds their size then, so a size cap
 // set since gets 0 bytes left: the next attempt refuses every delete with a
-// size rather than pass a cap it can't count.
+// size rather than pass a cap it can't count. When that attempt has to stay
+// in the current group, whose count already holds its own deletes, the cap
+// is groupListedBytes, the size of the deletes core/transferred listed for
+// that group, so a 0-byte delete still goes through as it would in a group
+// of its own.
 struct NextAttempt {
   QJsonObject payload;
   bool sameGroup = false;
@@ -166,7 +171,8 @@ NextAttempt PlanNextAttempt(const QJsonObject &original,
                             qint64 bytesSoFar, qint64 deletesSoFar,
                             const QJsonObject &daemonMain,
                             qint64 deletedBytesSoFar = -1,
-                            bool deletedBytesLost = false);
+                            bool deletedBytesLost = false,
+                            qint64 groupListedBytes = 0);
 
 // A delete core/transferred listed, with how many entries one answer gave
 // it. A --backup-dir delete that replaces an older backup of the same name
