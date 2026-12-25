@@ -682,6 +682,7 @@ if(BUILD_TESTING)
     src/mount_options.cpp
     src/utils.cpp
     src/remote_daemon.cpp
+    src/rc_sync_request.cpp
     src/rc_certificate.cpp
     src/remote_list_parser.cpp
     src/job_options_store.cpp

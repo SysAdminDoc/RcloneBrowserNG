@@ -923,33 +923,64 @@ void RcloneRcEngine::runDeleteBatch(const RcDeleteBatch::Plan &plan,
       return;
     }
 
-    const QString group = nextGroup();
-    QJsonObject payload = request.payload;
-    payload.insert("_group", group);
-    payload.insert("_async", true);
-    const QStringList display = rcCallForDisplay("job/batch", payload);
-    const QStringList labels = request.labels;
+    // rclone ignores a global. option in rclone.conf for a call over rc,
+    // and `rclone delete` applies it: with a section's global.max_delete =
+    // 0, each CLI delete stopped and the batch deleted both files (measured
+    // on v1.76.1). Such a config gets one job per item, which runs where it
+    // applies. Only this PC's environment can be read.
+    const QStringList environment =
+        isRemote() ? QStringList()
+                   : QProcessEnvironment::systemEnvironment().toStringList();
+    postAsync(
+        "config/dump", QJsonObject(), contextGuard,
+        [this, request, contextGuard, environment,
+         callback](const QJsonObject &dump, const QString &dumpError) {
+          const QString reason =
+              !dumpError.isEmpty()
+                  ? QString("config/dump failed (%1), so rclone.conf can't "
+                            "be checked for global. options")
+                        .arg(dumpError)
+                  : RcSyncRequest::ConfigGlobalsReason(dump, environment);
+          if (!reason.isEmpty()) {
+            Diagnostics::appendLog(
+                "rc-engine", QString("one delete job per item: %1").arg(reason));
+            if (callback) {
+              StartedJob refused;
+              refused.error = reason;
+              callback(refused);
+            }
+            return;
+          }
 
-    postAsync("job/batch", payload, contextGuard,
-              [callback, group, display, labels](const QJsonObject &response,
-                                                 const QString &error) {
-                if (!callback) {
-                  return;
-                }
-                StartedJob job;
-                job.group = group;
-                job.displayCommand = display;
-                job.batchLabels = labels;
-                if (!error.isEmpty()) {
-                  job.error = error;
-                } else if (!response.contains("jobid")) {
-                  job.error =
-                      QStringLiteral("rclone rc did not return a job id");
-                } else {
-                  job.jobId = response.value("jobid").toInt(-1);
-                }
-                callback(job);
-              });
+          const QString group = nextGroup();
+          QJsonObject payload = request.payload;
+          payload.insert("_group", group);
+          payload.insert("_async", true);
+          const QStringList display = rcCallForDisplay("job/batch", payload);
+          const QStringList labels = request.labels;
+
+          postAsync("job/batch", payload, contextGuard,
+                    [callback, group, display,
+                     labels](const QJsonObject &response,
+                             const QString &error) {
+                      if (!callback) {
+                        return;
+                      }
+                      StartedJob job;
+                      job.group = group;
+                      job.displayCommand = display;
+                      job.batchLabels = labels;
+                      if (!error.isEmpty()) {
+                        job.error = error;
+                      } else if (!response.contains("jobid")) {
+                        job.error =
+                            QStringLiteral("rclone rc did not return a job id");
+                      } else {
+                        job.jobId = response.value("jobid").toInt(-1);
+                      }
+                      callback(job);
+                    });
+        });
   });
 }
 

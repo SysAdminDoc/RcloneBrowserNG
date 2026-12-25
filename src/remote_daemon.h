@@ -97,6 +97,16 @@ Request Mkdir(const QString &remote, const QString &folder);
 Request MoveTo(const QString &remote, const QString &from, const QString &to,
                bool isFolder);
 
+// Runs MoveTo's move on the saved daemon and calls back as Call() does.
+// rclone ignores a global. option in rclone.conf for a call over rc, where
+// the CLI applies it (measured on v1.76.1: a section's global.backup_dir
+// kept the replaced file in the backup and global.max_delete = 0 stopped
+// `rclone moveto`, while operations/movefile overwrote the file). So when
+// the daemon's config holds one, the move runs as an rclone command line
+// through core/command.
+void Move(const QString &remote, const QString &from, const QString &to,
+          bool isFolder, QObject *context, const Callback &callback);
+
 // operations/getfile, added in rclone 1.76.0, returns a file's contents in
 // its answer, up to this many bytes.
 inline constexpr qint64 kGetFileMaxBytes = 2097152;

@@ -42,6 +42,23 @@ void RunOnRemoteDaemon(QWidget *owner, const QString &title,
       0);
 }
 
+// The same for a rename or move, which RemoteDaemon::Move sends where a
+// global. option in the daemon's rclone.conf applies.
+void MoveOnRemoteDaemon(QWidget *owner, const QString &title,
+                        const QString &remote, const QString &from,
+                        const QString &to, bool isFolder,
+                        const std::function<void()> &done) {
+  RemoteDaemon::Move(
+      remote, from, to, isFolder, owner,
+      [owner, title, done](const QJsonObject &, const QString &error) {
+        if (!error.isEmpty()) {
+          QMessageBox::warning(owner, title, error);
+          return;
+        }
+        done();
+      });
+}
+
 QString fingerprintFromLsjson(const QByteArray &data) {
   QJsonParseError parseError;
   const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1194,10 +1211,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
       if (remoteDaemon) {
         const QPersistentModelIndex renamed(index);
-        RunOnRemoteDaemon(
-            this, "Rename",
-            RemoteDaemon::MoveTo(remote, path, targetPath,
-                                 model->isFolder(index)),
+        MoveOnRemoteDaemon(
+            this, "Rename", remote, path, targetPath, model->isFolder(index),
             [=]() {
               if (renamed.isValid()) {
                 model->rename(renamed, name);
@@ -1247,9 +1262,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     if (!name.isEmpty()) {
       if (remoteDaemon) {
         const QPersistentModelIndex moved(index);
-        RunOnRemoteDaemon(
-            this, "Move",
-            RemoteDaemon::MoveTo(remote, path, name, model->isFolder(index)),
+        MoveOnRemoteDaemon(
+            this, "Move", remote, path, name, model->isFolder(index),
             [=]() {
               if (moved.isValid()) {
                 model->refresh(moved);
@@ -3200,10 +3214,8 @@ void RemoteWidget::runMoves(const QVector<MoveStep> &steps, int at,
       return;
     }
     const MoveStep &step = steps.at(at);
-    const RemoteDaemon::Request request =
-        RemoteDaemon::MoveTo(mRemote, step.from, step.to, step.folder);
-    RemoteDaemon::Call(
-        request.endpoint, request.payload, this,
+    RemoteDaemon::Move(
+        mRemote, step.from, step.to, step.folder, this,
         [this, steps, at, finished](const QJsonObject &, const QString &error) {
           if (!error.isEmpty()) {
             QMessageBox::warning(this, "Move", error);
@@ -3211,8 +3223,7 @@ void RemoteWidget::runMoves(const QVector<MoveStep> &steps, int at,
             return;
           }
           runMoves(steps, at + 1, finished);
-        },
-        0);
+        });
     return;
   }
 

@@ -1047,6 +1047,52 @@ private slots:
     QVERIFY(!served("check-dst/sub/old0.txt"));
   }
 
+  // A pane move over a file whose remote's section names a backup folder.
+  // operations/movefile overwrote the old copy, and `rclone moveto` kept it
+  // in the backup (measured on v1.76.1), so the move runs on core/command.
+  void aMoveKeepsTheSectionsBackupFolder() {
+    if (mDaemon == nullptr) {
+      QSKIP("no daemon");
+    }
+    const QString config = QDir(mDir.path()).filePath("daemon.conf");
+    QFile file(config);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray before = file.readAll();
+    file.close();
+    auto restore = qScopeGuard([config, before] {
+      QFile again(config);
+      if (again.open(QIODevice::WriteOnly)) {
+        again.write(before);
+      }
+      RemoteDaemon::Save(RemoteDaemon::Settings());
+    });
+    QVERIFY(file.open(QIODevice::Append));
+    file.write("\n[rbbacked]\ntype = alias\nremote = " + mServed.toUtf8() +
+               "/backed\nglobal.backup_dir = " + mServed.toUtf8() +
+               "/backed-bak\n");
+    file.close();
+    // Sizes that differ, or rclone takes two files written in the same
+    // second for the same one and only deletes the source.
+    writeFile("backed/a.txt", "new content");
+    writeFile("backed/sub/a.txt", "old");
+    RemoteDaemon::Save(mRemote);
+
+    QString error = "no answer";
+    bool done = false;
+    RemoteDaemon::Move("rbbacked", "a.txt", "sub/a.txt", false, this,
+                       [&](const QJsonObject &, const QString &answer) {
+                         error = answer;
+                         done = true;
+                       });
+    QVERIFY(QTest::qWaitFor([&]() { return done; }, 60000));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(!served("backed/a.txt"));
+    QFile moved(QDir(mServed).filePath("backed/sub/a.txt"));
+    QVERIFY(moved.open(QIODevice::ReadOnly));
+    QCOMPARE(moved.readAll(), QByteArray("new content"));
+    QVERIFY2(served("backed-bak/a.txt"), "the old copy is gone");
+  }
+
   // A delete cap in a remote's own section of the daemon's rclone.conf. A
   // sync/* dry run skips it and lists every delete, and the real run goes to
   // core/command, where the cap stops it (both measured on v1.76.1). So the

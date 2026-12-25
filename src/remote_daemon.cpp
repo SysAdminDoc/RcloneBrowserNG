@@ -362,6 +362,51 @@ Request MoveTo(const QString &remote, const QString &from, const QString &to,
   return request;
 }
 
+void Move(const QString &remote, const QString &from, const QString &to,
+          bool isFolder, QObject *context, const Callback &callback) {
+  const Settings settings = Load();
+  Call(
+      settings, "config/dump", QJsonObject(), context,
+      [=](const QJsonObject &dump, const QString &dumpError) {
+        // The daemon's own variables can't be read over rc. A config that
+        // can't be read takes the route where its options still apply.
+        if (dumpError.isEmpty() &&
+            RcSyncRequest::ConfigGlobalsReason(dump, QStringList())
+                .isEmpty()) {
+          const Request request = MoveTo(remote, from, to, isFolder);
+          Call(settings, request.endpoint, request.payload, context, callback,
+               0);
+          return;
+        }
+        // What MoveTo's calls do, as the CLI says it.
+        QStringList args;
+        if (isFolder) {
+          args << QStringLiteral("move")
+               << QStringLiteral("--delete-empty-src-dirs");
+        } else {
+          args << QStringLiteral("moveto");
+        }
+        args << remote + ":" + from << remote + ":" + to;
+        RunCommand(args, context,
+                   [callback](int exitCode, const QByteArray &output) {
+                     if (!callback) {
+                       return;
+                     }
+                     QString error;
+                     if (exitCode != 0) {
+                       const QStringList lines =
+                           QString::fromUtf8(output).trimmed().split(
+                               QLatin1Char('\n'), Qt::SkipEmptyParts);
+                       error = lines.isEmpty()
+                                   ? QString("rclone exited with %1")
+                                         .arg(exitCode)
+                                   : lines.last().trimmed();
+                     }
+                     callback(QJsonObject(), error);
+                   });
+      });
+}
+
 bool SupportsGetFile(const QString &daemonVersion) {
   const QString number =
       daemonVersion.startsWith('v') ? daemonVersion.mid(1) : daemonVersion;

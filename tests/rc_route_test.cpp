@@ -1361,6 +1361,33 @@ private slots:
     QVERIFY(!QDir(root + "/sub").exists());
   }
 
+  // A section's global.max_delete = 0 stops each `rclone delete`, and
+  // job/batch deleted both files anyway (measured on v1.76.1). So the batch
+  // is refused with the reason, and the app runs one job per item.
+  void aBatchIsRefusedWhenTheConfigSetsAGlobalOption() {
+    const QString root = makeTree("batch-global");
+    const QString configPath = QDir(mDir.path()).filePath("batch-global.conf");
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    config.write("[local]\ntype = alias\nremote = " + mDir.path().toUtf8() +
+                 "\n[bk]\ntype = alias\nremote = " + root.toUtf8() +
+                 "\nglobal.max_delete = 0\n");
+    config.close();
+    struct Restore {
+      QString fixture;
+      ~Restore() { SetRcloneConf(fixture); }
+    } restore{mConfigPath};
+    SetRcloneConf(configPath);
+
+    RcloneRcEngine engine;
+    RcloneRcEngine::StartedJob started;
+    runDeleteBatch(engine, "batch-global", QStringList(), &started);
+    QCOMPARE(started.jobId, -1);
+    QVERIFY2(started.error.contains("bk") && started.error.contains("global."),
+             qPrintable(started.error));
+    QCOMPARE(filesUnder(root).size(), 4);
+  }
+
   // The default options ride along in the batch's _config. rclone ignores a
   // _config key it doesn't know without an error, so only deleting nothing
   // under --dry-run shows the option really arrived.
