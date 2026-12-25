@@ -45,6 +45,8 @@ BackendFeatures BackendFeatures::fromJson(const QByteArray &json) {
       jsonBool(features, "ServerSideAcrossConfigs", false);
   f.canHaveEmptyDirectories =
       jsonBool(features, "CanHaveEmptyDirectories", true);
+  f.readMetadata = jsonBool(features, "ReadMetadata", false);
+  f.writeMetadata = jsonBool(features, "WriteMetadata", false);
 
   return f;
 }

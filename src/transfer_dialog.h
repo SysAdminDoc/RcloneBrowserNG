@@ -93,6 +93,13 @@ private:
   std::unique_ptr<EfficiencyControls> mEfficiency;
   // Marks a time or data limit rclone would refuse and shows its tab.
   bool checkEfficiency();
+  // Offers --metadata only when the source backend reads metadata and the
+  // destination writes it, as rclone reports them.
+  QCheckBox *mPreserveMetadata = nullptr;
+  void refreshMetadataOption();
+  // The two backends the last metadata check asked about, so an answer that
+  // arrives after the paths changed is dropped.
+  QString mMetadataProbe;
 
   bool mIsDownload;
   bool mDryRun = false;

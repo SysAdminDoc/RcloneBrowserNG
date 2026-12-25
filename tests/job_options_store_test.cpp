@@ -350,6 +350,38 @@ private slots:
     ClearJobOptionsList(&before.tasks);
   }
 
+  void preserveMetadataIsSavedAndBecomesTheMetadataFlag() {
+    QList<JobOptions *> tasks{makeTask()};
+    tasks.first()->preserveMetadata = true;
+    QByteArray bytes;
+    QBuffer out(&bytes);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY2(WriteJobOptionsStoreJson(&out, tasks, &error), qPrintable(error));
+    out.close();
+    QBuffer in(&bytes);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult loaded = ReadJobOptionsStoreJson(&in);
+    const auto cleanup = qScopeGuard([&]() {
+      ClearJobOptionsList(&loaded.tasks);
+      ClearJobOptionsList(&tasks);
+    });
+    QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+    QVERIFY(loaded.tasks.first()->preserveMetadata);
+    QVERIFY(loaded.tasks.first()->getOptions().contains("--metadata"));
+
+    // A task saved before the option existed copies the way it always did.
+    QByteArray old = R"({"version":1,"tasks":[{"description":"old",
+        "jobType":1,"operation":0,"source":"C:/a","dest":"r:b"}]})";
+    QBuffer oldIn(&old);
+    QVERIFY(oldIn.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult before = ReadJobOptionsStoreJson(&oldIn);
+    QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+    QVERIFY(!before.tasks.first()->preserveMetadata);
+    QVERIFY(!before.tasks.first()->getOptions().contains("--metadata"));
+    ClearJobOptionsList(&before.tasks);
+  }
+
   void snapshotOnlyForReadOnlySources() {
     JobOptions jo(false);
     jo.vssSnapshot = true;

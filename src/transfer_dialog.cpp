@@ -264,6 +264,18 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
   QObject::connect(ui.textDest, &QLineEdit::textChanged, this,
                    &TransferDialog::refreshServerSideOption);
 
+  // Named, so the last choice is kept like the server-side one.
+  mPreserveMetadata = new QCheckBox("Preserve metadata", this);
+  mPreserveMetadata->setObjectName("checkMetadata");
+  mPreserveMetadata->setAccessibleName("Preserve metadata");
+  mPreserveMetadata->setEnabled(false);
+  ui.gridLayout_6->addWidget(mPreserveMetadata, 13, 0, 1, 3);
+  QObject::connect(ui.textSource, &QLineEdit::textChanged, this,
+                   &TransferDialog::refreshMetadataOption);
+  QObject::connect(ui.textDest, &QLineEdit::textChanged, this,
+                   &TransferDialog::refreshMetadataOption);
+  refreshMetadataOption();
+
   auto *presetCombo = ui.cbPreset;
   presetCombo->addItem("Custom");
   presetCombo->addItem("Default (4 transfers, 8 checkers)");
@@ -654,8 +666,8 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     form->addRow("Partial suffix:", e.partialSuffix);
     form->addRow(e.inplace);
     ui.gridLayout_6->removeItem(ui.verticalSpacer_4);
-    ui.gridLayout_6->addWidget(group, 13, 0, 1, 5);
-    ui.gridLayout_6->addItem(ui.verticalSpacer_4, 14, 4);
+    ui.gridLayout_6->addWidget(group, 14, 0, 1, 5);
+    ui.gridLayout_6->addItem(ui.verticalSpacer_4, 15, 4);
 
     const auto refresh = [this]() {
       EfficiencyControls &c = *mEfficiency;
@@ -1608,6 +1620,27 @@ QString RemoteNameOf(const QString &path) {
 #endif
   return trimmed.left(colon);
 }
+
+// The backend `rclone backend features` is asked about for a path: the
+// remote's name, an on-the-fly ":type,option=value" backend, or ":local".
+QString MetadataBackendOf(const QString &path) {
+  const QString trimmed = path.trimmed();
+  if (trimmed.startsWith(QChar(':'))) {
+    const qsizetype end = trimmed.indexOf(QChar(':'), 1);
+    return end > 1 ? trimmed.left(end) : QStringLiteral(":local");
+  }
+  const QString remote = RemoteNameOf(trimmed);
+  return remote.isEmpty() ? QStringLiteral(":local") : remote;
+}
+
+QString MetadataBackendLabel(const QString &backend) {
+  return backend == QLatin1String(":local") ? QStringLiteral("The local disk")
+                                            : backend;
+}
+
+// Backends with a features query on the way, so typing more of a path
+// doesn't start another rclone for the same one.
+QSet<QString> gMetadataProbes;
 } // namespace
 
 void TransferDialog::refreshServerSideOption() {
@@ -1691,6 +1724,71 @@ void TransferDialog::startRemoteTypesProbe() {
   args << "listremotes" << GetRcloneConf() << "--json"
        << "--ask-password=false";
   probe->start(GetRclone(), args, QIODevice::ReadOnly);
+}
+
+void TransferDialog::refreshMetadataOption() {
+  const QString what = "Copies permissions, owner and extra timestamps with "
+                       "each file (rclone --metadata).";
+  const QString source = ui.textSource->text().trimmed();
+  const QString dest = ui.textDest->text().trimmed();
+  if (source.isEmpty() || dest.isEmpty()) {
+    mMetadataProbe.clear();
+    mPreserveMetadata->setEnabled(false);
+    mPreserveMetadata->setToolTip(what +
+                                  " Pick a source and destination first.");
+    return;
+  }
+
+  const QString from = MetadataBackendOf(source);
+  const QString to = MetadataBackendOf(dest);
+  const QString probe = from + QChar('\n') + to;
+  mMetadataProbe = probe;
+  BackendFeatureCache &cache = BackendFeatureCache::instance();
+  if (!cache.has(from) || !cache.has(to)) {
+    // Disabled while rclone is asked, but a tick from a saved task stays.
+    mPreserveMetadata->setEnabled(false);
+    mPreserveMetadata->setToolTip(what +
+                                  " Checking whether both ends support it.");
+    const QPointer<TransferDialog> dialog(this);
+    for (const QString &backend : {from, to}) {
+      if (cache.has(backend) || gMetadataProbes.contains(backend)) {
+        continue;
+      }
+      gMetadataProbes.insert(backend);
+      BackendFeatureCache::queryAsync(
+          backend, [dialog, backend](const BackendFeatures &) {
+            gMetadataProbes.remove(backend);
+            if (dialog) {
+              dialog->refreshMetadataOption();
+            }
+          });
+    }
+    return;
+  }
+
+  const BackendFeatures reads = cache.get(from);
+  const BackendFeatures writes = cache.get(to);
+  if (!reads.queried || !writes.queried) {
+    mPreserveMetadata->setEnabled(false);
+    mPreserveMetadata->setToolTip(
+        what + QString(" rclone couldn't say whether %1 supports it.")
+                   .arg(MetadataBackendLabel(reads.queried ? to : from)));
+    return;
+  }
+  QString missing;
+  if (!reads.readMetadata) {
+    missing = QString(" %1 can't read metadata.").arg(MetadataBackendLabel(from));
+  } else if (!writes.writeMetadata) {
+    missing = QString(" %1 can't write metadata.").arg(MetadataBackendLabel(to));
+  }
+  if (!missing.isEmpty()) {
+    mPreserveMetadata->setChecked(false);
+    mPreserveMetadata->setEnabled(false);
+    mPreserveMetadata->setToolTip(what + missing);
+    return;
+  }
+  mPreserveMetadata->setEnabled(true);
+  mPreserveMetadata->setToolTip(what + " Both ends support it.");
 }
 
 void TransferDialog::refreshExcludeExplanation() {
@@ -1964,6 +2062,7 @@ JobOptions *TransferDialog::getJobOptions() {
   // user edits a path afterwards.
   mJobOptions->serverSideAcrossConfigs =
       mServerSideOffered && ui.checkServerSide->isChecked();
+  mJobOptions->preserveMetadata = mPreserveMetadata->isChecked();
 
   mJobOptions->excluded = ui.textExclude->toPlainText().trimmed();
   mJobOptions->extra = ui.textExtra->text().trimmed();
@@ -2067,6 +2166,8 @@ void TransferDialog::putJobOptions() {
   ui.checkDeleteExcluded->setChecked(mJobOptions->deleteExcluded);
   ui.checkServerSide->setChecked(mJobOptions->serverSideAcrossConfigs);
   refreshServerSideOption();
+  mPreserveMetadata->setChecked(mJobOptions->preserveMetadata);
+  refreshMetadataOption();
 
   ui.textExclude->setPlainText(mJobOptions->excluded);
   ui.textExtra->setText(mJobOptions->extra);

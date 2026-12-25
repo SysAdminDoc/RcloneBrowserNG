@@ -481,6 +481,7 @@ QJsonObject jobOptionsToJson(const JobOptions &jo) {
   obj["cutoffMode"] = jo.cutoffMode;
   obj["partialSuffix"] = jo.partialSuffix;
   obj["inplace"] = jo.inplace;
+  obj["preserveMetadata"] = jo.preserveMetadata;
   return obj;
 }
 
@@ -559,6 +560,7 @@ JobOptions *jobOptionsFromJson(const QJsonObject &obj) {
   jo->cutoffMode = obj["cutoffMode"].toString().trimmed();
   jo->partialSuffix = obj["partialSuffix"].toString().trimmed();
   jo->inplace = obj["inplace"].toBool(false);
+  jo->preserveMetadata = obj["preserveMetadata"].toBool(false);
   return jo;
 }
 } // namespace

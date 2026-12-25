@@ -449,6 +449,10 @@ QStringList JobOptions::buildOptions(bool withGlobalLimit) const {
     list << "--partial-suffix" << partialSuffix;
   }
 
+  if (preserveMetadata) {
+    list << "--metadata";
+  }
+
   if (!excluded.isEmpty()) {
     for (const auto &line : excluded.split('\n')) {
       QString trimmed = line.trimmed();

@@ -93,6 +93,10 @@ public:
   QString cutoffMode;
   QString partialSuffix; // --partial-suffix, unused with --inplace
   bool inplace = false;  // --inplace
+  // --metadata: carry permissions, owner and extra timestamps across on
+  // backends that read and write them. The dialog offers it only when both
+  // ends say they can.
+  bool preserveMetadata = false;
 
   // Copy and Sync only read the source. Move deletes from it and Bisync
   // writes to it, and a snapshot can't be changed.

@@ -13,6 +13,10 @@ struct BackendFeatures {
   bool cleanUp = false;
   bool serverSideAcrossConfigs = false;
   bool canHaveEmptyDirectories = true;
+  // What --metadata needs: the source reads metadata, the destination
+  // writes it. rclone reports both per backend.
+  bool readMetadata = false;
+  bool writeMetadata = false;
   bool trashSupported = false;
   QString trashFlag;
 

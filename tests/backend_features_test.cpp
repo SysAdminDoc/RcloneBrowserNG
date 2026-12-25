@@ -150,6 +150,42 @@ private slots:
     QVERIFY(QFile::exists(dir.filePath("target/keep.txt")));
   }
 
+  // "Preserve metadata" is offered from these two fields, so they have to
+  // come out of what rclone really prints: the local disk reads and writes
+  // metadata, the memory backend does neither.
+  void metadataSupportIsReadFromRclone() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString config = dir.filePath("rclone.conf");
+    {
+      QFile file(config);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    const auto featuresOf = [&](const QString &backend) {
+      QProcess process;
+      process.start(rclone, {"--config", config, "backend", "features",
+                             backend + ":"});
+      if (!process.waitForFinished(60000)) {
+        process.kill();
+        return BackendFeatures();
+      }
+      return BackendFeatures::fromJson(process.readAllStandardOutput());
+    };
+
+    const BackendFeatures local = featuresOf(":local");
+    QVERIFY(local.queried);
+    QVERIFY(local.readMetadata);
+    QVERIFY(local.writeMetadata);
+    const BackendFeatures memory = featuresOf(":memory");
+    QVERIFY(memory.queried);
+    QVERIFY(!memory.readMetadata);
+    QVERIFY(!memory.writeMetadata);
+  }
+
   void cachePutGetRoundTrip() {
     BackendFeatures f;
     f.queried = true;
