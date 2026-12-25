@@ -41,6 +41,7 @@
 #include "schedule_dialog.h"
 #include "vss_snapshot.h"
 #include "winfsp_floor.h"
+#include "drive_client_id.h"
 #ifdef Q_OS_MACOS
 #include "osx_helper.h"
 #endif
@@ -480,11 +481,20 @@ MainWindow::MainWindow(bool initializeRuntime)
   mRemotesHiddenNotice->hide();
   QObject::connect(mRemotesHiddenNotice, &QLabel::linkActivated, this,
                    [this](const QString &) { showHiddenRemotes(); });
+  mDriveClientIdNotice = new QLabel(this);
+  mDriveClientIdNotice->setObjectName("driveClientIdNotice");
+  mDriveClientIdNotice->setWordWrap(true);
+  mDriveClientIdNotice->setTextFormat(Qt::RichText);
+  mDriveClientIdNotice->setTextInteractionFlags(Qt::TextBrowserInteraction);
+  mDriveClientIdNotice->setOpenExternalLinks(true);
+  UiPolish::SetMuted(mDriveClientIdNotice);
+  mDriveClientIdNotice->hide();
   if (auto *layout =
           qobject_cast<QVBoxLayout *>(ui.remotes->parentWidget()->layout())) {
     layout->insertWidget(0, remotesTools);
     layout->insertWidget(1, mRemotesEmptyState);
     layout->insertWidget(2, mRemotesHiddenNotice);
+    layout->insertWidget(3, mDriveClientIdNotice);
   }
   ui.remotes->setUniformItemSizes(true);
   ui.remotes->setTextElideMode(Qt::ElideMiddle);
@@ -3641,6 +3651,11 @@ void MainWindow::showHiddenRemotes() {
   mHiddenByUser = 0;
   updateRemotesHiddenNotice();
   refreshRemoteGroupsVisibility();
+void MainWindow::updateDriveClientIdNotice(const QJsonObject &dump) {
+  const QString text =
+      DriveClientId::Notice(DriveClientId::RemotesOnSharedId(dump));
+  mDriveClientIdNotice->setText(text);
+  mDriveClientIdNotice->setVisible(!text.isEmpty());
 }
 
 void MainWindow::showTasksEmptyState(const QString &title,
@@ -3755,11 +3770,12 @@ void MainWindow::rcloneListRemotes() {
   mHiddenCryptBackends = 0;
   mHiddenByUser = 0;
   updateRemotesHiddenNotice();
+  updateDriveClientIdNotice(QJsonObject());
   if (RemoteDaemon::IsEnabled()) {
     showRemotesEmptyState("Loading remotes",
                           "Reading remotes from the remote rclone...");
     // config/dump names every remote and its type, and it carries what the
-    // crypt check needs too, so one call does both.
+    // crypt and Google Drive checks need too, so one call does it all.
     RemoteDaemon::Call(
         "config/dump", QJsonObject(), this,
         [this](const QJsonObject &dump, const QString &error) {
@@ -3773,6 +3789,7 @@ void MainWindow::rcloneListRemotes() {
           if (shouldHideCryptBackends()) {
             hideCryptBackends(dump);
           }
+          updateDriveClientIdNotice(dump);
         });
     return;
   }
@@ -3809,13 +3826,19 @@ void MainWindow::rcloneListRemotes() {
           // to bring it back, is what produced the "only 8 of my 15 remotes
           // are listed" report; the crypt backends stay visible unless asked
           // for.
-          if (shouldHideCryptBackends()) {
+          const bool hideCrypt = shouldHideCryptBackends();
+          const bool hasDrive =
+              std::any_of(parsed.cbegin(), parsed.cend(),
+                          [](const RemoteListParser::Remote &remote) {
+                            return remote.type == QLatin1String("drive");
+                          });
+          if (hideCrypt || hasDrive) {
             auto *dump = new QProcess(this);
             QObject::connect(
                 dump,
                 static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
                     &QProcess::finished),
-                this, [this, dump](int code, QProcess::ExitStatus) {
+                this, [this, dump, hideCrypt](int code, QProcess::ExitStatus) {
                   dump->deleteLater();
                   if (code != 0)
                     return;
@@ -3823,7 +3846,10 @@ void MainWindow::rcloneListRemotes() {
                       QJsonDocument::fromJson(dump->readAllStandardOutput());
                   if (!doc.isObject())
                     return;
-                  hideCryptBackends(doc.object());
+                  if (hideCrypt) {
+                    hideCryptBackends(doc.object());
+                  }
+                  updateDriveClientIdNotice(doc.object());
                 });
             UseRclonePassword(dump);
             dump->start(GetRclone(),

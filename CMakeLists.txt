@@ -115,6 +115,14 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME winfsp_floor_test COMMAND winfsp_floor_test)
 
+  add_executable(drive_client_id_test
+    tests/drive_client_id_test.cpp
+    src/drive_client_id.cpp
+  )
+  target_include_directories(drive_client_id_test PRIVATE src)
+  target_link_libraries(drive_client_id_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME drive_client_id_test COMMAND drive_client_id_test)
+
   add_executable(selection_arguments_test
     tests/selection_arguments_test.cpp
     src/selection_arguments.cpp
@@ -679,6 +687,7 @@ if(BUILD_TESTING)
     src/task_notify.cpp
     src/rclone_security_floor.cpp
     src/winfsp_floor.cpp
+    src/drive_client_id.cpp
     src/rc_job_result.cpp
     src/rc_job_widget.cpp
     src/adaptive_bandwidth.cpp

@@ -138,6 +138,7 @@ private:
   QLabel *mRemotesHiddenNotice = nullptr;
   int mHiddenCryptBackends = 0;
   int mHiddenByUser = 0;
+  QLabel *mDriveClientIdNotice = nullptr;
   bool mListRemotesJson = false;
   QLineEdit *mTasksFilter = nullptr;
   QLabel *mTasksEmptyState = nullptr;
@@ -214,6 +215,7 @@ private:
   void refreshRemoteGroupsVisibility();
   // As tiles, headings span the row. True when a size changed.
   bool sizeRemoteGroupHeadings();
+  void updateDriveClientIdNotice(const QJsonObject &dump);
   // The engine, made on first use and pointed at the remote rclone when one
   // is set in Preferences.
   RcloneRcEngine *rcEngine();

@@ -100,6 +100,7 @@ set(SOURCE
   task_notify.cpp
   rclone_security_floor.cpp
   winfsp_floor.cpp
+  drive_client_id.cpp
   selection_arguments.cpp
   sync_preview.cpp
   dry_run_check.cpp
@@ -169,6 +170,7 @@ set(OTHER
   big_uint.h
   pgp_clearsign.h
   winfsp_floor.h
+  drive_client_id.h
   remote_daemon.h
   remote_preview.h
   rc_certificate.h

@@ -962,6 +962,86 @@ private slots:
   // With a remote rclone set in Preferences, the window lists and browses
   // that rclone's remotes, not the ones in the local config, and turns off
   // the setup buttons that would edit this computer's config instead.
+  void driveRemotesOnTheSharedClientIdAreNamed_data() {
+    QTest::addColumn<bool>("onDaemon");
+    QTest::newRow("local") << false;
+    QTest::newRow("remote daemon") << true;
+  }
+
+  void driveRemotesOnTheSharedClientIdAreNamed() {
+    QFETCH(bool, onDaemon);
+    setHideCryptBackends(false);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = QDir(dir.path()).filePath("drive.conf");
+    QFile config(path);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    config.write("[gshared]\ntype = drive\nscope = drive\n\n"
+                 "[gmine]\ntype = drive\nclient_id = 1.example\n"
+                 "client_secret = hush\n\n"
+                 "[grobot]\ntype = drive\nservice_account_file = sa.json\n");
+    config.close();
+
+    QProcess daemon;
+    if (onDaemon) {
+      QTcpServer probe;
+      QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+      const quint16 port = probe.serverPort();
+      probe.close();
+#if defined(Q_OS_WIN32)
+      daemon.setCreateProcessArgumentsModifier(
+          [](QProcess::CreateProcessArguments *args) {
+            args->flags |= CREATE_NO_WINDOW;
+          });
+#endif
+      daemon.start(mRclone, {"rcd", "--config", path, "--rc-addr",
+                             QString("127.0.0.1:%1").arg(port), "--rc-user",
+                             "far", "--rc-pass", "far pass"});
+      QVERIFY(daemon.waitForStarted(10000));
+      RemoteDaemon::Settings remote;
+      remote.enabled = true;
+      remote.url = QString("http://127.0.0.1:%1").arg(port);
+      remote.user = "far";
+      remote.password = "far pass";
+      RemoteDaemon::Save(remote);
+    } else {
+      switchToConfig(path);
+    }
+    auto restore = qScopeGuard([&]() {
+      RemoteDaemon::Save(RemoteDaemon::Settings());
+      switchToConfig(mConfigPath);
+      if (onDaemon) {
+        daemon.kill();
+        daemon.waitForFinished(5000);
+      }
+    });
+    if (onDaemon) {
+      auto up = std::make_shared<bool>(false);
+      auto answers = [this, up]() {
+        RemoteDaemon::Call("rc/noopauth", QJsonObject(), this,
+                           [up](const QJsonObject &, const QString &error) {
+                             *up = *up || error.isEmpty();
+                           });
+        return *up;
+      };
+      QTRY_VERIFY_WITH_TIMEOUT(answers(), 120000);
+    }
+
+    MainWindow window(true);
+    auto *remotes = window.findChild<QListWidget *>("remotes");
+    auto *notice = window.findChild<QLabel *>("driveClientIdNotice");
+    QVERIFY(remotes != nullptr);
+    QVERIFY(notice != nullptr);
+    QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 3, 120000);
+    QTRY_VERIFY_WITH_TIMEOUT(!notice->isHidden(), 60000);
+    QVERIFY2(notice->text().contains("gshared"), qPrintable(notice->text()));
+    QVERIFY2(notice->text().contains(
+                 "https://rclone.org/drive/#making-your-own-client-id"),
+             qPrintable(notice->text()));
+    QVERIFY(!notice->text().contains("gmine"));
+    QVERIFY(!notice->text().contains("grobot"));
+  }
+
   void remoteDaemonModeBrowsesTheOtherRclone() {
     setHideCryptBackends(false);
     QTemporaryDir farDir;
