@@ -501,3 +501,230 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 - P2 "Warm and inspect the VFS cache on active mounts": its evidence line ("use no rc endpoints") is out of date. `MountWidget::confirmNoPendingVfsUploads` (`src/mount_widget.cpp:279`) already posts `vfs/queue` (:320) and `vfs/stats` (:337) before unmounting a Windows mount. What's still missing is the live display and `vfs/refresh`. RaiDrive 2026.10.49 lists files waiting to upload at the top of its monitor, and rclone#10445 asks rclone for upload progress on mounts.
 - P2 "Add Windows network-drive mount controls": Rclone Manager v0.3.7 (2026-11-27) offers mount targets shown as "Automatic · X:".
 - P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).
+
+## Research-Driven Additions (2026-12-25)
+
+Added 2026-12-25 from a read of every open issue and pull request on the classic tracker (kapitainsky/RcloneBrowser, 129 issues and 10 pull requests) against this code. Items above this section are unchanged. "Verified" means the cited code was read at the lines named. "Code reading" means the behaviour follows from the code and wasn't reproduced in a running build. Line numbers are from 864b125.
+
+### P1
+
+- [ ] P1 — Quote copied and exported rclone commands for the shell they go to
+  Why: a path or pattern with a shell character and no space is written bare, so a copied or exported command can run against a different folder than the one the app used. An exported Sync to `remote:R&D` reaches `sh` as `remote:R`.
+  Evidence (Verified): kapitainsky#226 ("Command copied to clipboard not working", a Windows path ending in a backslash swallows its closing quote), kapitainsky#176 (asks for the button to escape `--exclude /R&D/`), kapitainsky#123 and kapitainsky#194 (the command is wanted for cron and for mounts). Quoting happens only when an argument holds a space or a double quote, in four copies of one loop: `src/main_window.cpp:1376`, `src/job_widget.cpp:172`, `src/rc_job_widget.cpp:96`, `src/mount_widget.cpp:72`. The script export (`src/main_window.cpp:1424-1442`) has the same rule for `.bat`, `.sh` and `.ps1`.
+  Touches: `src/utils.{h,cpp}` (one quoting function each for sh, cmd and PowerShell), `src/main_window.cpp`, `src/job_widget.cpp`, `src/rc_job_widget.cpp`, `src/mount_widget.cpp`, a new test in `tests/`
+  Acceptance: for the arguments `remote:R&D`, `*.tmp`, `a$b`, `50%`, `it's`, a path ending in a backslash and one with a double quote, each exported `.sh`, `.bat` and `.ps1` starts a stub program that receives exactly those arguments, with the stub in a folder whose name holds a space. The four copy buttons use the same functions.
+  Complexity: M
+
+- [ ] P1 — Give each mount its own mount point, preset and flags
+  Why: every auto-mount remote is started on the one mount point that was last used by hand, so two of them collide, and a remount can pick up the flags last chosen for a different remote.
+  Evidence (Verified): kapitainsky#215 ("remember last used mountpoint"), kapitainsky#185 (two mounts of one remote, flags wanted on one), kapitainsky#60 and kapitainsky#52 (auto-mount chosen remotes with their own options), kapitainsky#250. `Settings/lastMountPoint` is a single value, read for every auto-mount remote at `src/main_window.cpp:3453` and written at `src/remote_widget.cpp:1393`. The preset, read-only setting and flags are saved the same way.
+  Touches: `src/mount_options.{h,cpp}`, `src/main_window.cpp`, `src/remote_widget.cpp`, `tests/mount_backend_test.cpp`
+  Acceptance: remote A mounted at X: read-only and remote B at Y: writable, both set to auto-mount, come back at X: read-only and Y: writable after a restart. Mounting C by hand at Z: changes neither. Two folders of one remote keep their own flags. A remote with nothing saved starts from the current global values. Two remotes saved to one mount point show an error naming both and the second isn't started.
+  Complexity: M
+
+- [ ] P1 — Open bookmarks at their saved folder and let the Path field open any path
+  Why: a bookmark to a deep folder opens the top of the remote under the bookmark's name, files dropped on that tab go to a path that doesn't exist, and a folder the tree hasn't loaded can't be reached by typing it.
+  Evidence (Verified): kapitainsky#153 (an SFTP remote can't get above the login folder), kapitainsky#157, kapitainsky#16 and kapitainsky#148 (type or paste a path). The bookmark action drops the path (`SplitRemoteTarget(bm, &remoteName, nullptr)`, `src/main_window.cpp:1756`) and titles the tab with the whole bookmark, and a drop on a tab builds its destination from the tab title plus `:` (`src/main_window.cpp:3671-3679`). The Path field answers "Path not loaded" for anything the tree hasn't listed (`src/remote_widget.cpp:778`).
+  Touches: `src/main_window.cpp`, `src/remote_widget.{h,cpp}`, `src/item_model.{h,cpp}`, `src/remote_path.{h,cpp}`, `tests/remote_path_test.cpp`
+  Acceptance: clicking a bookmark for `remote:a/b/c` opens a tab showing the contents of `a/b/c`, and files dropped on it land there. Typing an unloaded path and pressing Enter lists only what's needed to reach it, or shows rclone's error and keeps the text. Typing `/etc` on an SFTP remote lists `remote:/etc`. A folder named "x " (with the trailing space) opens when typed that way.
+  Complexity: M
+
+### P2
+
+- [ ] P2 — Show no size for files whose size rclone doesn't know
+  Why: rclone reports Google Docs with a size of -1, and the app turns that into about 16 exabytes, which also sorts every Doc as the largest file.
+  Evidence (Verified): kapitainsky#140. `entry.size = static_cast<quint64>(object.value("Size").toDouble())` at `src/lsjson_parser.cpp:80`. The same cast is in the list export and the cross-remote search (code reading).
+  Touches: `src/lsjson_parser.{h,cpp}`, `src/item_model.cpp`, `src/export_list_writer.cpp`, `src/cross_remote_search.cpp`, `src/remote_widget.cpp`, `tests/export_list_writer_test.cpp`
+  Acceptance: an lsjson entry with `"Size":-1` shows an empty Size cell in the tree and in search, sorts below a 0-byte file, reads "Unknown" in Properties and is blank in an exported list.
+  Complexity: S
+
+- [ ] P2 — Keep the job card working when a task's options hold `--log-file`
+  Why: with that flag rclone sends its log to the file and nothing to the app, so size, speed, time left, errors and output stay empty for the whole run.
+  Evidence: kapitainsky#142 ("Size, Bandwidth and Remaining Time always empty when using --log-file option"). Nothing in `src/` handles the flag (a search for `log-file` in `src/*.cpp` finds no line). The existing P3 "Read a core/command child's exit code when the task logs to its own file" covers the exit code only.
+  Touches: `src/job_options.{h,cpp}`, `src/job_widget.cpp`, `src/main_window.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: a Copy with `--log-file C:\logs\a b.txt`, written as two words or with `=`, on a task or in the default options, shows live bytes, speed and errors, and the file gains the same log lines, appended to what was there. A file that can't be opened puts one line on the card and the transfer still runs.
+  Complexity: M
+
+- [ ] P2 — Honor `--password-command` from the default rclone options when loading remotes
+  Why: someone with their own password command in the default options is still asked for the config password at every start.
+  Evidence (Code reading): kapitainsky#79. The remotes are listed with the arguments from `GetRcloneConf()` only, which adds `--password-command` for the OS credential store (`src/utils.cpp:391`) and never reads the default options.
+  Touches: `src/utils.cpp` (`GetRcloneConf`), `src/main_window.cpp`, `src/transfer_dialog.cpp`, a test in `tests/`
+  Acceptance: with an encrypted config, "Use OS credential manager" off and `--password-command` in the default options, remotes load with no password prompt. When the credential manager box is on, its command is the only one passed.
+  Complexity: S
+
+- [ ] P2 — Say why the rclone config window didn't open, and use the right flag for `$TERMINAL`
+  Why: when the terminal fails to start, or rclone exits with an error inside it, the Config button does nothing the user can see.
+  Evidence (Code reading): kapitainsky#239 ("Configure doesn't work", Windows 11), kapitainsky#104 (the window vanished, the cause was an unreadable rclone.conf), kapitainsky#163 and kapitainsky#172. `startDetachedTerminalCommand` (`src/main_window.cpp`) connects only `finished` and acts on exit code 0, and a terminal named by `$TERMINAL` always gets `-e` whatever the table below it says for that terminal.
+  Touches: `src/main_window.cpp`, a test in `tests/` for the argument table
+  Acceptance: with the rclone path pointing at a missing file, Config shows an error naming the program and the reason. With an unreadable rclone.conf the window stays open showing rclone's error until Enter is pressed. `TERMINAL=gnome-terminal` or `TERMINAL=/usr/bin/kitty` gets its flag from the same table as the built-in list.
+  Complexity: M
+
+- [ ] P2 — Let a saved task's source and destination be edited
+  Why: after a folder is renamed or moved, the task has to be built again from nothing.
+  Evidence (Verified): kapitainsky#143, kapitainsky#87 ("allow editing of source & destination for saved tasks"), kapitainsky#139. The transfer dialog hides the choosers and disables both fields in edit mode, with the comment "changing the dest or src seems to have problems so we will not allow it" (`src/transfer_dialog.cpp:1003`).
+  Touches: `src/transfer_dialog.cpp`, `src/main_window.cpp` (`editSelectedTask`), `tests/job_options_store_test.cpp`
+  Acceptance: changing either path, the remote name included, saves under the same task id, so its schedule, watch folder and history link stay. The next run and "Copy Command" use the new paths.
+  Complexity: M
+
+- [ ] P2 — Duplicate a saved task
+  Why: a second task that differs in one field needs every option set by hand again.
+  Evidence (Code reading): kapitainsky#143 ("copy that work to another task"), kapitainsky#139 ("clone tasks"). The task menu has no Duplicate entry.
+  Touches: `src/main_window.cpp`, `src/list_of_job_options.cpp`, `src/job_options.{h,cpp}`, `tests/job_options_store_test.cpp`
+  Acceptance: "Duplicate" in the task menu adds "<name> (copy)" right after the original with every option equal and a new id, selects it, and gives it no system schedule and no active folder watch.
+  Complexity: S
+
+- [ ] P2 — Upload several files and folders from one transfer dialog
+  Why: the file chooser takes one file, and dropping ten files opens ten dialogs in a row.
+  Evidence (Verified): kapitainsky#42 ("Select multiple files in file upload/download mode") and kapitainsky#121. `QFileDialog::getOpenFileName` at `src/transfer_dialog.cpp:877`. Downloads already take a selection through `src/selection_arguments.cpp`.
+  Touches: `src/transfer_dialog.{h,cpp}`, `src/item_model.{h,cpp}`, `src/remote_widget.cpp`, `src/selection_arguments.cpp`, `tests/selection_arguments_test.cpp`
+  Acceptance: dropping two files and a folder from one local folder opens one dialog that lists three items and starts one job that uploads exactly those three. The file chooser accepts a multiple selection.
+  Complexity: M
+
+- [ ] P2 — Share the status bar Limit across all running transfers
+  Why: the Limit is handed to each job separately, so three uploads at a limit of 5M use 15M.
+  Evidence (Verified): kapitainsky#116 ("Global upload limit"). `GetGlobalBandwidthLimit()` is added to each job's own arguments (`src/job_options.cpp:341-346`). Goes with the existing P2 "Keep live progress for a job with its own speed limit".
+  Touches: `src/job_options.cpp`, `src/rc_sync_request.cpp`, `src/rclone_rc_engine.{h,cpp}`, `src/main_window.cpp`, `tests/rc_route_test.cpp`
+  Acceptance: with the Limit at 1M and no per-task limit, three local copies running together move 1 MiB/s in total, within 10 percent over 30 seconds. Changing the Limit applies to the running ones within 5 seconds. A task with its own limit keeps it.
+  Complexity: M
+
+- [ ] P2 — Catch exclude patterns typed with quotes around them
+  Why: a pattern copied from rclone's docs with its quotes matches nothing, so the files it names get uploaded with no warning.
+  Evidence (Code reading): kapitainsky#179 ("The exclude option is never being applied to transfers"). Each exclude line goes to `--exclude` as typed (`src/job_options.cpp`).
+  Touches: `src/job_options.cpp`, `src/filter_pattern.cpp`, `src/transfer_dialog.cpp`, `src/preferences_dialog.cpp`, `tests/filter_pattern_test.cpp`
+  Acceptance: a line wrapped in matching quotes shows "quotes are part of this pattern" under the editor with a button that removes them. After pressing it `"._*"` excludes `._foo` in a dry run. The default excludes in Preferences get the same check.
+  Complexity: S
+
+- [ ] P2 — Delete only the selected Google Drive duplicate
+  Why: two files can share a name on Google Drive, and deleting one row removes both while the other row stays on screen.
+  Evidence (Code reading): kapitainsky#238 ("Duplicates on Google Drive are silently both deleted"). The app warns first, then deletes by path, and the object ID rclone lists isn't kept.
+  Touches: `src/lsjson_parser.{h,cpp}`, `src/item_model.{h,cpp}`, `src/remote_widget.cpp`, `tests/remote_path_test.cpp`
+  Acceptance: with two files of the same name in one folder, deleting one leaves the other in place, and the view matches a fresh listing. `rclone backend moveid` to a unique name followed by `deletefile` is a candidate route that hasn't been tried on an account.
+  Complexity: M
+
+- [ ] P2 — Add Cancel to the New Folder, Rename and Move progress windows
+  Why: when rclone stalls, the window blocks the app and its only button is greyed out.
+  Evidence (Code reading): kapitainsky#220 ("'Create folder in' (1) confuses, (2) hangs"). `src/progress_dialog.ui` keeps Close disabled until rclone exits, and the windows are modal.
+  Touches: `src/progress_dialog.{h,cpp,ui}`, `src/remote_widget.cpp`, `tests/interface_polish_test.cpp`
+  Acceptance: while rclone runs the button reads Cancel and is enabled. Pressing it ends that rclone process within 5 seconds, the window reads "Cancelled", and the folder listing refreshes.
+  Complexity: S
+
+- [ ] P2 — Hold a running job card's height steady as files come and go
+  Why: rows are added and deleted on every stats line, so the cards below move under the mouse.
+  Evidence (Code reading): kapitainsky#169 ("Job Widget UI issues when sending multiple small files"). `src/job_widget.cpp` adds a row for each new file and deletes it when the file ends.
+  Touches: `src/job_widget.{h,cpp}`, `tests/interface_polish_test.cpp`
+  Acceptance: during a run of 200 small files with 4 transfers the card's height never shrinks before the job ends. A finished file's row is reused for the next file, and the rows go away when the job ends.
+  Complexity: S
+
+- [ ] P2 — Hand "Send to" files to the window that is already open
+  Why: with the app running, Explorer's Send to entry raises the window and drops the files without a word.
+  Evidence (Verified): found while checking kapitainsky#214. A second launch writes "raise" to the running copy and returns (`src/main.cpp:508-516`) before `--send-to` is read (`src/main.cpp:536`).
+  Touches: `src/main.cpp`, `src/main_window.{h,cpp}`
+  Acceptance: with the app open, sending three files from Explorer opens the same upload dialog a cold start does, holding all three paths.
+  Complexity: S
+
+### P3
+
+- [ ] P3 — Retry an FTP remote at `/` when its server rejects MLSD
+  Why: some NAS FTP servers answer "500 MLSD command not understood" for `ftp:` but list `ftp:/`, and the app has no way to use the second form.
+  Evidence (Code reading): kapitainsky#119 (Synology) and kapitainsky#128 (TerraMaster, mounts empty). Not checked against such a server on a current rclone. Today's way round is `disable_mlsd` on the remote.
+  Touches: `src/item_model.cpp`, `src/remote_widget.cpp`, `src/main_window.cpp` (`startMount`)
+  Acceptance: with a stub rclone that fails `lsjson ftp:` with "500 MLSD command not understood" and answers `lsjson ftp:/`, the tab lists the files, and transfers and mounts from that tab use `ftp:/`. Other errors and other remote types are unchanged.
+  Complexity: S
+
+- [ ] P3 — Reorder and sort saved tasks
+  Why: tasks stay in the order they were saved, so a long list can't be arranged.
+  Evidence (Code reading): kapitainsky#21 ("Sorting Task list and Search box"). The search half exists already.
+  Touches: `src/main_window.cpp`, `src/list_of_job_options.{h,cpp}`, `tests/job_options_store_test.cpp`
+  Acceptance: a task dragged to a new place stays there after a restart, and "Sort by name" writes that order once. Dragging is off while the filter box holds text.
+  Complexity: S
+
+- [ ] P3 — Move files by dragging them to another folder of the same remote
+  Why: a drag inside the tree is refused, so a move needs the Move action and a typed path.
+  Evidence (Code reading): kapitainsky#28. `src/item_model.cpp` accepts only local file URLs on a drop.
+  Touches: `src/item_model.{h,cpp}`, `src/remote_widget.cpp`
+  Acceptance: dropping two selected files on a folder in the same tab moves both and refreshes both folders. Dropping a folder on itself or inside itself is refused with a status message, and so is a name that already exists there. A status message offers Undo, which moves them back.
+  Complexity: M
+
+- [ ] P3 — Run an action when the last queued job finishes
+  Why: people start a long batch at night and want the PC to sleep or shut down when it's done.
+  Evidence (Code reading): kapitainsky#80, where one user wrote a separate launcher for this. The post-run command is per task only.
+  Touches: `src/main_window.cpp`, a new `src/queue_finished_action.{h,cpp}`
+  Acceptance: a "When everything finishes" menu on the Jobs tab offers Nothing, Quit, Sleep, Shut down and Run command. The choice fires once, when no job runs and the staging queue is empty, then returns to Nothing. A 60-second countdown with a Cancel button is shown before Sleep and Shut down. Mounts don't count as running jobs.
+  Complexity: M
+
+- [ ] P3 — Show the clock time a job will finish
+  Why: with several long jobs, the time of day is easier to plan around than "3h12m".
+  Evidence (Code reading): kapitainsky#112 ("ETA field in transfers"). The card shows a duration only.
+  Touches: `src/job_stats.{h,cpp}`, `src/job_widget.cpp`, `src/rc_job_widget.cpp`, `tests/rc_job_widget_test.cpp`
+  Acceptance: a job with 3h12m left at 2:00 PM shows "3h12m (5:12 PM)" in the system's own time format, with the weekday added when it ends on another day, and nothing in brackets while rclone gives no estimate.
+  Complexity: S
+
+- [ ] P3 — Split the transfer totals into uploaded and downloaded, with a session figure and a reset
+  Why: providers cap uploads and downloads separately, and today's total mixes them and can't be cleared.
+  Evidence (Code reading): kapitainsky#111. The app keeps one `Stats/totalBytes`.
+  Touches: `src/main_window.cpp`, `src/job_history.{h,cpp}`, `tests/job_history_test.cpp`
+  Acceptance: after a 10 MB upload and a 4 MB download the status bar reads 10 MB up and 4 MB down for the session. Its tooltip gives the all-time pair and the date counting began, and its menu has "Reset totals". Remote to remote jobs count as both.
+  Complexity: S
+
+- [ ] P3 — Group remotes under named headings
+  Why: a config with dozens of remotes is one flat list.
+  Evidence (Code reading): kapitainsky#19 ("Multiple Config Files and Remotes arrangement"). The config-file half exists already.
+  Touches: `src/main_window.{h,cpp,ui}`, `tests/remotes_list_test.cpp`
+  Acceptance: "Move to group" in a remote's menu puts it under that heading, and headings collapse. The layout survives a restart and a refresh, is kept per config file and never writes to rclone.conf. The filter box searches collapsed groups too.
+  Complexity: M
+
+- [ ] P3 — Add "Retry failed" and "Clear finished" to the Jobs tab
+  Why: after a batch, every card has to be retried or closed one by one.
+  Evidence (Code reading): kapitainsky#118 ("Restart Jobs") and a commenter in kapitainsky#139. Retry and close exist per card only.
+  Touches: `src/main_window.{ui,cpp}`, `src/job_widget.{h,cpp}`, `src/rc_job_widget.{h,cpp}`
+  Acceptance: with two failed, one finished and one running job, "Retry failed" starts both failed ones within the concurrent-transfer cap, and "Clear finished" removes the successful card only. Each button is disabled when it has nothing to do.
+  Complexity: S
+
+- [ ] P3 — Let an open output box fill the free height of the Jobs tab
+  Why: reading `-vv` output happens in about a third of the window while the rest stays empty.
+  Evidence (Code reading): kapitainsky#108 ("a bigger "show output" ?") and a commenter in kapitainsky#139.
+  Touches: `src/main_window.cpp`, `src/job_widget.cpp`, `src/rc_job_widget.cpp`
+  Acceptance: in a 1000 px tall window with one card, opening its output leaves under 40 px empty below it. With three cards open, each output keeps at least 150 px and the tab scrolls.
+  Complexity: S
+
+- [ ] P3 — Sort "Shared with me" by the date each file was shared
+  Why: new shared files are hard to find when the only date is the last edit.
+  Evidence (Code reading): kapitainsky#122 asks for last opened, which rclone doesn't report. rclone has `--drive-use-shared-date`, and the app doesn't use it.
+  Touches: `src/item_model.cpp`, `src/remote_widget.cpp`
+  Acceptance: a "Show shared date" toggle on a Drive remote in shared mode adds the flag to that tab's listing calls only and renames the column to "Shared". Transfers started from the tab don't carry the flag.
+  Complexity: S
+
+- [ ] P3 — Leave the macOS Dock icon to the app bundle
+  Why: setting the icon in code replaces a custom icon a user gave the app.
+  Evidence (Code reading): kapitainsky#186. `src/main.cpp` calls `app.setWindowIcon` with no platform check. Not tested on a Mac.
+  Touches: `src/main.cpp`
+  Acceptance: on macOS an icon pasted into the app's Get Info window stays in the Dock while the app runs. Windows and Linux windows keep their icon.
+  Complexity: S
+
+- [ ] P3 — Quit without asking about running jobs
+  Why: the prompt appears on every quit while a mount is up, and some users want to turn it off.
+  Evidence (Code reading): kapitainsky#218. The close handler always shows "Stop and Quit / Keep Running" when a job is running.
+  Touches: `src/main_window.cpp`, `src/preferences_dialog.{ui,cpp}`, `tests/preferences_layout_test.cpp`
+  Acceptance: a preference, off by default, makes Quit stop the jobs and exit with no prompt. Stopped jobs are in job history as cancelled at the next start. A mount with uploads still waiting keeps its existing unmount warning.
+  Complexity: S
+
+- [ ] P3 — Export and import saved tasks
+  Why: there is no way in the app to carry tasks to another computer or keep them through a reset.
+  Evidence (Code reading): kapitainsky#176 and kapitainsky#157. Backup Config copies only `rclone.conf`, and the script export handles one task.
+  Touches: `src/list_of_job_options.{h,cpp}`, `src/job_options_store.cpp`, `src/main_window.cpp`, `tests/job_options_store_test.cpp`
+  Acceptance: Export writes the selected tasks, or all of them, to one JSON file and leaves out any saved secret. Import adds them beside the existing ones without replacing any. A task whose remote isn't configured here is listed with a choice of local remote to use.
+  Complexity: M
+
+- [ ] P3 — Hide chosen remotes from the Remotes list
+  Why: remotes that only feed a union, a combine or an alias clutter the list, and the existing option hides crypt sources only.
+  Evidence (Code reading): kapitainsky#178 ("Hidden Remotes").
+  Touches: `src/main_window.{h,cpp}`, `src/preferences_dialog.{ui,cpp}`, `tests/remotes_list_test.cpp`
+  Acceptance: right-clicking a remote offers "Hide from list". Hidden remotes stay hidden after a restart and still work as sources for other remotes. The existing hidden-remotes notice counts them and offers "Show hidden".
+  Complexity: S
+
+- [ ] P3 — Add "Check for updates" to the Help menu
+  Why: the check runs once a day at start, so someone who turned it off or pressed Later has no way to ask.
+  Evidence (Code reading): kapitainsky#195. Related: P3 "Add an in-app update path for the application itself".
+  Touches: `src/main_window.{h,cpp,ui}`
+  Acceptance: Help > Check for updates checks at once whatever the daily limit or preference says, and reports "up to date", the newer version with its download button, or the network error.
+  Complexity: S
