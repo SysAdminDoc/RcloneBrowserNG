@@ -3015,10 +3015,12 @@ void MainWindow::showCreateRemoteDialog(
                        "setup would run on this computer instead.")
                    .arg(RemoteDaemon::Load().url)
              : QString("Choose a name and provider type. Local, alias, "
-                       "crypt, S3, B2, Azure Blob, SFTP, FTP, SMB, WebDAV, "
-                       "HTTP, Google Drive, OneDrive and Dropbox remotes are "
-                       "set up in a form here, signing in included. Other "
-                       "types open rclone's own setup in a terminal."));
+                       "crypt, S3, B2, Azure Blob, SFTP, FTP, SMB, WebDAV and "
+                       "HTTP remotes are set up in a form here, and so are "
+                       "Google Drive, OneDrive, Dropbox, Box, pCloud and the "
+                       "other types that sign in through rclone, signing in "
+                       "included. Other types open rclone's own setup in a "
+                       "terminal."));
   layout->addWidget(intro);
 
   auto form = new QFormLayout();

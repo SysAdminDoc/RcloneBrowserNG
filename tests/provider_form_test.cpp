@@ -163,7 +163,8 @@ private slots:
     for (const char *prefix : {"azureblob", "b2", "ftp", "http", "smb"}) {
       QVERIFY2(ProviderFormSupported(QString::fromLatin1(prefix)), prefix);
     }
-    QVERIFY(!ProviderFormSupported("box"));
+    QVERIFY(!ProviderFormSupported("jottacloud"));
+    QVERIFY(!ProviderFormSupported("mailru"));
 
     ProviderForm form(providerNamed("ftp"));
     QCOMPARE(form.missingRequired(), QStringLiteral("host"));
@@ -204,6 +205,34 @@ private slots:
     ProviderForm execForm(marked.first());
     QVERIFY(execForm.field("host") != nullptr);
     QVERIFY(execForm.field("ssh") == nullptr);
+  }
+
+  // The backends on rclone's shared sign-in steps, measured on 1.76.1: each
+  // starts with the browser question (Google Photos with the shared client
+  // ID warning first), and No then asks for a pasted token or code.
+  void opensTheFormForTheSignInTypes() {
+    for (const char *prefix :
+         {"drive", "onedrive", "dropbox", "box", "pcloud", "gphotos",
+          "hidrive", "huaweidrive", "kdrive", "premiumizeme", "putio",
+          "sharefile", "yandex", "gcs", "zoho"}) {
+      QVERIFY2(ProviderFormSupported(QString::fromLatin1(prefix)), prefix);
+    }
+    // Zoho's setup ends at "no region set" without one, though rclone
+    // doesn't mark it Required.
+    QString error;
+    const QVector<RemoteProvider> zoho = ParseRemoteProviders(
+        QByteArray(R"({"providers":[{"Name":"zoho","Prefix":"zoho","Options":[
+          {"Name":"client_id","Type":"string","Sensitive":true},
+          {"Name":"region","Type":"string","Examples":[
+            {"Value":"com","Help":"United states / Global"},
+            {"Value":"eu","Help":"Europe"}]}]}]})"),
+        &error);
+    QCOMPARE(zoho.size(), 1);
+    ProviderForm form(zoho.first());
+    QCOMPARE(form.missingRequired(), QStringLiteral("region"));
+    auto *region = fieldOf<QComboBox>(form, "region");
+    region->setCurrentIndex(region->findData("eu"));
+    QCOMPARE(form.missingRequired(), QString());
   }
 
   // The command under the form, the line showing it and what Copy puts on

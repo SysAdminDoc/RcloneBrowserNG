@@ -9,6 +9,12 @@ QString firstLine(const QString &text) {
   return text.trimmed().section(QChar('\n'), 0, 0).trimmed();
 }
 
+// Options a backend's setup stops without, though rclone doesn't mark them
+// Required. Measured on rclone 1.76.1: Zoho's ends at "no region set".
+bool neededAnyway(const QString &prefix, const QString &option) {
+  return prefix == QLatin1String("zoho") && option == QLatin1String("region");
+}
+
 } // namespace
 
 bool MatchesProvider(const QString &providerList, const QString &provider) {
@@ -26,13 +32,22 @@ bool MatchesProvider(const QString &providerList, const QString &provider) {
 
 bool ProviderFormSupported(const QString &prefix) {
   // Measured on rclone 1.76.1: config/create with nonInteractive makes each
-  // of these in one call, except the last three. Drive, OneDrive and
-  // Dropbox answer with questions, rclone's browser sign-in among them,
-  // which the setup window asks one at a time.
+  // of the first eleven in one call. The rest answer with questions, which
+  // the setup window asks one at a time. Each starts on rclone's shared
+  // sign-in steps: the browser question first (Google Photos asks about its
+  // shared client ID before it, as Drive does), then a pasted token or, for
+  // HiDrive, a pasted code when the answer is No. With No and a made-up
+  // token, Dropbox, Box, pCloud, Huawei Drive, kDrive, premiumize.me,
+  // Put.io, ShareFile, Yandex and Google Cloud Storage finished. Drive,
+  // OneDrive and Google Photos asked one more question, and Zoho called its
+  // API. Jottacloud (its own login choices) and Mail.ru (no sign-in step)
+  // still go to the terminal.
   static const QStringList kSupported{
-      "alias", "azureblob", "b2",     "crypt", "ftp",   "http",    "local",
-      "s3",    "sftp",      "smb",    "webdav", "drive", "onedrive",
-      "dropbox"};
+      "alias", "azureblob", "b2", "crypt", "ftp", "http", "local", "s3",
+      "sftp", "smb", "webdav",
+      "drive", "onedrive", "dropbox", "box", "pcloud", "gphotos", "hidrive",
+      "huaweidrive", "kdrive", "premiumizeme", "putio", "sharefile",
+      "yandex", "gcs", "zoho"};
   return kSupported.contains(prefix);
 }
 
@@ -61,7 +76,9 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
   QFormLayout *basic = addPage("Options");
   QFormLayout *advanced = nullptr;
 
-  for (const ProviderOption &option : provider.options) {
+  for (ProviderOption option : provider.options) {
+    option.required = option.required || neededAnyway(provider.prefix,
+                                                      option.name);
     // rclone's own configurator skips the first, and rclone after 1.76
     // refuses the second over config/create.
     if ((option.hide & 2) != 0 || option.exec) {

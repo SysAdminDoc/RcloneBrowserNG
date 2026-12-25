@@ -9,9 +9,10 @@
 bool MatchesProvider(const QString &providerList, const QString &provider);
 
 // Backends the form sets up: their options are in config/providers, and
-// any follow-up question rclone asks (Drive's, OneDrive's and Dropbox's
-// browser sign-in included) is answered in the same window. The rest still
-// go to rclone's setup in a terminal.
+// any follow-up question rclone asks (the sign-in of Drive, OneDrive,
+// Dropbox, Box and the others on rclone's shared sign-in steps included) is
+// answered in the same window. The rest still go to rclone's setup in a
+// terminal.
 bool ProviderFormSupported(const QString &prefix);
 
 // The options of one backend as a form, built from config/providers. The
