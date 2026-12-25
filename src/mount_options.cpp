@@ -191,6 +191,55 @@ QStringList BuildMountOptions(const QString &presetId,
   return result;
 }
 
+MountOptionValidation ValidateNetworkDrive(const QString &mountPoint,
+                                           bool networkMode,
+                                           const QString &expertOptions) {
+  bool network = networkMode;
+  for (const QString &argument : SplitRcloneOptions(expertOptions)) {
+    network = network || argument == QLatin1String("--network-mode") ||
+              argument.compare(QLatin1String("--network-mode=true"),
+                               Qt::CaseInsensitive) == 0;
+  }
+  const QString point = mountPoint.trimmed();
+  static const QRegularExpression driveLetter(
+      QStringLiteral("^[A-Za-z]:[\\\\/]?$"));
+  if (!network || point == QLatin1String("*") ||
+      driveLetter.match(point).hasMatch() ||
+      point.startsWith(QLatin1String("\\\\")) ||
+      point.startsWith(QLatin1String("//"))) {
+    return {};
+  }
+  return invalid(QStringLiteral(
+      "Windows only puts a network drive on a drive letter, like X:, not on "
+      "a folder. Pick a drive letter or turn off \"Mount as a network "
+      "drive\" (and any --network-mode in the expert options)."));
+}
+
+QStringList NetworkDriveArguments(bool networkMode, const QString &volumeLabel,
+                                  const QStringList &otherArguments) {
+  QStringList result;
+  if (networkMode &&
+      !hasFlag(otherArguments, QStringLiteral("--network-mode"))) {
+    result << QStringLiteral("--network-mode");
+  }
+  const QString label = volumeLabel.trimmed();
+  if (!label.isEmpty() &&
+      !hasFlag(otherArguments, QStringLiteral("--volname"))) {
+    result << QStringLiteral("--volname") << label;
+  }
+  return result;
+}
+
+QStringList FreeDriveLetters(quint32 usedMask) {
+  QStringList letters;
+  for (int bit = 25; bit >= 3; --bit) {
+    if ((usedMask & (1u << bit)) == 0) {
+      letters << QString(QChar('A' + bit)) + QLatin1Char(':');
+    }
+  }
+  return letters;
+}
+
 namespace {
 
 // Every path's profile lives in one JSON object, keyed by the path. A
@@ -211,6 +260,8 @@ MountProfile fromJson(const QJsonObject &object) {
   profile.expertOptions = object.value("options").toString();
   profile.readOnly = object.value("readOnly").toBool();
   profile.driveShared = object.value("driveShared").toBool();
+  profile.networkMode = object.value("networkMode").toBool();
+  profile.volumeLabel = object.value("volumeLabel").toString();
   profile.savedAt =
       QDateTime::fromString(object.value("savedAt").toString(), Qt::ISODate);
   if (!findPreset(profile.presetId)) {
@@ -276,6 +327,8 @@ void SaveMountProfile(QSettings &settings, const QString &target,
   object.insert("options", profile.expertOptions.trimmed());
   object.insert("readOnly", profile.readOnly);
   object.insert("driveShared", profile.driveShared);
+  object.insert("networkMode", profile.networkMode);
+  object.insert("volumeLabel", profile.volumeLabel.trimmed());
   object.insert("savedAt",
                 profile.savedAt.toUTC().toString(Qt::ISODateWithMs));
   QJsonObject profiles = readProfiles(settings);

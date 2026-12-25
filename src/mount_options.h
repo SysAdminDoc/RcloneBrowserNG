@@ -41,9 +41,31 @@ struct MountProfile {
   QString expertOptions;
   bool readOnly = false;
   bool driveShared = false;
+  // Windows only: mount as a network drive (--network-mode) rather than a
+  // local disk, and the volume's label in Explorer (--volname).
+  bool networkMode = false;
+  QString volumeLabel;
   // When it was saved, so auto-mount can pick a remote's latest folder.
   QDateTime savedAt;
 };
+
+// A Windows network drive needs a drive letter (or rclone's "*", or a
+// \\server\share name). Windows won't put one on a folder, so a network
+// mount there, by the toggle or a --network-mode in the expert options, is
+// refused here instead of failing in rclone.
+MountOptionValidation ValidateNetworkDrive(const QString &mountPoint,
+                                           bool networkMode,
+                                           const QString &expertOptions);
+
+// --network-mode and --volname for a Windows mount, leaving out any of them
+// the mount's other arguments already have.
+QStringList NetworkDriveArguments(bool networkMode, const QString &volumeLabel,
+                                  const QStringList &otherArguments);
+
+// The drive letters D: to Z: not set in `usedMask`, a GetLogicalDrives()
+// bitmask (bit 0 is A:), from Z: down, since mapped drives usually sit at
+// the end.
+QStringList FreeDriveLetters(quint32 usedMask);
 
 MountProfile LoadMountProfile(const QSettings &settings,
                               const QString &target);

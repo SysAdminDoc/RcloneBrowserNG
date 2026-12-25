@@ -6726,7 +6726,7 @@ void MainWindow::startMount(const QString &remote, const QString &folder,
   // that has never been mounted from the dialog.
   const MountProfile profile = LoadMountProfile(*settings, remote);
   QString mountOptionError;
-  const QStringList mountOptions = BuildMountOptions(
+  QStringList mountOptions = BuildMountOptions(
       profile.presetId, profile.expertOptions, profile.readOnly,
       profile.driveShared, &mountOptionError);
   if (!mountOptionError.isEmpty()) {
@@ -6735,6 +6735,16 @@ void MainWindow::startMount(const QString &remote, const QString &folder,
   }
 
 #if defined(Q_OS_WIN32)
+  // An auto-mount never passes through the dialog's check.
+  const MountOptionValidation networkDrive = ValidateNetworkDrive(
+      folder, profile.networkMode, profile.expertOptions);
+  if (!networkDrive.valid) {
+    QMessageBox::warning(this, "Invalid mount options", networkDrive.error);
+    return;
+  }
+  mountOptions << NetworkDriveArguments(profile.networkMode,
+                                        profile.volumeLabel, mountOptions);
+
   const QString winFspDll = findWinFspDll();
   if (winFspDll.isEmpty()) {
     QMessageBox box(QMessageBox::Warning, "WinFsp required",

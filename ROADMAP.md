@@ -74,13 +74,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: all `QMessageBox` text, `setText`/`setToolTip`/`setAccessibleName` literals and status strings are wrapped in `tr()`; `qt_add_translations` (or `lupdate`/`lrelease` targets) regenerates `translations/rclonebrowser_en.ts`; the generated `.qm` is embedded via `resources.qrc` and loads at startup; a test asserts the `.ts` contains more than 400 source strings.
   Complexity: L
 
-- [ ] P2 — Add Windows network-drive mount controls
-  Why: mounting to a drive letter without `--network-mode` presents a local disk that several Windows applications refuse to treat as a share, and there is no way to set the volume label; the flag exists only as placeholder text.
-  Evidence: `src/preferences_dialog.cpp:65` and `src/remote_widget.cpp:1243` mention `--network-mode` only in a placeholder string; `--volname` appears nowhere; `kapitainsky#210`.
-  Touches: `src/mount_options.{h,cpp}`, `src/mount_widget.{ui,cpp}`, `src/preferences_dialog.{ui,cpp}`, `tests/mount_backend_test.cpp`
-  Acceptance: on Windows the mount dialog offers a network-drive toggle, a drive-letter picker restricted to free letters, and a volume label field, producing `--network-mode` and `--volname`; the controls are absent on other platforms; the preset validator rejects a network-mode mount to a directory path.
-  Complexity: M
-
 - [ ] P2 — Warm and inspect the VFS cache on active mounts
   Why: first access to a large mounted directory is slow because the listing is cold, and pending uploads are invisible until unmount warns about them; both are already solved by rc endpoints the app does not call.
   Evidence: `src/mount_widget.cpp` and `src/vfs_upload_state.cpp` use no rc endpoints; rclone.org/rc documents `vfs/refresh`, `vfs/queue`, `vfs/stats` and `mount/listmounts`; `mmozeiko#132`.
@@ -338,7 +331,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 - P2 "Keep the computer awake while jobs run": rclone#10519 (opened 2026-12-02) reports that on Linux, in-flight FUSE requests already block suspend.
 - P2 "Start RcloneBrowserNG at login": Rclone Manager v0.3.8 (2026-12-07) added "Start Early at Sign-In (Windows)" through Task Scheduler.
 - P2 "Warm and inspect the VFS cache on active mounts": its evidence line ("use no rc endpoints") is out of date. `MountWidget::confirmNoPendingVfsUploads` (`src/mount_widget.cpp:279`) already posts `vfs/queue` (:320) and `vfs/stats` (:337) before unmounting a Windows mount. What's still missing is the live display and `vfs/refresh`. RaiDrive 2026.10.49 lists files waiting to upload at the top of its monitor, and rclone#10445 asks rclone for upload progress on mounts.
-- P2 "Add Windows network-drive mount controls": Rclone Manager v0.3.7 (2026-11-27) offers mount targets shown as "Automatic · X:".
 - P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).
 
 ## Research-Driven Additions (2026-12-25)

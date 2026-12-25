@@ -1,7 +1,9 @@
 #include "mount_backend.h"
 #include "mount_health.h"
 #include "mount_options.h"
+#include "test_rclone.h"
 
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
@@ -217,6 +219,62 @@ private slots:
     QCOMPARE(plan.mounts.at(1).first, QString("B:"));
     QCOMPARE(plan.mounts.at(1).second, QString("Y:"));
     QVERIFY(plan.problems.isEmpty());
+  }
+
+  // Windows refuses a network drive on a folder, so the dialog and the
+  // auto-mount path both check it before rclone runs.
+  void networkDriveControlsBecomeRcloneFlags() {
+    QVERIFY(ValidateNetworkDrive("X:", true, QString()).valid);
+    QVERIFY(ValidateNetworkDrive("x:\\", true, QString()).valid);
+    QVERIFY(ValidateNetworkDrive("\\\\cloud\\remote", true, QString()).valid);
+    QVERIFY(ValidateNetworkDrive("C:/mnt/remote", false, QString()).valid);
+    QVERIFY(!ValidateNetworkDrive("C:/mnt/remote", true, QString()).valid);
+    QVERIFY(
+        !ValidateNetworkDrive("C:/mnt/remote", false, "--network-mode").valid);
+    QVERIFY(ValidateNetworkDrive("C:/mnt/remote", false,
+                                 "--network-mode=false")
+                .valid);
+
+    QCOMPARE(NetworkDriveArguments(true, " Photos ", {}),
+             (QStringList{"--network-mode", "--volname", "Photos"}));
+    QCOMPARE(NetworkDriveArguments(true, "Photos", {"--network-mode"}),
+             (QStringList{"--volname", "Photos"}));
+    QVERIFY(NetworkDriveArguments(false, QString(), {}).isEmpty());
+
+    // A:, C: and Z: taken (bits 0, 2 and 25), so the list runs Y: to D:.
+    const QStringList free = FreeDriveLetters((1u << 0) | (1u << 2) | (1u << 25));
+    QCOMPARE(free.first(), QString("Y:"));
+    QCOMPARE(free.last(), QString("D:"));
+    QCOMPARE(free.size(), 22);
+    QVERIFY(!free.contains("C:"));
+
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    QSettings settings(file.fileName(), QSettings::IniFormat);
+    MountProfile drive;
+    drive.mountPoint = "X:";
+    drive.presetId = "balanced";
+    drive.networkMode = true;
+    drive.volumeLabel = "Photos";
+    SaveMountProfile(settings, "photos:", drive);
+    const MountProfile back = LoadMountProfile(settings, "photos:");
+    QVERIFY(back.networkMode);
+    QCOMPARE(back.volumeLabel, QString("Photos"));
+  }
+
+  // The two flags have to be ones the bundled rclone's mount takes.
+  void rcloneMountKnowsTheNetworkDriveFlags() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(rclone, {"mount", "--help"});
+    QVERIFY(process.waitForFinished(60000));
+    const QString help = QString::fromUtf8(process.readAll());
+    QVERIFY2(help.contains("--network-mode"), qPrintable(help.left(400)));
+    QVERIFY2(help.contains("--volname"), qPrintable(help.left(400)));
   }
 
   void twoRemotesOnOneMountPointStartOnlyTheFirst() {

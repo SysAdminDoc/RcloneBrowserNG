@@ -1392,6 +1392,39 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     UiPolish::SetPathField(mountPoint, "Mount point");
     layout->addRow("Mount point:", mountPoint);
 
+#if defined(Q_OS_WIN32)
+    // Windows-only rclone mount flags: a drive letter nothing holds yet, a
+    // network drive (--network-mode) and the drive's label (--volname).
+    auto *driveLetter = new QComboBox(&dlg);
+    driveLetter->addItem("Pick a free drive letter");
+    driveLetter->addItems(
+        FreeDriveLetters(static_cast<quint32>(GetLogicalDrives())));
+    driveLetter->setAccessibleName("Free drive letter");
+    driveLetter->setToolTip(
+        "Drive letters no disk or share is using right now.");
+    QObject::connect(driveLetter, &QComboBox::activated, &dlg,
+                     [mountPoint, driveLetter](int index) {
+                       if (index > 0) {
+                         mountPoint->setText(driveLetter->itemText(index));
+                       }
+                     });
+    layout->addRow("Drive letter:", driveLetter);
+    auto *networkMode = new QCheckBox("Mount as a network drive", &dlg);
+    networkMode->setChecked(saved.networkMode);
+    networkMode->setAccessibleName("Mount as a network drive");
+    networkMode->setToolTip(
+        "rclone --network-mode. Some programs only treat a drive as a share "
+        "when it's a network drive. It needs a drive letter.");
+    layout->addRow("", networkMode);
+    auto *volumeLabel = new QLineEdit(&dlg);
+    volumeLabel->setText(saved.volumeLabel);
+    volumeLabel->setPlaceholderText("rclone's default");
+    volumeLabel->setAccessibleName("Volume label");
+    volumeLabel->setToolTip(
+        "rclone --volname: the name Explorer shows for the drive.");
+    layout->addRow("Volume label:", volumeLabel);
+#endif
+
 #if !defined(Q_OS_WIN32)
     auto *browseBtn = new QPushButton("Browse...", &dlg);
     QObject::connect(browseBtn, &QPushButton::clicked, &dlg, [&]() {
@@ -1435,7 +1468,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     auto *expertOptions = new QLineEdit(&dlg);
     expertOptions->setText(saved.expertOptions);
     expertOptions->setPlaceholderText(
-        "Additional flags, for example --network-mode");
+        "Additional flags, for example --dir-cache-time 1h");
     expertOptions->setAccessibleName("Expert mount options");
     expertOptions->setToolTip(
         "Additional rclone mount flags appended after the selected preset.");
@@ -1464,6 +1497,15 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
         expertOptions->setFocus();
         return;
       }
+#if defined(Q_OS_WIN32)
+      const MountOptionValidation network = ValidateNetworkDrive(
+          mountPoint->text(), networkMode->isChecked(), expertOptions->text());
+      if (!network.valid) {
+        QMessageBox::warning(&dlg, "Invalid mount options", network.error);
+        mountPoint->setFocus();
+        return;
+      }
+#endif
       dlg.accept();
     });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg,
@@ -1483,6 +1525,10 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     chosen.expertOptions = expertOptions->text().trimmed();
     chosen.readOnly = readOnly->isChecked();
     chosen.driveShared = ui.checkBoxShared->isChecked();
+#if defined(Q_OS_WIN32)
+    chosen.networkMode = networkMode->isChecked();
+    chosen.volumeLabel = volumeLabel->text().trimmed();
+#endif
     SaveMountProfile(*settings, target, chosen);
     settings->setValue("Settings/lastMountPoint", folder);
     settings->setValue("Settings/mountReadOnly", readOnly->isChecked());
