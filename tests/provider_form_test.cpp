@@ -4,11 +4,18 @@
 
 namespace {
 
-// Trimmed from the config/providers answer of rclone v1.76.1: five backends
+// Trimmed from the config/providers answer of rclone v1.76.1: six backends
 // and some of their options, with each help cut to its first line. Names,
 // types, flags, defaults, examples and provider lists are as rclone sent
-// them.
+// them, except ftp's user default, which is the account rclone runs as.
 const char kProviders[] = R"JSON({"providers": [
+ {"Name":"ftp","Prefix":"ftp","Description":"FTP","Hide":false,"Options":[
+  {"Name":"host","Help":"FTP host to connect to.","Hide":0,"Required":true,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"user","Help":"FTP username.","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":true,"DefaultStr":"","Type":"string"},
+  {"Name":"port","Help":"FTP port number.","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"21","Type":"int"},
+  {"Name":"pass","Help":"FTP password.","Hide":0,"Required":false,"IsPassword":true,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"","Type":"string"},
+  {"Name":"tls","Help":"Use Implicit FTPS (FTP over TLS).","Hide":0,"Required":false,"IsPassword":false,"Advanced":false,"Exclusive":false,"Sensitive":false,"DefaultStr":"false","Type":"bool"}
+ ]},
  {"Name":"azureblob","Prefix":"azureblob","Description":"Microsoft Azure Blob Storage","Hide":false,"Options":[
   {"Name":"delete_snapshots","Help":"Set to specify how to deal with snapshots on blob deletion.","Examples":[{"Value":"","Help":"By default, the delete operation fails if a blob has snapshots"},{"Value":"include","Help":"Specify 'include' to remove the root blob and all its snapshots"},{"Value":"only","Help":"Specify 'only' to remove only the snapshots but keep the root blob."}],"Hide":0,"Required":false,"IsPassword":false,"Advanced":true,"Exclusive":true,"Sensitive":false,"DefaultStr":"","Type":"string"}
  ]},
@@ -146,6 +153,54 @@ private slots:
     snapshots->setCurrentIndex(snapshots->findData("only"));
     QCOMPARE(azureForm.parameters(),
              (QJsonObject{{"delete_snapshots", "only"}}));
+  }
+
+  // Each of these was made by one config/create call on rclone 1.76.1.
+  void opensTheFormForTheNewTypes() {
+    for (const char *prefix : {"azureblob", "b2", "ftp", "http", "smb"}) {
+      QVERIFY2(ProviderFormSupported(QString::fromLatin1(prefix)), prefix);
+    }
+    QVERIFY(!ProviderFormSupported("box"));
+
+    ProviderForm form(providerNamed("ftp"));
+    QCOMPARE(form.missingRequired(), QStringLiteral("host"));
+    auto *host = fieldOf<QLineEdit>(form, "host");
+    auto *pass = fieldOf<QLineEdit>(form, "pass");
+    QCOMPARE(host->echoMode(), QLineEdit::Password);
+    QCOMPARE(pass->echoMode(), QLineEdit::Password);
+    QCOMPARE(fieldOf<QLineEdit>(form, "port")->placeholderText(),
+             QStringLiteral("21"));
+    QVERIFY(fieldOf<QCheckBox>(form, "tls") != nullptr);
+
+    // rclone marks the host Sensitive, so the masked fields can be shown.
+    auto *reveal = form.findChild<QCheckBox *>("showHiddenValues");
+    QVERIFY(reveal != nullptr);
+    reveal->setChecked(true);
+    QCOMPARE(host->echoMode(), QLineEdit::Normal);
+    QCOMPARE(pass->echoMode(), QLineEdit::Normal);
+    QCOMPARE(fieldOf<QLineEdit>(form, "port")->echoMode(), QLineEdit::Normal);
+    // A shown password still keeps its spaces, and a host doesn't.
+    host->setText(" nas.local ");
+    pass->setText(" two words ");
+    QCOMPARE(form.parameters(), (QJsonObject{{"host", "nas.local"},
+                                             {"pass", " two words "}}));
+    reveal->setChecked(false);
+    QCOMPARE(host->echoMode(), QLineEdit::Password);
+    QCOMPARE(pass->echoMode(), QLineEdit::Password);
+
+    // rclone after 1.76 marks options that run a program (sftp's ssh) and
+    // refuses them over config/create. 1.76.1 marks none.
+    QString error;
+    const QVector<RemoteProvider> marked = ParseRemoteProviders(
+        QByteArray(R"({"providers":[{"Name":"sftp","Prefix":"sftp","Options":[
+          {"Name":"host","Type":"string","Required":true},
+          {"Name":"ssh","Type":"SpaceSepList","Exec":true}]}]})"),
+        &error);
+    QCOMPARE(marked.size(), 1);
+    QVERIFY(marked.first().options.at(1).exec);
+    ProviderForm execForm(marked.first());
+    QVERIFY(execForm.field("host") != nullptr);
+    QVERIFY(execForm.field("ssh") == nullptr);
   }
 
   // S3's options and examples follow the provider picked.

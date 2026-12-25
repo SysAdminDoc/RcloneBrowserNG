@@ -25,8 +25,9 @@ bool ProviderFormSupported(const QString &prefix) {
   // Measured on rclone 1.76.1: config/create with nonInteractive makes each
   // of these in one call. Drive and the other sign-in backends answer with
   // a question instead (State "client_id_warning" for drive).
-  static const QStringList kSupported{"alias", "crypt",  "local",
-                                      "s3",    "sftp",   "webdav"};
+  static const QStringList kSupported{"alias", "azureblob", "b2",   "crypt",
+                                      "ftp",   "http",      "local", "s3",
+                                      "sftp",  "smb",       "webdav"};
   return kSupported.contains(prefix);
 }
 
@@ -96,6 +97,29 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
     mRows.append({option, field, form});
   }
 
+  // rclone marks hosts, user names and account names Sensitive as well as
+  // keys, so a masked field needs a way to check what was typed.
+  QList<QLineEdit *> masked;
+  for (const Row &row : std::as_const(mRows)) {
+    auto *line = qobject_cast<QLineEdit *>(row.field);
+    if (line != nullptr && line->echoMode() == QLineEdit::Password) {
+      masked.append(line);
+    }
+  }
+  if (!masked.isEmpty()) {
+    auto *reveal =
+        new QCheckBox("Show passwords and other hidden values", this);
+    reveal->setObjectName("showHiddenValues");
+    QObject::connect(reveal, &QCheckBox::toggled, this,
+                     [masked](bool shown) {
+                       for (QLineEdit *line : masked) {
+                         line->setEchoMode(shown ? QLineEdit::Normal
+                                                 : QLineEdit::Password);
+                       }
+                     });
+    layout->addWidget(reveal);
+  }
+
   for (const Row &row : std::as_const(mRows)) {
     if (qobject_cast<QComboBox *>(row.field) != nullptr) {
       fillExamples(row);
@@ -136,9 +160,8 @@ QString ProviderForm::valueOf(const Row &row) const {
     return picked >= 0 ? combo->itemData(picked).toString() : text;
   }
   if (auto *line = qobject_cast<QLineEdit *>(row.field)) {
-    // A password keeps its spaces.
-    return line->echoMode() == QLineEdit::Password ? line->text()
-                                                   : line->text().trimmed();
+    // A password keeps its spaces, shown or not.
+    return row.option.isPassword ? line->text() : line->text().trimmed();
   }
   return QString();
 }

@@ -16,8 +16,9 @@ bool ProviderFormSupported(const QString &prefix);
 // The options of one backend as a form, built from config/providers. The
 // widget follows the option: a check box for a bool, a fixed list for an
 // Exclusive one, a list to pick from or type over when it has examples, a
-// masked line for a password or a Sensitive value and a plain line for the
-// rest. Advanced options are on a second tab. Options hidden from rclone's
+// masked line for a password or a Sensitive value (with a check box that
+// shows them) and a plain line for the rest. Advanced options are on a
+// second tab. Options hidden from rclone's
 // own configurator, and those that run a program, are left out. When the
 // backend has a "provider" option (S3), the options and examples another
 // provider uses are hidden until it's picked.

@@ -173,7 +173,7 @@ Use a separate build folder for these. `-DENABLE_SANITIZERS=ON` builds the app a
 
 ## Adding a remote
 
-Click **New Remote...**, name it and pick a type. Local, alias, crypt, S3, SFTP and WebDAV remotes get a form built from rclone's own list of options, with the advanced ones on a second tab, and the app saves the remote without a terminal. Passwords are masked as you type and rclone stores them obscured, the way its own setup does. Every other type, and anything that signs in through a browser, opens `rclone config` in a terminal. The form has a button for that too.
+Click **New Remote...**, name it and pick a type. Local, alias, crypt, S3, B2, Azure Blob, SFTP, FTP, SMB, WebDAV and HTTP remotes get a form built from rclone's own list of options, with the advanced ones on a second tab, and the app saves the remote without a terminal. Passwords and other private values (rclone counts hosts and user names among them) are masked as you type, and a check box under the form shows them. rclone stores passwords obscured, the way its own setup does. Every other type, and anything that signs in through a browser, opens `rclone config` in a terminal. The form has a button for that too.
 
 ## Combining remotes
 

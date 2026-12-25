@@ -2980,9 +2980,10 @@ void MainWindow::showCreateRemoteDialog(
   auto intro = new QLabel(&dialog);
   UiPolish::SetNotice(
       intro,
-      "Choose a name and provider type. Local, alias, crypt, S3, SFTP and "
-      "WebDAV remotes are set up in a form here. Other types open rclone's "
-      "own setup in a terminal, which handles signing in.");
+      "Choose a name and provider type. Local, alias, crypt, S3, B2, Azure "
+      "Blob, SFTP, FTP, SMB, WebDAV and HTTP remotes are set up in a form "
+      "here. Other types open rclone's own setup in a terminal, which "
+      "handles signing in.");
   layout->addWidget(intro);
 
   auto form = new QFormLayout();
