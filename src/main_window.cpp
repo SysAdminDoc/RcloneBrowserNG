@@ -3658,6 +3658,19 @@ void MainWindow::applyRemoteGroups() {
       ui.remotes->addItem(item);
     }
   }
+  // The view keeps a row's hidden state, not the item, so taking the rows
+  // out showed every remote again: the ones hidden from the list, crypt
+  // backends and filtered-out ones too.
+  const QString filter = mRemotesFilter ? mRemotesFilter->text() : QString();
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    QListWidgetItem *item = ui.remotes->item(i);
+    if (item->data(kGroupHeadingRole).isValid()) {
+      continue;
+    }
+    item->setHidden(item->data(Qt::UserRole + 1).toBool() ||
+                    (!filter.isEmpty() &&
+                     !item->text().contains(filter, Qt::CaseInsensitive)));
+  }
   refreshRemoteGroupsVisibility();
 }
 
