@@ -633,6 +633,73 @@ private slots:
     QCOMPARE(run.entry.statusLabel, RcloneExitCode::Describe(exitCode).name);
   }
 
+  // Stopping a native bisync partway makes rclone set its listings aside,
+  // and every later run fails with "cannot find prior Path1 or Path2
+  // listings" until one with --resync (measured on v1.76.1). The card
+  // then offers Resync and says why, as it does when rclone's log says a
+  // bisync needs one. A bisync that failed some other way gets no offer.
+  void aStoppedOrAbortedBisyncOffersResync_data() {
+    QTest::addColumn<bool>("stop");
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("log");
+    QTest::addColumn<bool>("offered");
+    const QString canceled = "ERROR : new.bin: Failed to copy: context "
+                             "canceled\n";
+    QTest::newRow("stopped")
+        << true << QString("bisync aborted") << canceled << true;
+    QTest::newRow("aborted")
+        << false << QString("bisync aborted")
+        << QString("ERROR : Bisync critical error: cannot find prior "
+                   "Path1 or Path2 listings\nERROR : Bisync aborted. "
+                   "Must run --resync to recover.\n")
+        << true;
+    QTest::newRow("too many deletes")
+        << false << QString("too many deletes")
+        << QString("ERROR : Bisync aborted. Please try again.\n") << false;
+  }
+
+  void aStoppedOrAbortedBisyncOffersResync() {
+    QFETCH(bool, stop);
+    QFETCH(QString, error);
+    QFETCH(QString, log);
+    QFETCH(bool, offered);
+    bool stopped = false;
+    const FakeRun run = runFakeCard(
+        [&](const QString &path, const QJsonObject &,
+            const FakeRcServer::Reply &reply) {
+          if (path == "job/status") {
+            if (stop && !stopped) {
+              reply(QJsonObject{{"finished", false}});
+              return;
+            }
+            reply(QJsonObject{
+                {"finished", true},
+                {"success", false},
+                {"error", error},
+                {"output", QJsonObject{{"output", log},
+                                       {"session", "a..b"}}}});
+            return;
+          }
+          reply(QJsonObject{{"errors", 1}, {"lastError", error}});
+        },
+        [&](RcJobWidget &card) {
+          if (stop) {
+            card.cancel();
+            stopped = true;
+          }
+        },
+        QJsonObject(), capsOff(), "sync/bisync", 1);
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY(!run.success);
+    QCOMPARE(run.resyncOffered, offered);
+    QCOMPARE(run.resyncRequests, offered ? 1 : 0);
+    QCOMPARE(run.output.contains("needs --resync"), offered);
+    if (stop) {
+      QVERIFY2(run.output.contains("Stopping a bisync partway"),
+               qPrintable(run.output));
+    }
+  }
+
   // bisync runs cmd.Run with Retry off (cmd/bisync/cmd.go), which tries once
   // and prints none of the retry loop's lines, whatever the group counted.
   void bisyncPrintsNoAttemptLines_data() {
@@ -2653,6 +2720,9 @@ private:
     QList<QJsonObject> resubmittedAll;
     // The card's elapsed time when it finished.
     QString elapsed;
+    // The card offered Resync, and how often a click on it asked for one.
+    bool resyncOffered = false;
+    int resyncRequests = 0;
   };
 
   // Puts a card on a fake daemon, as attempt 1 of 3 of a sync/copy job, and
@@ -2747,6 +2817,12 @@ private:
     }
     run.success = card.wasSuccessful();
     run.entry = card.historyEntry();
+    if (auto *resync = card.findChild<QToolButton *>("resync")) {
+      run.resyncOffered = true;
+      QSignalSpy asked(&card, &RcJobWidget::resyncRequested);
+      resync->click();
+      run.resyncRequests = int(asked.count());
+    }
     return run;
   }
 

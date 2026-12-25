@@ -49,6 +49,8 @@ public slots:
 signals:
   void finished(const QString &info);
   void closed();
+  // Resync was clicked on a bisync that left its listings set aside.
+  void resyncRequested();
 
 private:
   Ui::JobWidget ui;
@@ -89,6 +91,11 @@ private:
   // that failed opening a path has none, and the CLI fails that before
   // cmd.Run, exiting 1.
   bool mBisyncRan = false;
+  // rclone said this bisync needs --resync before it runs again.
+  bool mNeedsResync = false;
+  // Shows why the next bisync of these paths needs --resync and a
+  // Resync button that asks for one.
+  void offerResync(bool stopped);
   // The task's own --log-file and its size before the run (StartedJob).
   QString mLogFile;
   qint64 mLogFileOffset = -1;

@@ -5218,6 +5218,15 @@ void MainWindow::addRcJobWidget(RcJobWidget *widget,
                      noteJobFinished(widget->wasSuccessful());
                    });
 
+  QObject::connect(widget, &RcJobWidget::resyncRequested, this, [=]() {
+    const JobHistoryEntry ran = widget->historyEntry();
+    QStringList args = ran.args;
+    if (!args.contains("--resync")) {
+      args.append("--resync");
+    }
+    addTransfer("Resync " + ran.name, ran.source, ran.dest, args);
+  });
+
   QObject::connect(widget, &RcJobWidget::closed, this, [=]() {
     ui.jobs->removeWidget(widget);
     ui.jobs->removeWidget(line);

@@ -386,6 +386,7 @@ void RcJobWidget::poll() {
                 mFromCommand = result.fromCommand;
                 mBisyncRan = status.value("output").toObject().contains(
                     QLatin1String("session"));
+                mNeedsResync = RcJobResult::BisyncNeedsResync(answer);
                 const bool success = result.success;
                 const QString jobError = result.error;
                 const int exitCode = result.exitCode;
@@ -1047,7 +1048,45 @@ void RcJobWidget::finish(bool success, const QString &error, int exitCode) {
     ui.showDetails->setChecked(true);
     ui.showOutput->setChecked(true);
   }
+  // Stopping a native bisync cancels it partway, and rclone then sets
+  // its listings aside, so the next run of these paths fails until one
+  // with --resync rebuilds them (measured on v1.76.1). It does the same
+  // after any error it calls critical, and says so in its log.
+  const bool stoppedBisync =
+      mUserCancelled && mRetryEndpoint == QLatin1String("sync/bisync");
+  if (!success && (stoppedBisync || mNeedsResync)) {
+    offerResync(stoppedBisync);
+  }
   emit finished(ui.info->text());
+}
+
+void RcJobWidget::offerResync(bool stopped) {
+  if (mHistoryArgs.isEmpty()) {
+    return;
+  }
+  ui.output->appendPlainText(
+      stopped ? QStringLiteral(
+                    "Stopping a bisync partway makes rclone set its "
+                    "listings aside, so the next bisync of these paths "
+                    "needs --resync. The Resync button starts one.")
+              : QStringLiteral(
+                    "rclone set this bisync's listings aside after the "
+                    "error above, so the next bisync of these paths "
+                    "needs --resync. The Resync button starts one."));
+  auto *resync = new QToolButton(this);
+  resync->setObjectName(QStringLiteral("resync"));
+  resync->setIcon(
+      QApplication::style()->standardIcon(QStyle::SP_DialogResetButton));
+  UiPolish::SetCompactToolButton(
+      resync, "Resync bisync",
+      "Run this bisync again with --resync, which rebuilds the listings "
+      "it compares against. This may overwrite changes on one side.");
+  ui.horizontalLayout->insertWidget(
+      ui.horizontalLayout->indexOf(ui.cancel), resync);
+  QObject::connect(resync, &QToolButton::clicked, this,
+                   [this]() { emit resyncRequested(); });
+  ui.showDetails->setChecked(true);
+  ui.showOutput->setChecked(true);
 }
 
 JobHistoryEntry RcJobWidget::historyEntry() const {

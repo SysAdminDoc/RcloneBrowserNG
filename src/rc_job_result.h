@@ -61,6 +61,12 @@ QString DeleteCapLine(const QString &text);
 // were retried away and don't count.
 int ExitCodeFromLog(const QString &log);
 
+// Whether a finished job's answer says rclone set a bisync's listings
+// aside, so the next bisync of those paths needs --resync: sync/bisync's
+// captured log (output.output) or a core/command child's (output.result)
+// has bisync's "Must run --resync to recover" line.
+bool BisyncNeedsResync(const QJsonObject &status);
+
 // A finished core/command job's answer with the child's log put back for
 // a task whose own --log-file took all of it, which leaves the answer's
 // result empty: the file's text from offset on, or from its start when

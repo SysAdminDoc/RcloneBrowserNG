@@ -208,6 +208,15 @@ QJsonObject WithChildLog(const QJsonObject &status, const QString &logFile,
   return out;
 }
 
+bool BisyncNeedsResync(const QJsonObject &status) {
+  // cmd/bisync/operations.go in v1.76.1 logs it on a critical error and
+  // when a graceful shutdown fails.
+  static const QLatin1String kLine("Must run --resync to recover");
+  const QJsonObject output = status.value("output").toObject();
+  return output.value("output").toString().contains(kLine) ||
+         output.value("result").toString().contains(kLine);
+}
+
 int ExitCodeFromLog(const QString &log) {
   // resolveExitCode reads only the error cmd.Run's last line names: a
   // missing directory or file first, then a --max-transfer or
