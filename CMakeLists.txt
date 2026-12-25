@@ -681,6 +681,11 @@ if(BUILD_TESTING)
   target_link_libraries(remote_daemon_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
     target_link_libraries(remote_daemon_test advapi32)
+  elseif(APPLE)
+    # icon_cache.cpp asks osx_helper.mm for file type icons on macOS.
+    target_sources(remote_daemon_test PRIVATE src/osx_helper.mm)
+    find_library(REMOTE_DAEMON_COCOA_LIBRARY Cocoa REQUIRED)
+    target_link_libraries(remote_daemon_test ${REMOTE_DAEMON_COCOA_LIBRARY})
   endif()
   add_test(NAME remote_daemon_test COMMAND remote_daemon_test)
   set_tests_properties(remote_daemon_test PROPERTIES
