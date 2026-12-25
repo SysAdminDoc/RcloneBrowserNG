@@ -172,6 +172,8 @@ private:
   static bool writeFile(const QString &path, const QByteArray &data) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+  }
+
   // A stand-in rclone that runs until it's stopped.
   static QProcess *startStub(QObject *parent, const QString &key) {
     auto *process = new QProcess(parent);

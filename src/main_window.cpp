@@ -3729,6 +3729,8 @@ void MainWindow::showHiddenRemotes() {
   mHiddenByUser = 0;
   updateRemotesHiddenNotice();
   refreshRemoteGroupsVisibility();
+}
+
 void MainWindow::updateDriveClientIdNotice(const QJsonObject &dump) {
   const QString text =
       DriveClientId::Notice(DriveClientId::RemotesOnSharedId(dump));

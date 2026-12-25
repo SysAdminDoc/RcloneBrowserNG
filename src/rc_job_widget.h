@@ -35,7 +35,6 @@ public:
   void setStartedJob(const RcloneRcEngine::StartedJob &job);
   bool isRunning() const { return mRunning; }
   bool wasSuccessful() const { return mSuccess; }
-  bool isRunning() const { return mRunning; }
   bool wasCancelled() const { return mUserCancelled; }
   // What the card's Close button does, for "Clear finished".
   void dismiss() { emit closed(); }
