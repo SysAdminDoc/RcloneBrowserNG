@@ -388,6 +388,55 @@ private slots:
     QCOMPARE(filesUnder(dest).size(), 4);
   }
 
+  // sync/bisync takes --resync, --recover and --workdir as its own
+  // parameters, so those runs stay on the daemon. --localtime is a bisync
+  // flag sync/bisync doesn't take, so that run goes to core/command.
+  void bisyncsOwnFlagsTakeTheSyncRoute() {
+    const QString path1 = makeTree("bisync-one");
+    const QString path2 = QDir(mDir.path()).filePath("bisync-two");
+    QVERIFY(QDir().mkpath(path2));
+    const QString workdir = QDir(mDir.path()).filePath("bisync-work");
+
+    RcloneRcEngine engine;
+    bool started = false;
+    QString group = runAndWait(
+        engine, {"bisync", "--resync", "--workdir", workdir, path1, path2},
+        &started);
+    QVERIFY2(started, "the resync never started");
+    QVERIFY2(group.startsWith("rclonebrowser-"),
+             qPrintable("group was " + group));
+    QCOMPARE(filesUnder(path2), filesUnder(path1));
+    const QStringList listings =
+        QDir(workdir).entryList({"*.lst"}, QDir::Files);
+    QCOMPARE(listings.size(), 2);
+
+    // An interrupted run leaves only the backup listings, and only
+    // --recover goes on from them instead of asking for a resync
+    // (cmd/bisync/operations.go).
+    for (const QString &name : listings) {
+      const QString listing = QDir(workdir).filePath(name);
+      QVERIFY(QFile::rename(listing, listing + "-old"));
+    }
+    QFile added(path1 + "/added.txt");
+    QVERIFY(added.open(QIODevice::WriteOnly));
+    added.write("added");
+    added.close();
+    group = runAndWait(
+        engine, {"bisync", "--recover", "--workdir", workdir, path1, path2},
+        &started);
+    QVERIFY2(started, "the recover never started");
+    QVERIFY2(group.startsWith("rclonebrowser-"),
+             qPrintable("group was " + group));
+    QVERIFY2(QFile::exists(path2 + "/added.txt"),
+             "the recover run didn't copy the new file");
+
+    group = runAndWait(
+        engine, {"bisync", "--localtime", "--workdir", workdir, path1, path2},
+        &started);
+    QVERIFY2(started, "the --localtime run never started");
+    QVERIFY2(group.startsWith("job/"), qPrintable("group was " + group));
+  }
+
   // core/command runs a second rclone inside the daemon, and that one reads
   // the default rclone.conf unless it's told otherwise. A remote that only
   // exists in the config chosen in Preferences has to resolve there too.

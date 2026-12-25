@@ -21,7 +21,8 @@
 namespace RcSyncRequest {
 
 struct OptionSpec {
-  // "main" lands in _config, "filter" lands in _filter.
+  // "main" lands in _config, "filter" lands in _filter, and "bisync" is a
+  // top-level sync/bisync parameter.
   QString section;
   // The JSON key. rclone reports embedded fields as "RulesOpt.ExcludeRule",
   // but the wire form is flat: "ExcludeRule". Sending the nested shape was
@@ -47,9 +48,19 @@ OptionIndex IndexOptions(const QJsonObject &optionsInfo);
 // number, so a rclone that renamed it keeps those runs on core/command.
 void AddDeleteModes(OptionIndex *index, const QJsonObject &optionsGet);
 
-// CLI flags turned into the _config and _filter objects. Anything that isn't
-// a flag comes back in positional. ok is false, with reason set, as soon as
-// one flag can't be mapped.
+// bisync's own flags (--resync, --workdir, --conflict-resolve...) aren't in
+// options/info. sync/bisync takes them as top-level parameters, and the
+// daemon's rc/list help for sync/bisync names each one with its type
+// ("- resync - (bool) ..."), so they're added from there as section
+// "bisync", the flag being the name in kebab case. sync/bisync ignores a
+// parameter it doesn't know with no error (measured on v1.76.1), so a flag
+// the help doesn't name is never sent. -1 is --resync's short form.
+void AddBisyncFlags(OptionIndex *index, const QString &bisyncHelp);
+
+// CLI flags turned into the _config and _filter objects, and the sync/bisync
+// parameters when bisync is true (any other call refuses a bisync flag).
+// Anything that isn't a flag comes back in positional. ok is false, with
+// reason set, as soon as one flag can't be mapped.
 struct Options {
   bool ok = false;
   QString reason;
@@ -63,12 +74,15 @@ struct Options {
   qint64 retriesSleepMs = 0;
   // The same two as _config would carry them, only those given. Build puts
   // them into a bisync's _config for --resilient's copy retry, which reads
-  // them there. options/info lists no bisync flag, so Build refuses
-  // --resilient today and they change nothing until it can map it.
+  // them there. --resilient itself is refused (see AddBisyncFlags), so they
+  // change nothing until it can be sent.
   QJsonObject retryConfig;
+  // The sync/bisync parameters, keyed the way the daemon names them.
+  QJsonObject bisync;
 };
 
-Options MapOptions(const QStringList &tokens, const OptionIndex &index);
+Options MapOptions(const QStringList &tokens, const OptionIndex &index,
+                   bool bisync = false);
 
 struct Request {
   bool usable = false;

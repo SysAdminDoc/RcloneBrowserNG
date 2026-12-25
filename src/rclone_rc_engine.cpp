@@ -365,16 +365,24 @@ void RcloneRcEngine::loadCapabilities() {
               if (restartIfStale(generation)) {
                 return;
               }
+              // sync/bisync's help is where its own parameters are listed.
+              QString bisyncHelp;
               if (listError.isEmpty()) {
                 const QJsonArray commands =
                     listed.value("commands").toArray();
                 for (const auto &entry : commands) {
-                  mEndpoints.insert(entry.toObject().value("Path").toString());
+                  const QJsonObject command = entry.toObject();
+                  const QString path = command.value("Path").toString();
+                  mEndpoints.insert(path);
+                  if (path == QLatin1String("sync/bisync")) {
+                    bisyncHelp = command.value("Help").toString();
+                  }
                 }
               }
               postAsync("options/info", QJsonObject(), this,
-                        [this, generation](const QJsonObject &info,
-                                           const QString &infoError) {
+                        [this, generation, bisyncHelp](
+                            const QJsonObject &info,
+                            const QString &infoError) {
                           if (restartIfStale(generation)) {
                             return;
                           }
@@ -388,6 +396,8 @@ void RcloneRcEngine::loadCapabilities() {
                             finishStart(true, QString());
                             return;
                           }
+                          RcSyncRequest::AddBisyncFlags(&mOptionIndex,
+                                                        bisyncHelp);
                           // The delete timings are only in options/get.
                           postAsync("options/get", QJsonObject(), this,
                                     [this, generation](

@@ -160,7 +160,57 @@ void AddDeleteModes(OptionIndex *index, const QJsonObject &optionsGet) {
   }
 }
 
-Options MapOptions(const QStringList &tokens, const OptionIndex &index) {
+void AddBisyncFlags(OptionIndex *index, const QString &bisyncHelp) {
+  // "- path1 (required) - (string) a remote directory..." and
+  // "- resync - (bool) Performs the resync run...", one per parameter.
+  static const QRegularExpression kParameter(
+      QStringLiteral("^- (\\w+)(?: \\(required\\))? - \\((\\w+)\\)"),
+      QRegularExpression::MultilineOption);
+  QRegularExpressionMatchIterator it = kParameter.globalMatch(bisyncHelp);
+  while (it.hasNext()) {
+    const QRegularExpressionMatch match = it.next();
+    const QString name = match.captured(1);
+    // The two paths are the command's positional arguments.
+    if (name == QLatin1String("path1") || name == QLatin1String("path2")) {
+      continue;
+    }
+    QString flag = QStringLiteral("--");
+    for (const QChar c : name) {
+      if (c.isUpper()) {
+        flag += QChar('-');
+        flag += c.toLower();
+      } else {
+        flag += c;
+      }
+    }
+    // --dry-run and --max-delete are in options/info as well, and bisync
+    // reads both from the job's _config (fs.AddConfig in cmd/bisync/rc.go
+    // starts from it), so they stay there.
+    if (index->contains(flag)) {
+      continue;
+    }
+    OptionSpec spec;
+    spec.section = QStringLiteral("bisync");
+    spec.key = name;
+    spec.type = match.captured(2);
+    // Its retry resets the error count of the daemon's global stats
+    // (cmd/bisync/queue.go, v1.76.1), while a job's errors are counted in
+    // its own group, so a run the retry saved would still read as failed.
+    // The CLI counts both in the one place.
+    if (name == QLatin1String("resilient")) {
+      spec.refusal = QStringLiteral(
+          "clears the daemon's error count after a retry rather than the "
+          "job's, so a run it saves would still count as failed");
+    }
+    index->insert(flag, spec);
+    if (name == QLatin1String("resync")) {
+      index->insert(QStringLiteral("-1"), spec);
+    }
+  }
+}
+
+Options MapOptions(const QStringList &tokens, const OptionIndex &index,
+                   bool bisync) {
   Options options;
   bool deleteFlags[4] = {false, false, false, false};
 
@@ -271,6 +321,14 @@ Options MapOptions(const QStringList &tokens, const OptionIndex &index) {
       options.reason = QString("%1 %2").arg(token, spec.refusal);
       return options;
     }
+    // Any other call ignores a parameter it doesn't take, and the CLI
+    // stops on a flag its command doesn't have, so a separate rclone runs
+    // it and says so.
+    if (spec.section == QLatin1String("bisync") && !bisync) {
+      options.reason =
+          QString("%1 is only sent as a sync/bisync parameter").arg(token);
+      return options;
+    }
 
     const int deleteMode =
         spec.type == QLatin1String("DeleteMode") ? deleteModeFor(token) : 0;
@@ -285,8 +343,9 @@ Options MapOptions(const QStringList &tokens, const OptionIndex &index) {
       deleteFlags[deleteMode] = on;
       continue;
     }
-    QJsonObject &section =
-        spec.section == "filter" ? options.filter : options.config;
+    QJsonObject &section = spec.section == "filter"   ? options.filter
+                           : spec.section == "bisync" ? options.bisync
+                                                      : options.config;
 
     if (spec.type == "bool") {
       bool on = true;
@@ -407,19 +466,19 @@ Request Build(const QStringList &args, const QString &group,
     }
   }
 
-  const Options options = MapOptions(args.mid(1), index);
+  const bool bisync = request.endpoint == QLatin1String("sync/bisync");
+  const Options options = MapOptions(args.mid(1), index, bisync);
   if (!options.ok) {
     request.reason = options.reason;
     return request;
   }
   QJsonObject config = options.config;
-  if (request.endpoint == QLatin1String("sync/bisync")) {
+  if (bisync) {
     // bisync --resilient retries its own copies with ci.Retries and
     // ci.RetriesInterval (cmd/bisync/queue.go, v1.76.0). Without them a
     // sync/bisync call takes the daemon's, measured 3 tries where the task
-    // asked for 2. No bisync flag maps onto rc today (options/info lists
-    // none), so --resilient itself still sends the run to core/command and
-    // this only matters once one does.
+    // asked for 2. --resilient itself still sends the run to core/command
+    // (see AddBisyncFlags), so this only matters once it can be sent.
     for (auto it = options.retryConfig.constBegin();
          it != options.retryConfig.constEnd(); ++it) {
       config.insert(it.key(), it.value());
@@ -438,7 +497,11 @@ Request Build(const QStringList &args, const QString &group,
   request.dest = positional.at(1);
 
   QJsonObject payload;
-  if (request.endpoint == "sync/bisync") {
+  if (bisync) {
+    for (auto it = options.bisync.constBegin(); it != options.bisync.constEnd();
+         ++it) {
+      payload.insert(it.key(), it.value());
+    }
     payload.insert("path1", request.source);
     payload.insert("path2", request.dest);
   } else {
@@ -458,9 +521,8 @@ Request Build(const QStringList &args, const QString &group,
   // The CLI's bisync runs through cmd.Run with Retry false, so it never
   // runs the whole bisync again whatever --retries says (cmd/bisync/cmd.go,
   // v1.76.0). Its --resilient copy retry would read --retries from _config
-  // above, but --resilient itself sends the run to core/command today.
-  request.retries =
-      request.endpoint == QLatin1String("sync/bisync") ? 1 : options.retries;
+  // above, but --resilient itself sends the run to core/command.
+  request.retries = bisync ? 1 : options.retries;
   request.retriesSleepMs = options.retriesSleepMs;
   request.usable = true;
   return request;

@@ -342,6 +342,98 @@ private slots:
     QVERIFY(!request.payload.contains("srcFs"));
   }
 
+  // bisync's own flags go out as sync/bisync parameters, named by the
+  // daemon's rc/list help for it. This is v1.76.1's, cut to the entries the
+  // test uses; the names match cmd/bisync/rc.go and the flags cmd.go.
+  void sendsBisyncsOwnFlagsAsItsParameters() {
+    const QString help = QStringLiteral(
+        "This takes the following parameters:\n\n"
+        "- path1 (required) - (string) a remote directory string e.g. "
+        "`drive:path1`\n"
+        "- path2 (required) - (string) a remote directory string e.g. "
+        "`drive:path2`\n"
+        "- dryRun - (bool) dry-run mode\n"
+        "- maxDelete - (int) Safety check on maximum percentage of deleted "
+        "files\nallowed. If exceeded, the bisync run will abort. (default: "
+        "50%)\n"
+        "- backupDir1 - (string) --backup-dir for Path1. Must be a "
+        "non-overlapping path on\nthe same remote.  \n"
+        "- conflictResolve - (string) Automatically resolve conflicts by "
+        "preferring the\nversion that is: none, path1, path2, newer, older, "
+        "larger, smaller (default:\nnone)  \n"
+        "- maxLock - (Duration) Consider lock files older than this to be "
+        "expired\n(default: 0 (never expire)) (minimum: 2m)  \n"
+        "- recover - (bool) Automatically recover from interruptions without "
+        "requiring --\nresync.  \n"
+        "- resilient - (bool) Allow future runs to retry after certain "
+        "less-serious\nerrors, instead of requiring --resync.  \n"
+        "- resync - (bool) Performs the resync run. Equivalent to "
+        "--resync-mode path1.\nConsider using --verbose or --dry-run first.  "
+        "\n"
+        "- workdir - (string) Use custom working dir - useful for testing. "
+        "(default:\n/home/ncw/.cache/rclone/bisync)  \n");
+    OptionIndex index = realIndex();
+    // A daemon whose help names none of them keeps the run on core/command.
+    QVERIFY(!Build({"bisync", "--resync", "remote:one", "remote:two"}, "g",
+                   index)
+                 .usable);
+    RcSyncRequest::AddBisyncFlags(&index, help);
+
+    const Request request =
+        Build({"bisync", "--resync", "--recover=false", "--workdir", "C:/wd",
+               "--conflict-resolve=newer", "--max-lock", "5m",
+               "--backup-dir1", "one:bak", "--dry-run", "--max-delete", "20",
+               "remote:one", "remote:two"},
+              "g", index);
+    QVERIFY2(request.usable, qPrintable(request.reason));
+    const QJsonObject &payload = request.payload;
+    QCOMPARE(payload.value("resync"), QJsonValue(true));
+    QCOMPARE(payload.value("recover"), QJsonValue(false));
+    QCOMPARE(payload.value("workdir").toString(), QStringLiteral("C:/wd"));
+    QCOMPARE(payload.value("conflictResolve").toString(),
+             QStringLiteral("newer"));
+    QCOMPARE(payload.value("maxLock").toString(), QStringLiteral("5m"));
+    QCOMPARE(payload.value("backupDir1").toString(), QStringLiteral("one:bak"));
+    QCOMPARE(payload.value("path1").toString(), QStringLiteral("remote:one"));
+    QCOMPARE(payload.value("path2").toString(), QStringLiteral("remote:two"));
+    // These two stay in _config, which bisync reads them from.
+    QVERIFY(!payload.contains("dryRun"));
+    QVERIFY(!payload.contains("maxDelete"));
+    const QJsonObject config = payload.value("_config").toObject();
+    QCOMPARE(config.value("DryRun"), QJsonValue(true));
+    QCOMPARE(config.value("MaxDelete").toInteger(), Q_INT64_C(20));
+
+    // -1 is --resync, but not when it's another flag's value.
+    QCOMPARE(Build({"bisync", "-1", "remote:one", "remote:two"}, "g", index)
+                 .payload.value("resync"),
+             QJsonValue(true));
+    const Request negative = Build(
+        {"bisync", "--max-delete", "-1", "remote:one", "remote:two"}, "g",
+        index);
+    QVERIFY2(negative.usable, qPrintable(negative.reason));
+    QVERIFY(!negative.payload.contains("resync"));
+    QCOMPARE(negative.payload.value("_config").toObject().value("MaxDelete")
+                 .toInteger(),
+             Q_INT64_C(-1));
+
+    // --resilient, a flag the help doesn't name, and a bisync flag on a
+    // copy all go to a separate rclone.
+    const Request resilient =
+        Build({"bisync", "--resilient", "remote:one", "remote:two"}, "g",
+              index);
+    QVERIFY(!resilient.usable);
+    QVERIFY2(resilient.reason.startsWith("--resilient "),
+             qPrintable(resilient.reason));
+    QVERIFY(!Build({"bisync", "--localtime", "remote:one", "remote:two"}, "g",
+                   index)
+                 .usable);
+    const Request copy =
+        Build({"copy", "--resync", "remote:src", "remote:dst"}, "g", index);
+    QVERIFY(!copy.usable);
+    QCOMPARE(copy.reason,
+             QStringLiteral("--resync is only sent as a sync/bisync parameter"));
+  }
+
   void refusesEverythingWhenTheDaemonGaveNoMetadata() {
     // If options/info could not be read, nothing can be mapped safely.
     const Request request = Build(baseCopy(), "g", OptionIndex());
