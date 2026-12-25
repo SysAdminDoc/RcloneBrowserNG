@@ -2,6 +2,12 @@
 
 namespace JobStats {
 
+namespace {
+// About 31 million years: past any time rclone reports, and small enough
+// that the casts and date arithmetic below stay defined for a broken value.
+constexpr double kLongestSeconds = 1e15;
+} // namespace
+
 LogLine ParseLogLine(const QByteArray &raw) {
   LogLine line;
   const QJsonDocument document = QJsonDocument::fromJson(raw);
@@ -33,8 +39,9 @@ LogLine ParseLogLine(const QByteArray &raw) {
   line.stats.transfers = stats.value("transfers").toInt();
   line.stats.totalTransfers = stats.value("totalTransfers").toInt();
   line.stats.serverSideCopies = stats.value("serverSideCopies").toInt();
-  line.stats.serverSideCopyBytes =
-      static_cast<qint64>(stats.value("serverSideCopyBytes").toDouble());
+  // Bounded before the cast, which is undefined past what qint64 holds.
+  line.stats.serverSideCopyBytes = static_cast<qint64>(
+      qBound(0.0, stats.value("serverSideCopyBytes").toDouble(), 9e18));
 
   const QJsonArray transferring = stats.value("transferring").toArray();
   line.stats.transferring.reserve(transferring.size());
@@ -64,10 +71,10 @@ QString FormatDuration(double seconds) {
   if (seconds <= 0) {
     return QString();
   }
-  const int total = static_cast<int>(seconds);
-  const int hours = total / 3600;
-  const int minutes = (total % 3600) / 60;
-  const int secs = total % 60;
+  const qint64 total = static_cast<qint64>(qMin(seconds, kLongestSeconds));
+  const qint64 hours = total / 3600;
+  const qint64 minutes = (total % 3600) / 60;
+  const qint64 secs = total % 60;
   if (hours > 0) {
     return QString("%1h%2m%3s").arg(hours).arg(minutes).arg(secs);
   }
@@ -82,7 +89,8 @@ QString FormatEta(double seconds, const QDateTime &now) {
   if (left.isEmpty()) {
     return left;
   }
-  const QDateTime end = now.addSecs(static_cast<qint64>(seconds));
+  const QDateTime end =
+      now.addSecs(static_cast<qint64>(qMin(seconds, kLongestSeconds)));
   const QLocale locale = QLocale::system();
   QString when = locale.toString(end.time(), QLocale::ShortFormat);
   if (end.date() != now.date()) {

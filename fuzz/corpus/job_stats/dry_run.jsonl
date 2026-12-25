@@ -1,0 +1,2 @@
+{"time":"2026-12-07T12:08:49.9991618-05:00","level":"notice","msg":"Skipped copy as --dry-run is set (size 2)","skipped":"copy","size":2,"object":"first.txt","objectType":"*local.Object","source":"operations/operations.go:2729"}
+{"level":"info","msg":"There was nothing to transfer"}

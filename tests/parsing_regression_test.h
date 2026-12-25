@@ -8,6 +8,7 @@ class ParsingRegressionTest : public QObject {
 private slots:
   void extractsStandardListing();
   void extractsChunkedListing();
+  void aSplitEscapeStaysInsideTheName();
   void extractsEmptyListing();
   void extractsNestedMetadata();
   void preservesLargeSizes();

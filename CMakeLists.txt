@@ -51,12 +51,38 @@ if(WIN32)
   set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/LTCG /OPT:ICF /OPT:REF /CETCOMPAT /guard:cf")
 endif()
 
+# Memory and undefined-behavior checks for local runs of the app and tests.
+# MSVC has AddressSanitizer only. On Windows, the folder holding
+# clang_rt.asan_dynamic-x86_64.dll (MSVC's bin/Hostx64/x64) has to be on PATH
+# to run what this builds.
+option(ENABLE_SANITIZERS
+  "Build with AddressSanitizer, and UndefinedBehaviorSanitizer on GCC and Clang" OFF)
+# The libFuzzer targets in fuzz/. They need Clang or MSVC.
+option(ENABLE_FUZZING "Build the libFuzzer targets for the parsers" OFF)
+if(ENABLE_SANITIZERS)
+  if(MSVC)
+    # Symbols, so a report names the line it stopped on.
+    add_compile_options(/fsanitize=address /Zi)
+    add_link_options(/DEBUG)
+  else()
+    # float-cast-overflow isn't part of "undefined", and a huge size or
+    # duration cast to an integer is the mistake the parsers have made.
+    add_compile_options(-fsanitize=address,undefined,float-cast-overflow
+                        -fno-sanitize-recover=undefined,float-cast-overflow
+                        -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined,float-cast-overflow)
+  endif()
+endif()
+
 file(READ "VERSION" RCLONE_BROWSER_VERSION)
 string(STRIP "${RCLONE_BROWSER_VERSION}" RCLONE_BROWSER_VERSION)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${rclone-browser_BINARY_DIR}/build")
 
 add_subdirectory(src)
+if(ENABLE_FUZZING)
+  add_subdirectory(fuzz)
+endif()
 
 if(BUILD_TESTING)
   set(CMAKE_AUTOMOC ON)

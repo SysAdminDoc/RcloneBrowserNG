@@ -1,0 +1,1 @@
+--transfers 4 --log-file a.log --log-file=b.log -- --log-file c.log

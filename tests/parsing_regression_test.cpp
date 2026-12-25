@@ -66,6 +66,21 @@ void ParsingRegressionTest::extractsChunkedListing() {
   }
 }
 
+void ParsingRegressionTest::aSplitEscapeStaysInsideTheName() {
+  // A pipe can break a record between a backslash and the quote it escapes.
+  // That quote used to end the string, so every brace after it was counted
+  // the wrong way round and the rest of the listing never came out.
+  const QByteArray whole =
+      R"([{"Path":"a\"b.txt","Name":"ab.txt","Size":1,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},)"
+      R"({"Path":"c.txt","Name":"c.txt","Size":2,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"}])";
+  const qsizetype slash = whole.indexOf('\\');
+  const auto entries =
+      parseListing({whole.left(slash + 1), whole.mid(slash + 1)});
+  QCOMPARE(entries.size(), 2);
+  QCOMPARE(entries[0].path, QStringLiteral("remote:/a\"b.txt"));
+  QCOMPARE(entries[1].name, QStringLiteral("c.txt"));
+}
+
 void ParsingRegressionTest::extractsEmptyListing() {
   LsjsonParser::StreamSplitter splitter;
   QVERIFY(!splitter.hadData());
@@ -117,13 +132,17 @@ void ParsingRegressionTest::aGoogleDocHasNoSize() {
   // about 16 EB. An empty file next to it keeps its real 0.
   const QByteArray listing =
       R"([{"Path":"Plan.docx","Name":"Plan.docx","Size":-1,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},)"
-      R"({"Path":"empty.txt","Name":"empty.txt","Size":0,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"}])";
+      R"({"Path":"empty.txt","Name":"empty.txt","Size":0,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},)"
+      R"({"Path":"huge.bin","Name":"huge.bin","Size":1e300,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"}])";
   const auto entries = parseListing({listing});
-  QCOMPARE(entries.size(), 2);
+  QCOMPARE(entries.size(), 3);
   QVERIFY(!entries[0].sizeKnown);
   QCOMPARE(entries[0].size, static_cast<quint64>(0));
   QVERIFY(entries[1].sizeKnown);
   QCOMPARE(entries[1].size, static_cast<quint64>(0));
+  // No 64-bit size is that big, and converting it was undefined behavior.
+  QVERIFY(!entries[2].sizeKnown);
+  QCOMPARE(entries[2].size, static_cast<quint64>(0));
 }
 
 void ParsingRegressionTest::preservesUnicodeNames() {
@@ -249,6 +268,9 @@ void ParsingRegressionTest::clampsProgressAndFormatsCounts() {
   QCOMPARE(JobStats::FormatDuration(59), QStringLiteral("59s"));
   QCOMPARE(JobStats::FormatDuration(60), QStringLiteral("1m0s"));
   QCOMPARE(JobStats::FormatDuration(3600), QStringLiteral("1h0m0s"));
+  // A broken line's time used to overflow an int and print negative hours.
+  QCOMPARE(JobStats::FormatDuration(1e300),
+           QStringLiteral("277777777777h46m40s"));
 
   // The clock time a job ends, in the system's format (kapitainsky#112).
   const QDateTime twoPm(QDate(2026, 12, 25), QTime(14, 0));
@@ -261,6 +283,7 @@ void ParsingRegressionTest::clampsProgressAndFormatsCounts() {
                .arg(locale.toString(QDate(2026, 12, 26), "ddd"),
                     locale.toString(QTime(2, 0), QLocale::ShortFormat)));
   QCOMPARE(JobStats::FormatEta(0, twoPm), QString());
+  QVERIFY(JobStats::FormatEta(1e300, twoPm).startsWith("277777777777h46m40s ("));
 
   QCOMPARE(JobStats::FormatCount(3, 0), QStringLiteral("3"));
   QCOMPARE(JobStats::FormatCount(0, 7), QStringLiteral("0 / 7"));
@@ -289,6 +312,12 @@ void ParsingRegressionTest::readsServerSideCopyStats() {
       R"JSON({"level":"info","msg":"stats","stats":{"bytes":10}})JSON");
   QCOMPARE(plain.stats.serverSideCopies, 0);
   QCOMPARE(plain.stats.serverSideCopyBytes, static_cast<qint64>(0));
+
+  // Past what qint64 holds, which was an undefined conversion.
+  const JobStats::LogLine huge = JobStats::ParseLogLine(
+      R"JSON({"level":"info","msg":"stats","stats":{"serverSideCopyBytes":1e300}})JSON");
+  QCOMPARE(huge.stats.serverSideCopyBytes,
+           static_cast<qint64>(9000000000000000000LL));
 }
 
 void ParsingRegressionTest::aLogLineNamesItsFile() {

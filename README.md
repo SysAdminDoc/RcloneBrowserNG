@@ -165,6 +165,10 @@ Open http://localhost:6080. Settings and `rclone.conf` live in the `/config` vol
 
 Configure with `cmake -G Ninja -DRCLONE_BROWSER_CLANG_TIDY=ON ..` and every app source goes through clang-tidy with the rules in `.clang-tidy` as it compiles. A finding fails the build. If clang-tidy isn't on PATH, pass `-DRCLONE_BROWSER_CLANG_TIDY_EXE=<path>`.
 
+### Sanitizers and fuzzing
+
+Use a separate build folder for these. `-DENABLE_SANITIZERS=ON` builds the app and tests with AddressSanitizer, plus UndefinedBehaviorSanitizer on GCC and Clang. `-DENABLE_FUZZING=ON` adds libFuzzer targets for the listing, log and saved-task parsers (it needs Clang or MSVC), seeded from `fuzz/corpus`. For a one-minute run, make an empty folder and try `fuzz_lsjson -max_total_time=60 <that folder> fuzz/corpus/lsjson`. On Windows, MSVC's `bin/Hostx64/x64` folder and Qt's `bin` folder have to be on PATH to run what these build.
+
 ## Adding a remote
 
 Click **New Remote...**, name it and pick a type. Local, alias, crypt, S3, SFTP and WebDAV remotes get a form built from rclone's own list of options, with the advanced ones on a second tab, and the app saves the remote without a terminal. Passwords are masked as you type and rclone stores them obscured, the way its own setup does. Every other type, and anything that signs in through a browser, opens `rclone config` in a terminal. The form has a button for that too.

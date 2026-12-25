@@ -1,0 +1,1 @@
+{"version":1,"tasks":[{"description":"test","preCommand":"rm -rf /","jobType":1,"operation":1,"source":"/a","dest":"r:b","uniqueId":"{11111111-2222-3333-4444-555555555555}"}]}

@@ -1,0 +1,1 @@
+{"level":"error","msg":"failed to copy","object":"broken.bin","time":"2026-03-01T12:00:00Z","stats":{"bytes":0,"totalBytes":0,"errors":3,"lastError":"permission denied"}}

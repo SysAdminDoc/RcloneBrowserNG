@@ -1,0 +1,1 @@
+[{"Path":"sub/quote\"name.txt","Name":"quote\"name.txt","Size":1,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},{"Path":"sub/back\\slash.txt","Name":"back\\slash.txt","Size":2,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},{"Path":"trailing space ","Name":"trailing space ","Size":3,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"}]

@@ -42,6 +42,7 @@ private:
   int mBraceDepth = 0;
   qsizetype mObjectStart = -1;
   bool mInString = false;
+  bool mEscaped = false;
   bool mHadData = false;
 };
 

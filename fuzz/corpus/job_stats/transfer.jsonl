@@ -1,0 +1,1 @@
+{"level":"info","msg":"stats","stats":{"bytes":524288,"totalBytes":1048576,"speed":131072,"eta":4,"elapsedTime":3661.5,"errors":0,"checks":2,"totalChecks":5,"transfers":1,"totalTransfers":4,"transferring":[{"name":"big.bin","percentage":50,"speed":131072,"eta":4},{"name":"","percentage":10}]}}

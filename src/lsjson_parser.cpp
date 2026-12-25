@@ -14,8 +14,12 @@ QVector<QJsonObject> StreamSplitter::feed(const QByteArray &data) {
     const char c = mBuffer.at(i);
 
     if (mInString) {
-      if (c == '\\') {
-        i++;
+      // The escaped character can arrive in the next chunk, so whether one
+      // is due is kept between calls.
+      if (mEscaped) {
+        mEscaped = false;
+      } else if (c == '\\') {
+        mEscaped = true;
       } else if (c == '"') {
         mInString = false;
       }
@@ -84,7 +88,9 @@ Entry DecodeEntry(const QJsonObject &object, const QString &parentPath) {
   entry.path = ChildRemotePathFromLsjson(parentPath, object);
   if (!entry.isFolder) {
     const double size = object.value("Size").toDouble();
-    if (size < 0) {
+    // Past what 64 bits hold isn't a size either, and the cast below would be
+    // undefined for it.
+    if (size < 0 || size >= 18446744073709551616.0) {
       entry.sizeKnown = false;
     } else {
       entry.size = static_cast<quint64>(size);
