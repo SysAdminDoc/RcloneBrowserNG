@@ -153,19 +153,66 @@ public:
   QString sharedLimit() const { return mSharedLimit; }
   void stopJob(int jobId, QObject *context,
                const std::function<void(bool ok, const QString &error)> &callback);
-  // Makes a new remote with config/create and calls back with an empty
-  // error once it's saved. A name config/listremotes already has is
-  // refused, because a create over an existing remote replaces it and one
-  // that fails leaves only its type behind (measured on rclone 1.76.1). The
-  // parameters travel in the request body, so a password never reaches a
-  // command line or a log, and rclone obscures it in the config file.
+  // Where a remote's setup stands after config/create or one answer: done,
+  // a question for the person (rclone's Option, with the State to send
+  // back) or a failure. rclone saves the section before it asks anything,
+  // so the remote exists, half made, from the create until the setup
+  // finishes. A failure has already removed it.
+  struct RemoteSetupStep {
+    QString error;
+    // Empty once rclone has finished.
+    QString state;
+    // The question, an fs.Option. Empty for a step that only carries a note.
+    QJsonObject option;
+    // rclone's message for this step (ConfigOut.Error), shown with it.
+    QString note;
+    // Sent back as the answer when the step has no question.
+    QString result;
+    bool finished() const { return error.isEmpty() && state.isEmpty(); }
+  };
+  using RemoteSetupCallback = std::function<void(const RemoteSetupStep &)>;
+
+  // Makes a new remote with config/create. A name config/listremotes
+  // already has is refused, because a create over an existing remote
+  // replaces it and one that fails leaves only its type behind (measured on
+  // rclone 1.76.1). The parameters travel in the request body, so a
+  // password never reaches a command line or a log, and rclone obscures it
+  // in the config file. Only rclone's error is ever kept from a failed
+  // call: its answer repeats the request, passwords included.
   void createRemote(const QString &name, const QString &type,
                     const QJsonObject &parameters, QObject *context,
-                    const std::function<void(const QString &error)> &callback);
+                    const RemoteSetupCallback &callback);
+  // Answers the question a step asked with config/update's continue. The
+  // answer to a password question is obscured with core/obscure first, as
+  // rclone's own setup does. Answering yes to rclone's browser sign-in
+  // question makes rclone open the browser and hold this call until the
+  // sign-in is done, so it waits up to 15 minutes.
+  void answerRemoteQuestion(const QString &name, const QString &state,
+                            const QString &answer, bool isPassword,
+                            QObject *context,
+                            const RemoteSetupCallback &callback);
+  // Stops a setup partway: ends a browser sign-in rclone is waiting on and
+  // deletes the half-made remote. It carries on after its caller is gone,
+  // and a create or answer still on its way is undone when it lands.
+  void cancelRemoteSetup(const QString &name, QObject *context = nullptr,
+                         const std::function<void()> &done = {});
 
   QStringList rcCommandForDisplay(const QStringList &args) const;
 
 private:
+  // Remote setups by name: still checking the name before the create,
+  // owning a section on the daemon (from the create until rclone finishes
+  // or the section is deleted), with a call on its way, and cancelled while
+  // one was.
+  QSet<QString> mSetupStarting;
+  QSet<QString> mSetupOwned;
+  QSet<QString> mSetupInFlight;
+  QSet<QString> mSetupCancelled;
+  void postRemoteSetup(const QString &name, const QString &path,
+                       const QJsonObject &payload, int timeoutMs,
+                       const RemoteSetupCallback &deliver);
+  void discardRemote(const QString &name, const std::function<void()> &done);
+
   QProcess *mProcess = nullptr;
   QNetworkAccessManager mNetwork;
   QString mUrl;

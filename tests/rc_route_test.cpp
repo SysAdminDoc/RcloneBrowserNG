@@ -463,11 +463,14 @@ private slots:
                       const QJsonObject &parameters) {
       bool called = false;
       QString result;
-      engine.createRemote(name, type, parameters, this,
-                          [&](const QString &error) {
-                            result = error;
-                            called = true;
-                          });
+      engine.createRemote(
+          name, type, parameters, this,
+          [&](const RcloneRcEngine::RemoteSetupStep &step) {
+            result = step.error.isEmpty() && !step.finished()
+                         ? QStringLiteral("asked ") + step.state
+                         : step.error;
+            called = true;
+          });
       return QTest::qWaitFor([&]() { return called; }, 60000)
                  ? result
                  : QStringLiteral("no answer");
@@ -486,6 +489,124 @@ private slots:
     error = create("broken", "nosuchbackend", QJsonObject());
     QVERIFY(!error.isEmpty());
     QVERIFY2(!readConfig().contains("[broken]"), qPrintable(readConfig()));
+  }
+
+  // rclone's Drive setup asks its questions without signing in to anything
+  // until "Use web browser to automatically authenticate" is answered, and
+  // this never answers that one: a yes would open a browser. Measured on
+  // rclone 1.76.1: with env_auth one Yes/No question finishes the remote,
+  // and without it come the client ID warning, the client ID, the client
+  // secret (Sensitive) and then the browser question.
+  void aRemoteSetupAnswersRclonesQuestionsAndACancelLeavesNothing() {
+    QFile configFile(mConfigPath);
+    QVERIFY(configFile.open(QIODevice::ReadOnly));
+    const QByteArray original = configFile.readAll();
+    configFile.close();
+    static QStringList *logged = nullptr;
+    QStringList messages;
+    logged = &messages;
+    const QtMessageHandler previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext &, const QString &message) {
+          if (logged != nullptr) {
+            logged->append(message);
+          }
+        });
+    const auto restore = qScopeGuard([this, original, previous]() {
+      qInstallMessageHandler(previous);
+      logged = nullptr;
+      QFile file(mConfigPath);
+      if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        file.write(original);
+      }
+    });
+    auto readConfig = [this]() {
+      QFile file(mConfigPath);
+      return file.open(QIODevice::ReadOnly | QIODevice::Text)
+                 ? QString::fromUtf8(file.readAll())
+                 : QString();
+    };
+
+    RcloneRcEngine engine;
+    using Step = RcloneRcEngine::RemoteSetupStep;
+    auto waitFor = [](bool *called, Step *step) {
+      if (!QTest::qWaitFor([called]() { return *called; }, 60000)) {
+        step->error = "no answer";
+      }
+      return *step;
+    };
+    auto create = [&](const QString &name, const QJsonObject &parameters) {
+      bool called = false;
+      Step step;
+      engine.createRemote(name, "drive", parameters, this,
+                          [&](const Step &got) {
+                            step = got;
+                            called = true;
+                          });
+      return waitFor(&called, &step);
+    };
+    auto answer = [&](const QString &name, const Step &asked,
+                      const QString &value, bool isPassword) {
+      bool called = false;
+      Step step;
+      engine.answerRemoteQuestion(name, asked.state, value, isPassword, this,
+                                  [&](const Step &got) {
+                                    step = got;
+                                    called = true;
+                                  });
+      return waitFor(&called, &step);
+    };
+
+    Step step = create("teamdrive", QJsonObject{{"env_auth", "true"}});
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QCOMPARE(step.state, QStringLiteral("teamdrive_ok"));
+    QCOMPARE(step.option.value("Name").toString(),
+             QStringLiteral("config_change_team_drive"));
+    QVERIFY(step.option.value("Exclusive").toBool());
+    step = answer("teamdrive", step, "false", false);
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QVERIFY(step.finished());
+    QVERIFY2(readConfig().contains("[teamdrive]\ntype = drive\nenv_auth = true"),
+             qPrintable(readConfig()));
+
+    step = create("signin", QJsonObject());
+    QCOMPARE(step.state, QStringLiteral("client_id_warning"));
+    step = answer("signin", step, "false", false);
+    QCOMPARE(step.state, QStringLiteral("client_id_set"));
+    QVERIFY(step.option.value("Required").toBool());
+    step = answer("signin", step, "test-client-id", false);
+    QCOMPARE(step.state, QStringLiteral("client_secret_set"));
+    QVERIFY(step.option.value("Sensitive").toBool());
+    step = answer("signin", step, "setup-secret-value", false);
+    QVERIFY2(step.state.startsWith("*oauth-islocal"), qPrintable(step.state));
+    QCOMPARE(step.option.value("Name").toString(),
+             QStringLiteral("config_is_local"));
+    QVERIFY(readConfig().contains("client_secret = setup-secret-value"));
+    // Cancelled at the browser question: the half made remote goes.
+    bool cancelled = false;
+    engine.cancelRemoteSetup("signin", this, [&]() { cancelled = true; });
+    QVERIFY(QTest::qWaitFor([&]() { return cancelled; }, 60000));
+    QVERIFY2(!readConfig().contains("[signin]"), qPrintable(readConfig()));
+    QVERIFY(!readConfig().contains("setup-secret-value"));
+
+    // A password question's answer is obscured before rclone gets it, and
+    // a step rclone refuses removes the remote too.
+    step = create("refused", QJsonObject());
+    step = answer("refused", step, "false", false);
+    QCOMPARE(step.state, QStringLiteral("client_id_set"));
+    step = answer("refused", step, "plain-client-id", true);
+    QCOMPARE(step.state, QStringLiteral("client_secret_set"));
+    QVERIFY(readConfig().contains("[refused]"));
+    QVERIFY(!readConfig().contains("plain-client-id"));
+    step.state = "*bogus";
+    step = answer("refused", step, QString(), false);
+    QVERIFY2(step.error.contains("bogus"), qPrintable(step.error));
+    QVERIFY2(!readConfig().contains("[refused]"), qPrintable(readConfig()));
+
+    for (const QString &message : std::as_const(messages)) {
+      QVERIFY2(!message.contains("setup-secret-value") &&
+                   !message.contains("plain-client-id"),
+               qPrintable(message));
+    }
   }
 
   // core/command runs a second rclone inside the daemon, and that one reads

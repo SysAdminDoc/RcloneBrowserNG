@@ -281,6 +281,64 @@ private slots:
     }
   }
 
+  // The questions are the Options rclone 1.76.1 answered with while setting
+  // up a Drive remote, help cut to its first line.
+  void asksRclonesQuestionsOneAtATime() {
+    auto optionFrom = [](const char *json) {
+      return ParseProviderOption(
+          QJsonDocument::fromJson(QByteArray(json)).object());
+    };
+    RemoteQuestion question;
+
+    question.setQuestion(
+        optionFrom(R"({"Name":"config_is_local","Help":"Use web browser to automatically authenticate rclone with remote?\n * Say Y if the machine running rclone has a web browser you can use","Type":"bool","Default":true,"DefaultStr":"true","Exclusive":true,"Required":false,"IsPassword":false,"Sensitive":false,"Hide":0,
+          "Examples":[{"Help":"Yes","Value":"true"},{"Help":"No","Value":"false"}]})"),
+        QString());
+    QVERIFY(question.hasQuestion());
+    QVERIFY(question.asksForBrowserSignIn());
+    auto *yesNo = qobject_cast<QComboBox *>(question.field());
+    QVERIFY(yesNo != nullptr);
+    QVERIFY(!yesNo->isEditable());
+    QCOMPARE(yesNo->currentText(), QStringLiteral("Yes"));
+    QCOMPARE(question.answer(), QStringLiteral("true"));
+    yesNo->setCurrentIndex(yesNo->findText("No"));
+    QCOMPARE(question.answer(), QStringLiteral("false"));
+    QVERIFY(!question.missing());
+    QVERIFY(question.findChild<QLabel *>("questionText")
+                ->text()
+                .startsWith("Use web browser"));
+
+    question.setQuestion(
+        optionFrom(R"({"Name":"client_secret","Help":"Google Application Client Secret","Type":"string","Default":"","DefaultStr":"","Required":true,"Sensitive":true,"IsPassword":false,"Exclusive":false,"Hide":0})"),
+        QString());
+    QVERIFY(!question.asksForBrowserSignIn());
+    auto *secret = qobject_cast<QLineEdit *>(question.field());
+    QVERIFY(secret != nullptr);
+    QCOMPARE(secret->echoMode(), QLineEdit::Password);
+    QVERIFY(question.missing());
+    secret->setText(" s3cr3t ");
+    QVERIFY(!question.missing());
+    QCOMPARE(question.answer(), QStringLiteral("s3cr3t"));
+    QVERIFY(!question.isPassword());
+
+    // ConfigPassword's shape: the answer keeps its spaces, and the caller
+    // has it obscured.
+    question.setQuestion(
+        optionFrom(R"({"Name":"pass","Help":"Password.","Type":"string","DefaultStr":"","Required":false,"IsPassword":true,"Sensitive":false,"Exclusive":false,"Hide":0})"),
+        QString());
+    QVERIFY(question.isPassword());
+    qobject_cast<QLineEdit *>(question.field())->setText(" two words ");
+    QCOMPARE(question.answer(), QStringLiteral(" two words "));
+
+    // A step can bring a note and no question.
+    question.setQuestion(ProviderOption(),
+                         "Couldn't decode response - try again");
+    QVERIFY(!question.hasQuestion());
+    QVERIFY(!question.missing());
+    QCOMPARE(question.answer(), QString());
+    QVERIFY(!question.findChild<QLabel *>("questionNote")->isHidden());
+  }
+
   // S3's options and examples follow the provider picked.
   void showsOnlyThePickedProvidersOptions() {
     ProviderForm form(providerNamed("s3"));

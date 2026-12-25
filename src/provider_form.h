@@ -8,9 +8,10 @@
 // leading ! matches every name the list leaves out.
 bool MatchesProvider(const QString &providerList, const QString &provider);
 
-// Backends the form creates in full: everything they need is an option
-// config/providers lists, with no sign-in in a browser or follow-up
-// question. The rest still go to rclone's setup in a terminal.
+// Backends the form sets up: their options are in config/providers, and
+// any follow-up question rclone asks (Drive's, OneDrive's and Dropbox's
+// browser sign-in included) is answered in the same window. The rest still
+// go to rclone's setup in a terminal.
 bool ProviderFormSupported(const QString &prefix);
 
 // The options of one backend as a form, built from config/providers. The
@@ -67,4 +68,41 @@ private:
   void fillExamples(const Row &row);
   void applyProvider();
   void refreshCommand();
+};
+
+// A follow-up question from rclone partway through a remote's setup: the
+// Option config/create or config/update answers with. It shows rclone's own
+// wording and a field for the answer: a list for the examples (labelled
+// with their help, so a Yes/No question reads Yes and No), a check box for
+// a bool and a line for the rest, masked for a password or a Sensitive
+// value such as a client secret or a pasted token.
+class RemoteQuestion : public QWidget {
+  Q_OBJECT
+public:
+  explicit RemoteQuestion(QWidget *parent = nullptr);
+
+  // A note is rclone's message for this step (ConfigOut.Error), such as
+  // why a pasted token didn't work. A step can carry a note and no
+  // question, and then there's no field.
+  void setQuestion(const ProviderOption &option, const QString &note);
+  bool hasQuestion() const { return mField != nullptr; }
+  // What to send back: the field's value, or rclone's default for a field
+  // left empty.
+  QString answer() const;
+  // The question needs an answer and the field is empty.
+  bool missing() const;
+  // rclone obscures the answer to a password question itself only in its
+  // own terminal setup, so it has to be obscured before it's sent.
+  bool isPassword() const { return mOption.isPassword; }
+  // rclone's "Use web browser to automatically authenticate" question.
+  // Answering yes makes rclone open a browser for the sign-in and wait.
+  bool asksForBrowserSignIn() const;
+  QWidget *field() const { return mField; }
+
+private:
+  ProviderOption mOption;
+  QLabel *mText = nullptr;
+  QLabel *mNote = nullptr;
+  QFormLayout *mForm = nullptr;
+  QWidget *mField = nullptr;
 };

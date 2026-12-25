@@ -26,11 +26,13 @@ bool MatchesProvider(const QString &providerList, const QString &provider) {
 
 bool ProviderFormSupported(const QString &prefix) {
   // Measured on rclone 1.76.1: config/create with nonInteractive makes each
-  // of these in one call. Drive and the other sign-in backends answer with
-  // a question instead (State "client_id_warning" for drive).
-  static const QStringList kSupported{"alias", "azureblob", "b2",   "crypt",
-                                      "ftp",   "http",      "local", "s3",
-                                      "sftp",  "smb",       "webdav"};
+  // of these in one call, except the last three. Drive, OneDrive and
+  // Dropbox answer with questions, rclone's browser sign-in among them,
+  // which the setup window asks one at a time.
+  static const QStringList kSupported{
+      "alias", "azureblob", "b2",     "crypt", "ftp",   "http",    "local",
+      "s3",    "sftp",      "smb",    "webdav", "drive", "onedrive",
+      "dropbox"};
   return kSupported.contains(prefix);
 }
 
@@ -356,4 +358,118 @@ QWidget *ProviderForm::field(const QString &option) const {
     }
   }
   return nullptr;
+}
+
+RemoteQuestion::RemoteQuestion(QWidget *parent) : QWidget(parent) {
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(10);
+  mNote = new QLabel(this);
+  mNote->setObjectName("questionNote");
+  mNote->setWordWrap(true);
+  mNote->setTextFormat(Qt::PlainText);
+  mNote->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  mNote->hide();
+  layout->addWidget(mNote);
+  // rclone's wording can hold a link or a command to copy.
+  mText = new QLabel(this);
+  mText->setObjectName("questionText");
+  mText->setWordWrap(true);
+  mText->setTextFormat(Qt::PlainText);
+  mText->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                 Qt::TextSelectableByKeyboard);
+  layout->addWidget(mText);
+  mForm = new QFormLayout();
+  mForm->setLabelAlignment(Qt::AlignRight);
+  mForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  layout->addLayout(mForm);
+  layout->addStretch(1);
+}
+
+void RemoteQuestion::setQuestion(const ProviderOption &option,
+                                 const QString &note) {
+  mOption = option;
+  mNote->setText(note.trimmed());
+  mNote->setVisible(!mNote->text().isEmpty());
+  mText->setText(option.help.trimmed());
+  mText->setVisible(!mText->text().isEmpty());
+  while (mForm->rowCount() > 0) {
+    mForm->removeRow(0);
+  }
+  mField = nullptr;
+  if (option.name.isEmpty()) {
+    return;
+  }
+
+  QWidget *field = nullptr;
+  if (!option.examples.isEmpty()) {
+    auto *combo = new QComboBox(this);
+    combo->setEditable(!option.exclusive);
+    if (combo->isEditable()) {
+      combo->setInsertPolicy(QComboBox::NoInsert);
+    }
+    int defaultIndex = -1;
+    for (const ProviderExample &example : option.examples) {
+      const QString help = firstLine(example.help);
+      combo->addItem(help.isEmpty() ? example.value : help, example.value);
+      combo->setItemData(combo->count() - 1, example.help.trimmed(),
+                         Qt::ToolTipRole);
+      if (defaultIndex < 0 && example.value == option.defaultStr) {
+        defaultIndex = combo->count() - 1;
+      }
+    }
+    if (defaultIndex >= 0) {
+      combo->setCurrentIndex(defaultIndex);
+    } else if (combo->isEditable()) {
+      combo->setCurrentIndex(-1);
+      combo->setEditText(QString());
+    }
+    field = combo;
+  } else if (option.type == QLatin1String("bool")) {
+    auto *check = new QCheckBox("Yes", this);
+    check->setChecked(option.defaultStr == QLatin1String("true"));
+    field = check;
+  } else {
+    auto *line = new QLineEdit(this);
+    if (option.isPassword || option.sensitive) {
+      line->setEchoMode(QLineEdit::Password);
+    }
+    line->setPlaceholderText(option.defaultStr);
+    field = line;
+  }
+  field->setObjectName(option.name);
+  field->setAccessibleName(option.name);
+  field->setAccessibleDescription(option.help.trimmed());
+  mForm->addRow(option.required ? "Answer (required):" : "Answer:", field);
+  mField = field;
+}
+
+QString RemoteQuestion::answer() const {
+  QString value;
+  if (auto *combo = qobject_cast<QComboBox *>(mField)) {
+    if (!combo->isEditable()) {
+      value = combo->currentData().toString();
+    } else {
+      // A picked example shows its help, not its value.
+      const QString text = combo->currentText().trimmed();
+      const int picked = combo->findText(text, Qt::MatchExactly);
+      value = picked >= 0 ? combo->itemData(picked).toString() : text;
+    }
+  } else if (auto *check = qobject_cast<QCheckBox *>(mField)) {
+    return check->isChecked() ? QStringLiteral("true")
+                              : QStringLiteral("false");
+  } else if (auto *line = qobject_cast<QLineEdit *>(mField)) {
+    value = mOption.isPassword ? line->text() : line->text().trimmed();
+  } else {
+    return QString();
+  }
+  return value.isEmpty() ? mOption.defaultStr : value;
+}
+
+bool RemoteQuestion::missing() const {
+  return mField != nullptr && mOption.required && answer().isEmpty();
+}
+
+bool RemoteQuestion::asksForBrowserSignIn() const {
+  return mOption.name == QLatin1String("config_is_local");
 }

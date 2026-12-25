@@ -5,7 +5,9 @@ QString valueToString(const QJsonObject &object, const char *key) {
   return object.value(QLatin1String(key)).toString().trimmed();
 }
 
-ProviderOption optionFrom(const QJsonObject &object) {
+} // namespace
+
+ProviderOption ParseProviderOption(const QJsonObject &object) {
   ProviderOption option;
   option.name = valueToString(object, "Name");
   option.help = object.value(QLatin1String("Help")).toString();
@@ -28,7 +30,6 @@ ProviderOption optionFrom(const QJsonObject &object) {
   }
   return option;
 }
-} // namespace
 
 QVector<RemoteProvider> ParseRemoteProviders(const QByteArray &json,
                                              QString *error) {
@@ -70,7 +71,7 @@ QVector<RemoteProvider> ParseRemoteProviders(const QByteArray &json,
     }
     for (const auto &option :
          object.value(QLatin1String("Options")).toArray()) {
-      ProviderOption parsed = optionFrom(option.toObject());
+      ProviderOption parsed = ParseProviderOption(option.toObject());
       if (!parsed.name.isEmpty()) {
         provider.options.append(parsed);
       }

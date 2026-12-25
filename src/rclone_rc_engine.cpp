@@ -12,6 +12,25 @@ constexpr int kRcRequestTimeoutMs = 10000;
 // Asking what a transfer's source is makes the daemon open the remote, which
 // on a cold start means signing in and walking the path.
 constexpr int kRcSourceCheckTimeoutMs = 30000;
+// rclone holds the answer to its browser sign-in question until the sign-in
+// is done or config/oauthstop ends it.
+constexpr int kRemoteAnswerTimeoutMs = 15 * 60 * 1000;
+
+// A setup callback that's dropped once its context is gone. A null context
+// means always call.
+RcloneRcEngine::RemoteSetupCallback
+guardedSetupCallback(QObject *context,
+                     const RcloneRcEngine::RemoteSetupCallback &callback) {
+  const bool tracksContext = context != nullptr;
+  const QPointer<QObject> contextGuard(context);
+  return [tracksContext, contextGuard,
+          callback](const RcloneRcEngine::RemoteSetupStep &step) {
+    if (!callback || (tracksContext && contextGuard.isNull())) {
+      return;
+    }
+    callback(step);
+  };
+}
 
 QString makeRcUrl(quint16 port) {
   return QString("http://localhost:%1/").arg(port);
@@ -1190,33 +1209,54 @@ void RcloneRcEngine::stopJob(
             });
 }
 
-void RcloneRcEngine::createRemote(
-    const QString &name, const QString &type, const QJsonObject &parameters,
-    QObject *context,
-    const std::function<void(const QString &error)> &callback) {
-  auto answer = [callback](const QString &error) {
-    if (callback) {
-      callback(error);
-    }
+void RcloneRcEngine::createRemote(const QString &name, const QString &type,
+                                  const QJsonObject &parameters,
+                                  QObject *context,
+                                  const RemoteSetupCallback &callback) {
+  const RemoteSetupCallback deliver = guardedSetupCallback(context, callback);
+  auto fail = [deliver](const QString &error) {
+    RemoteSetupStep step;
+    step.error = error;
+    deliver(step);
   };
-  ensureStartedAsync(context, [this, name, type, parameters, context,
-                               answer](bool ok, const QString &startError) {
+  // A cancel that comes before the create is posted only has to stop it:
+  // there's no section yet, and the name may belong to a remote already.
+  auto stopIfCancelled = [this, name]() {
+    if (!mSetupCancelled.remove(name)) {
+      return false;
+    }
+    mSetupStarting.remove(name);
+    return true;
+  };
+  mSetupCancelled.remove(name);
+  mSetupStarting.insert(name);
+  ensureStartedAsync(nullptr, [this, name, type, parameters, deliver, fail,
+                               stopIfCancelled](bool ok,
+                                                const QString &startError) {
+    if (stopIfCancelled()) {
+      return;
+    }
     if (!ok) {
-      answer(startError);
+      mSetupStarting.remove(name);
+      fail(startError);
       return;
     }
     postAsync(
-        "config/listremotes", QJsonObject(), context,
-        [this, name, type, parameters, context,
-         answer](const QJsonObject &listed, const QString &listError) {
+        "config/listremotes", QJsonObject(), nullptr,
+        [this, name, type, parameters, deliver, fail,
+         stopIfCancelled](const QJsonObject &listed, const QString &listError) {
+          if (stopIfCancelled()) {
+            return;
+          }
+          mSetupStarting.remove(name);
           if (!listError.isEmpty()) {
-            answer(listError);
+            fail(listError);
             return;
           }
           if (listed.value("remotes").toArray().contains(QJsonValue(name))) {
-            answer(QString("A remote named \"%1\" already exists. Pick "
-                           "another name.")
-                       .arg(name));
+            fail(QString("A remote named \"%1\" already exists. Pick another "
+                         "name.")
+                     .arg(name));
             return;
           }
           // obscure: the form sends what was typed, and rclone would keep a
@@ -1229,39 +1269,148 @@ void RcloneRcEngine::createRemote(
           payload.insert("type", type);
           payload.insert("parameters", parameters);
           payload.insert("opt", opt);
-          // A failed call's answer repeats the request, passwords
-          // included, under "input", so only its error is kept.
-          postAsync(
-              "config/create", payload, context,
-              [this, name, type, context, answer](const QJsonObject &created,
-                                                  const QString &error) {
-                const bool question =
-                    !created.value("State").toString().isEmpty() ||
-                    created.value("Option").isObject();
-                if (error.isEmpty() && !question) {
-                  answer(QString());
-                  return;
-                }
-                // rclone saves the section before anything can fail, so a
-                // failure or a follow-up question leaves a half made remote.
-                // The name was free a moment ago, so this deletes nothing
-                // else.
-                const QString why =
-                    !error.isEmpty()
-                        ? error
-                        : QString("rclone has a follow-up question for %1 "
-                                  "that this form can't answer yet. Use "
-                                  "rclone's own setup for it.")
-                              .arg(type);
-                QJsonObject remove;
-                remove.insert("name", name);
-                postAsync("config/delete", remove, context,
-                          [answer, why](const QJsonObject &, const QString &) {
-                            answer(why);
-                          });
-              });
+          // The name was free a moment ago, so the section the create
+          // makes is this setup's to delete.
+          mSetupOwned.insert(name);
+          postRemoteSetup(name, "config/create", payload, 0, deliver);
         });
   });
+}
+
+void RcloneRcEngine::answerRemoteQuestion(const QString &name,
+                                          const QString &state,
+                                          const QString &answer,
+                                          bool isPassword, QObject *context,
+                                          const RemoteSetupCallback &callback) {
+  const RemoteSetupCallback deliver = guardedSetupCallback(context, callback);
+  if (!mSetupOwned.contains(name)) {
+    RemoteSetupStep step;
+    step.error = QString("The setup of %1 has already ended.").arg(name);
+    deliver(step);
+    return;
+  }
+  auto send = [this, name, state, deliver](const QString &result) {
+    QJsonObject opt;
+    opt.insert("nonInteractive", true);
+    opt.insert("continue", true);
+    opt.insert("state", state);
+    opt.insert("result", result);
+    QJsonObject payload;
+    payload.insert("name", name);
+    payload.insert("parameters", QJsonObject());
+    payload.insert("opt", opt);
+    postRemoteSetup(name, "config/update", payload, kRemoteAnswerTimeoutMs,
+                    deliver);
+  };
+  if (!isPassword) {
+    send(answer);
+    return;
+  }
+  // rclone's terminal setup obscures a typed password before the backend
+  // sees it, and the backend stores what it's handed.
+  mSetupInFlight.insert(name);
+  QJsonObject clear;
+  clear.insert("clear", answer);
+  postAsync("core/obscure", clear, nullptr,
+            [this, name, deliver, send](const QJsonObject &reply,
+                                        const QString &error) {
+              mSetupInFlight.remove(name);
+              if (mSetupCancelled.remove(name)) {
+                discardRemote(name, {});
+                return;
+              }
+              const QString obscured = reply.value("obscured").toString();
+              if (!error.isEmpty() || obscured.isEmpty()) {
+                RemoteSetupStep step;
+                step.error = error.isEmpty()
+                                 ? QStringLiteral("rclone didn't obscure the "
+                                                  "password.")
+                                 : error;
+                mSetupOwned.remove(name);
+                discardRemote(name, [deliver, step]() { deliver(step); });
+                return;
+              }
+              send(obscured);
+            });
+}
+
+void RcloneRcEngine::cancelRemoteSetup(const QString &name, QObject *context,
+                                       const std::function<void()> &done) {
+  const bool tracksContext = context != nullptr;
+  const QPointer<QObject> contextGuard(context);
+  auto finish = [tracksContext, contextGuard, done]() {
+    if (done && !(tracksContext && contextGuard.isNull())) {
+      done();
+    }
+  };
+  if (mSetupStarting.contains(name)) {
+    mSetupCancelled.insert(name);
+    finish();
+    return;
+  }
+  if (!mSetupOwned.remove(name)) {
+    finish();
+    return;
+  }
+  if (mSetupInFlight.contains(name)) {
+    mSetupCancelled.insert(name);
+  }
+  discardRemote(name, finish);
+}
+
+void RcloneRcEngine::postRemoteSetup(const QString &name, const QString &path,
+                                     const QJsonObject &payload, int timeoutMs,
+                                     const RemoteSetupCallback &deliver) {
+  mSetupInFlight.insert(name);
+  // A failed call's answer repeats the request under "input", passwords
+  // and answers included, so only its error is kept.
+  postAsync(
+      path, payload, nullptr,
+      [this, name, deliver](const QJsonObject &reply, const QString &error) {
+        mSetupInFlight.remove(name);
+        if (mSetupCancelled.remove(name)) {
+          // Whatever rclone made of it, the setup was stopped meanwhile.
+          discardRemote(name, {});
+          return;
+        }
+        RemoteSetupStep step;
+        step.error = error;
+        if (error.isEmpty()) {
+          step.state = reply.value("State").toString();
+          step.option = reply.value("Option").toObject();
+          step.note = reply.value("Error").toString();
+          step.result = reply.value("Result").toString();
+        }
+        if (!step.error.isEmpty()) {
+          // rclone saves the section before anything can fail, so a
+          // failure leaves a half made remote.
+          mSetupOwned.remove(name);
+          discardRemote(name, [deliver, step]() { deliver(step); });
+          return;
+        }
+        if (step.state.isEmpty()) {
+          mSetupOwned.remove(name);
+        }
+        deliver(step);
+      },
+      timeoutMs);
+}
+
+void RcloneRcEngine::discardRemote(const QString &name,
+                                   const std::function<void()> &done) {
+  // Ends a browser sign-in rclone is waiting on. With none running it
+  // answers with an error, which changes nothing.
+  postAsync("config/oauthstop", QJsonObject(), nullptr,
+            [this, name, done](const QJsonObject &, const QString &) {
+              QJsonObject remove;
+              remove.insert("name", name);
+              postAsync("config/delete", remove, nullptr,
+                        [done](const QJsonObject &, const QString &) {
+                          if (done) {
+                            done();
+                          }
+                        });
+            });
 }
 
 QStringList RcloneRcEngine::rcCommandForDisplay(const QStringList &args) const {

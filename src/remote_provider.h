@@ -46,4 +46,7 @@ struct RemoteProvider {
 
 QVector<RemoteProvider> ParseRemoteProviders(const QByteArray &json,
                                              QString *error);
+// One fs.Option object: an entry of a backend's Options, or the question
+// config/create and config/update answer with during a remote's setup.
+ProviderOption ParseProviderOption(const QJsonObject &object);
 QString RemoteProviderDisplayName(const RemoteProvider &provider);
