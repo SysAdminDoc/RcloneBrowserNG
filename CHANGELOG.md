@@ -36,6 +36,11 @@
 -   ADDED: Mounting on Windows without WinFsp offers to install it. The app downloads the current release from WinFsp's GitHub, checks who signed it, runs the installer and then mounts.
 
 -   ADDED: After you stop a bisync running on the daemon, or rclone aborts one and asks for `--resync`, its card now explains why and offers a Resync button.
+-   ADDED: New Remote sets up local, alias, crypt, S3, SFTP and WebDAV remotes in a form built from rclone's own option list, with the advanced options on a second tab. Other types still open rclone's setup in a terminal, and the form has a button for that too. A name that's already taken is refused instead of replacing that remote.
+-   ADDED: After a bisync that hit conflicts, the job card offers Review conflicts. It shows both versions with size, date and hash, and lets you keep one side's version or both.
+-   ADDED: A finished sync, copy or move offers Changes, a list of the files it added, replaced, deleted or couldn't transfer, with filters. The list stays with the job history and goes when its row does.
+-   ADDED: A Preferences switch runs a remote rclone's transfers as separate processes, so `global.` options set in that machine's environment apply too.
+-   CHANGED: Bisync's own options, such as `--resync`, `--recover`, `--workdir` and `--conflict-resolve`, go straight to rclone's bisync call, so those runs stay on the app's daemon with live progress. Options that call doesn't take, like `--localtime`, still run as a command.
 ### Security
 -   SECURITY: Serving a folder now stays on this computer, asks for a generated login and is read-only unless you change it. DLNA has no login and still reaches your network, and its card says so.
 -   SECURITY: The remote control login no longer shows up on rclone's command line or in a copied mount command.
@@ -85,6 +90,10 @@
 -   FIXED: On the daemon card, a soft `--max-transfer` stop that comes with a new error worth retrying now gets all its tries, and a backend's retry-after wait on the last try is waited out as the command line does. A `--max-delete-size` run that has to stay in one stats group no longer refuses a 0-byte delete.
 -   FIXED: A daemon job that runs as its own rclone now shows its log and records the right exit code when the task sends rclone's log to its own `--log-file`. On a remote daemon the card says the code came from a run with no log.
 -   FIXED: Opening an empty folder showed a "Listing failed" box that said "Failed to parse listing". An empty folder now just lists as empty.
+-   FIXED: Deleting one of two Google Drive files that share a name in a folder deleted both. Only the one you picked goes now, and refreshing a folder like that no longer adds an extra row each time.
+-   FIXED: The deletion preview checks a copy or move against a delete cap set in the remote's rclone.conf section, on a remote rclone too, and a move between aliases of one local drive no longer warns about deletes it won't make.
+-   FIXED: Multi-file deletes and pane moves honor `global.` options in rclone.conf, such as a delete cap or a backup folder, by running on the command line when a section sets one.
+-   FIXED: A retry reads rclone.conf again, so a `global.` option added between tries still applies.
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
 -   CHANGED: On Qt older than 6.5, where Qt can't report the system color scheme, the app reads the system palette to decide between light and dark at startup

@@ -46,6 +46,7 @@ Supports Windows, macOS, GNU/Linux and the BSD family.
 *   Upload, download, create folders, rename, move and delete files and folders
 *   Calculate folder sizes, export file lists, copy rclone commands to clipboard
 *   Run multiple jobs in the background, with per-file progress
+*   After a run, see what it changed, and settle a bisync's conflicts one file at a time
 *   Cohesive light and dark native interface with clear focus states, status badges, context-aware action hints, inline validation and polished empty/loading/error feedback
 *   Drag & drop from your file explorer to upload
 *   Change a running transfer's speed limit, or let it slow down on its own while other apps use the network

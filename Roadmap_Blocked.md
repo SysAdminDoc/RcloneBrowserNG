@@ -65,6 +65,17 @@ Only work that needs the maintainer's own accounts, identity, money or say-so, o
 
 ---
 
+## P2 Needs a test account
+
+- [ ] P2 Word a Dropbox or Koofr `--suffix` replace as a delete
+  Blocked on: a Dropbox or Koofr remote to measure on. The path only runs on those two backends (they return ErrorCantSetModTimeWithoutDelete), and a dry run can't show it, so the item's acceptance asks for a measured run first. This PC has no remote of either type.
+  Re-tested 2026-12-25: the code reading still holds on rclone 1.76.1 (fs/operations/operations.go equal() removes the old file when `--backup-dir` is empty), and `src/sync_preview.cpp` still words every re-upload under a backup the same way.
+  Recommendation: say yes to a free Koofr account used only as a test remote (an app password for rclone, nothing else stored there), because Koofr's free plan needs no card and keeps the test away from anyone's real Dropbox. If the answer is no, the wording can ship from the source reading with a fixture row marked unmeasured, which risks a summary line that doesn't match what rclone logs.
+  Why: on a remote that can't set a file's time without deleting it (backend/dropbox and backend/koofr return ErrorCantSetModTimeWithoutDelete), equal() removes the old file when `--backup-dir` is empty (fs/operations/operations.go:338-348, v1.76.0) instead of renaming it to the `--suffix` name, and that remove isn't counted against the caps. The summary says the old copy moves into the backup and warns about a cap it can't reach.
+  Acceptance: measured first on a Dropbox or Koofr remote with `--suffix .old` and a file whose time differs; the summary says the old copy is removed, not backed up, and gives no cap warning for it, as a fixture row.
+
+---
+
 ## P3 Waiting on rclone
 
 - [ ] P3 Let a same-group try delete what the CLI's would
