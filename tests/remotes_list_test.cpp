@@ -1105,7 +1105,8 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(remoteNames(remotes), QStringList{"nasonly"},
                               60000);
     QVERIFY(!window->findChild<QPushButton *>("config")->isEnabled());
-    QVERIFY(!window->findChild<QPushButton *>("newRemote")->isEnabled());
+    auto *newRemote = window->findChild<QPushButton *>("newRemote");
+    QVERIFY(newRemote->isEnabled());
 
     auto *open = window->findChild<QPushButton *>("open");
     QVERIFY(open != nullptr);
@@ -1130,6 +1131,65 @@ private slots:
     };
     QTRY_COMPARE_WITH_TIMEOUT(listedNames(),
                               (QStringList{"Projects", "far.txt"}), 60000);
+
+    // New Remote makes the remote on that rclone from its own provider list,
+    // with no terminal and no command line for this computer's config.
+    QStringList offered;
+    bool formShown = false;
+    bool commandShown = true;
+    bool terminalOffered = true;
+    QStringList messages;
+    QTimer watcher;
+    QObject::connect(&watcher, &QTimer::timeout, [&]() {
+      for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (!top->isVisible()) {
+          continue;
+        }
+        if (auto *box = qobject_cast<QMessageBox *>(top)) {
+          messages << box->text();
+          box->done(QMessageBox::Ok);
+        } else if (top->windowTitle() == QLatin1String("Create Remote") &&
+                   offered.isEmpty()) {
+          auto *provider = top->findChild<QComboBox *>();
+          for (int i = 0; i < provider->count(); ++i) {
+            offered << provider->itemData(i).toString();
+          }
+          for (auto *edit : top->findChildren<QLineEdit *>()) {
+            if (edit->parentWidget() == top) {
+              edit->setText("nasbucket");
+            }
+          }
+          provider->setCurrentText("s3");
+          clickOk(top);
+        } else if (top->windowTitle() == QLatin1String("Set Up nasbucket") &&
+                   !formShown) {
+          formShown = true;
+          commandShown =
+              top->findChild<QLineEdit *>("configCommand")->isVisible();
+          terminalOffered = false;
+          for (auto *button : top->findChildren<QPushButton *>()) {
+            terminalOffered = terminalOffered ||
+                              button->text() == QLatin1String("Use rclone's Setup");
+          }
+          clickOk(top);
+        }
+      }
+    });
+    watcher.start(50);
+    newRemote->click();
+    QTRY_VERIFY2_WITH_TIMEOUT(remoteNames(remotes).contains("nasbucket") ||
+                                  !messages.isEmpty(),
+                              qPrintable(messages.join("\n")), 60000);
+    watcher.stop();
+    QVERIFY2(messages.isEmpty(), qPrintable(messages.join("\n")));
+    QVERIFY(offered.contains("s3"));
+    QVERIFY(offered.contains("drive"));
+    QVERIFY(!offered.contains("combine"));
+    QVERIFY(formShown);
+    QVERIFY(!commandShown);
+    QVERIFY(!terminalOffered);
+    QVERIFY(config.open(QIODevice::ReadOnly | QIODevice::Text));
+    QVERIFY(config.readAll().contains("[nasbucket]"));
   }
 
   void failingPostCommandIsReportedRatherThanSwallowed() {

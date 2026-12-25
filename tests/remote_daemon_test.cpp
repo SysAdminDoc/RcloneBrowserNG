@@ -1014,6 +1014,133 @@ private slots:
     QVERIFY(served("dst-native/sub/two.txt"));
   }
 
+  // New Remote with a remote rclone: the form's create and every answer go
+  // to that daemon, whose config gets the remote. A sign-in there is a token
+  // pasted from rclone authorize, since a browser would open on that
+  // computer. Measured on rclone 1.76.1: No at config_is_local brings
+  // config_token (Required, Sensitive) with `rclone authorize "drive"` in its
+  // help, a paste rclone can't decode comes back as a note alone with the
+  // same state, and a token in the JSON form is taken without reaching
+  // Google. No real sign-in happens here.
+  void aRemoteIsSetUpOnTheRemoteRcloneWithAPastedToken() {
+    if (mDaemon == nullptr) {
+      QSKIP("no daemon");
+    }
+    static QStringList *logged = nullptr;
+    QStringList messages;
+    logged = &messages;
+    const QtMessageHandler previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext &, const QString &message) {
+          if (logged != nullptr) {
+            logged->append(message);
+          }
+        });
+    const auto restore = qScopeGuard([this, previous]() {
+      qInstallMessageHandler(previous);
+      logged = nullptr;
+      QString ignored;
+      for (const char *name : {"nass3", "nasdrive"}) {
+        call("config/delete", QJsonObject{{"name", name}}, &ignored);
+      }
+    });
+    const QString daemonConfig = QDir(mDir.path()).filePath("daemon.conf");
+    auto readConfig = [daemonConfig]() {
+      QFile file(daemonConfig);
+      return file.open(QIODevice::ReadOnly | QIODevice::Text)
+                 ? QString::fromUtf8(file.readAll())
+                 : QString();
+    };
+
+    RcloneRcEngine engine;
+    QCOMPARE(startEngine(engine, mRemote), QString());
+    QVERIFY(engine.isRemote());
+    using Step = RcloneRcEngine::RemoteSetupStep;
+    auto waitFor = [](bool *called, Step *step) {
+      if (!QTest::qWaitFor([called]() { return *called; }, 60000)) {
+        step->error = "no answer";
+      }
+      return *step;
+    };
+    auto create = [&](const QString &name, const QString &type,
+                      const QJsonObject &parameters) {
+      bool called = false;
+      Step step;
+      engine.createRemote(name, type, parameters, this, [&](const Step &got) {
+        step = got;
+        called = true;
+      });
+      return waitFor(&called, &step);
+    };
+    auto answer = [&](const QString &name, const Step &asked,
+                      const QString &value) {
+      bool called = false;
+      Step step;
+      engine.answerRemoteQuestion(name, asked.state, value, false, this,
+                                  [&](const Step &got) {
+                                    step = got;
+                                    called = true;
+                                  });
+      return waitFor(&called, &step);
+    };
+
+    Step step = create("nass3", "s3",
+                       QJsonObject{{"provider", "Minio"},
+                                   {"access_key_id", "nas-key-id"},
+                                   {"secret_access_key", "nas-secret-key"},
+                                   {"endpoint", "http://127.0.0.1:9"}});
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QVERIFY(step.finished());
+    QVERIFY2(readConfig().contains("[nass3]\ntype = s3\n"),
+             qPrintable(readConfig()));
+    QVERIFY(readConfig().contains("provider = Minio"));
+
+    step = create("nasdrive", "drive", QJsonObject());
+    QCOMPARE(step.state, QStringLiteral("client_id_warning"));
+    step = answer("nasdrive", step, "true");
+    QCOMPARE(step.option.value("Name").toString(),
+             QStringLiteral("config_is_local"));
+    // What the setup window sends by itself on a remote rclone.
+    step = answer("nasdrive", step, "false");
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QCOMPARE(step.option.value("Name").toString(),
+             QStringLiteral("config_token"));
+    QVERIFY(step.option.value("Required").toBool());
+    QVERIFY(step.option.value("Sensitive").toBool());
+    QVERIFY2(step.option.value("Help").toString().contains(
+                 "rclone authorize \"drive\""),
+             qPrintable(step.option.value("Help").toString()));
+    const Step tokenStep = step;
+
+    step = answer("nasdrive", tokenStep, "not-a-token");
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QVERIFY(step.option.isEmpty());
+    QVERIFY2(step.note.contains("Couldn't decode"), qPrintable(step.note));
+    QCOMPARE(step.state, tokenStep.state);
+
+    step = answer("nasdrive", tokenStep,
+                  "{\"access_token\":\"fake-access\",\"token_type\":"
+                  "\"Bearer\",\"refresh_token\":\"fake-refresh\",\"expiry\":"
+                  "\"2030-01-01T00:00:00Z\"}");
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QCOMPARE(step.option.value("Name").toString(),
+             QStringLiteral("config_change_team_drive"));
+    step = answer("nasdrive", step, "false");
+    QVERIFY2(step.error.isEmpty(), qPrintable(step.error));
+    QVERIFY(step.finished());
+    QVERIFY(readConfig().contains("[nasdrive]\ntype = drive\n"));
+    QVERIFY(readConfig().contains("fake-refresh"));
+
+    // Nothing went to this computer's config.
+    QVERIFY(!QFile::exists(
+        QDir(mDir.path()).filePath("not-this-one/rclone.conf")));
+    for (const QString &message : std::as_const(messages)) {
+      QVERIFY2(!message.contains("fake-refresh") &&
+                   !message.contains("nas-secret-key") &&
+                   !message.contains("not-a-token"),
+               qPrintable(message));
+    }
+  }
+
   // The deletion check adds up what a sync would remove. core/transferred
   // names only the last 100 files, so the rest have to come from elsewhere,
   // and none of it through core/command.

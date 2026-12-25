@@ -177,6 +177,8 @@ Click **New Remote...**, name it and pick a type. Local, alias, crypt, S3, B2, A
 
 Google Drive, OneDrive and Dropbox use the same form. When rclone has a question partway through, such as Drive's warning about its shared client ID or whether to sign in with a browser on this PC, the window asks it and sends your answer back. Saying yes to the browser sign-in opens the provider's sign-in page, and the window carries on once you've finished there. If you cancel or close the window partway, the half-made remote is deleted, so nothing is left in your config. Every other type opens `rclone config` in a terminal. The form has a button for that too.
 
+With an [rclone on another computer](#using-an-rclone-on-another-computer), **New Remote...** builds the form from that rclone's list of options and saves the remote in its config. Only the types the form covers are listed there, and the command line under the form is hidden because it would run against this computer's config. A browser can't open on that computer, so a sign-in asks for a token instead. Run the `rclone authorize` command the window shows in a terminal on a computer with a browser (the same rclone version is best), sign in, and paste the block of text it prints between the two arrows.
+
 ## Combining remotes
 
 To see several remotes as one drive, right-click a remote in the list and choose **Combine With Other Remotes...**, or click **New Remote...** and pick the `combine` type. Tick the remotes you want and name the new one. Each remote becomes a folder inside it, and you can rename that folder or point it at a path inside the remote instead of the whole thing.
@@ -212,7 +214,7 @@ ssh -N -L 5572:localhost:5572 you@nas.local
 
 While the tunnel is open, the address is `http://localhost:5572`. A plain `http://` address for any other computer gets a warning under the address field.
 
-Once it's connected, the remotes list, browsing and transfers use that computer's remotes and config, and a local path you type means a folder on that computer. Mounts, streams, the remote setup tools and the check after a transfer need rclone on this computer, so they're greyed out until you turn it off again.
+Once it's connected, the remotes list, browsing and transfers use that computer's remotes and config, and a local path you type means a folder on that computer. Mounts, streams, `rclone config` in a terminal, most of a remote's right-click tools and the check after a transfer need rclone on this computer, so they're greyed out until you turn it off again. **New Remote...** keeps working, as [Adding a remote](#adding-a-remote) describes.
 
 ## Serving a folder
 

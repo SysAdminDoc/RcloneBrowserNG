@@ -339,6 +339,57 @@ private slots:
     QVERIFY(!question.findChild<QLabel *>("questionNote")->isHidden());
   }
 
+  // On a remote rclone the sign-in is a pasted token. rclone 1.76.1 answers
+  // a paste it can't decode with a note alone and the same state, so the
+  // token question stays up under the note. The command row hides there,
+  // since it would run on this computer's config.
+  void asksForTheTokenAgainAfterABadPaste() {
+    // Not a raw string: CMake's moc scan miscounts its escaped quotes.
+    const ProviderOption token = ParseProviderOption(QJsonObject{
+        {"Name", "config_token"},
+        {"Help", "Execute the following on the machine with the web browser "
+                 "(same rclone\nversion recommended):\n\n\trclone authorize "
+                 "\"drive\"\n\nThen paste the result.\n"},
+        {"Type", "string"},
+        {"Default", ""},
+        {"DefaultStr", ""},
+        {"Required", true},
+        {"Sensitive", true},
+        {"IsPassword", false},
+        {"Exclusive", false},
+        {"Hide", 0}});
+    const QString state = "*oauth-authorize,teamdrive,oauth,";
+    RemoteQuestion question;
+    question.setStep(token, QString(), state);
+    QVERIFY(question.asksForPastedSignIn());
+    QVERIFY(!question.asksForBrowserSignIn());
+    QVERIFY(question.missing());
+    QCOMPARE(qobject_cast<QLineEdit *>(question.field())->echoMode(),
+             QLineEdit::Password);
+
+    question.setStep(ProviderOption(), "Couldn't decode response - try again",
+                     state);
+    QVERIFY(question.asksForPastedSignIn());
+    QVERIFY(question.field() != nullptr);
+    QCOMPARE(question.field()->objectName(), QStringLiteral("config_token"));
+    QVERIFY(!question.findChild<QLabel *>("questionNote")->isHidden());
+    QVERIFY(question.findChild<QLabel *>("questionText")
+                ->text()
+                .contains("rclone authorize"));
+
+    // A note at a new state is just a note.
+    question.setStep(ProviderOption(), "Done.", "other");
+    QVERIFY(!question.hasQuestion());
+    QVERIFY(question.field() == nullptr);
+
+    ProviderForm form(providerNamed("s3"));
+    form.show();
+    auto *command = form.findChild<QLineEdit *>("configCommand");
+    QVERIFY(command->isVisible());
+    form.setCommandShown(false);
+    QVERIFY(!command->isVisible());
+  }
+
   // S3's options and examples follow the provider picked.
   void showsOnlyThePickedProvidersOptions() {
     ProviderForm form(providerNamed("s3"));

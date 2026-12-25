@@ -135,14 +135,16 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
     layout->addWidget(reveal);
   }
 
-  auto *commandRow = new QHBoxLayout();
+  mCommandRow = new QWidget(this);
+  auto *commandRow = new QHBoxLayout(mCommandRow);
+  commandRow->setContentsMargins(0, 0, 0, 0);
   commandRow->setSpacing(6);
-  auto *commandLabel = new QLabel("Command:", this);
-  mCommand = new QLineEdit(this);
+  auto *commandLabel = new QLabel("Command:", mCommandRow);
+  mCommand = new QLineEdit(mCommandRow);
   mCommand->setObjectName("configCommand");
   UiPolish::SetReadOnlyValue(mCommand, "rclone command");
   commandLabel->setBuddy(mCommand);
-  auto *copy = new QToolButton(this);
+  auto *copy = new QToolButton(mCommandRow);
   copy->setObjectName("copyConfigCommand");
   copy->setIcon(UiPolish::CopyIcon());
   UiPolish::SetCompactToolButton(
@@ -157,7 +159,7 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
   commandRow->addWidget(commandLabel);
   commandRow->addWidget(mCommand, 1);
   commandRow->addWidget(copy);
-  layout->addLayout(commandRow);
+  layout->addWidget(mCommandRow);
 
   for (const Row &row : std::as_const(mRows)) {
     if (qobject_cast<QComboBox *>(row.field) != nullptr) {
@@ -331,6 +333,10 @@ QString ProviderForm::command() const {
   return ShellQuote::CommandLine(args, ShellQuote::Native());
 }
 
+void ProviderForm::setCommandShown(bool shown) {
+  mCommandRow->setVisible(shown);
+}
+
 void ProviderForm::refreshCommand() {
   if (mCommand == nullptr) {
     return;
@@ -470,6 +476,20 @@ bool RemoteQuestion::missing() const {
   return mField != nullptr && mOption.required && answer().isEmpty();
 }
 
+void RemoteQuestion::setStep(const ProviderOption &option,
+                             const QString &note, const QString &state) {
+  const bool tryAgain = option.name.isEmpty() && !note.trimmed().isEmpty() &&
+                        !mOption.name.isEmpty() && state == mState;
+  const ProviderOption asked = tryAgain ? mOption : option;
+  setQuestion(asked, note);
+  mState = state;
+}
+
 bool RemoteQuestion::asksForBrowserSignIn() const {
   return mOption.name == QLatin1String("config_is_local");
+}
+
+bool RemoteQuestion::asksForPastedSignIn() const {
+  return mOption.name == QLatin1String("config_token") ||
+         mOption.name == QLatin1String("config_verification_code");
 }

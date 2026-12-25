@@ -2860,7 +2860,33 @@ void MainWindow::rcloneConfig() {
 
 void MainWindow::createRemote() {
   if (RemoteDaemon::IsEnabled()) {
-    setStatusMessage(RemoteDaemon::LocalOnlyReason());
+    // The remote rclone's own list, since that rclone makes the remote and
+    // may not be the version installed here.
+    setStatusMessage("Loading the remote rclone's provider list...");
+    RemoteDaemon::Call(
+        "config/providers", QJsonObject(), this,
+        [this](const QJsonObject &result, const QString &error) {
+          if (!error.isEmpty()) {
+            setStatusMessage("Could not load the remote rclone's provider "
+                             "list.");
+            QMessageBox::critical(this, qApp->applicationDisplayName(), error);
+            return;
+          }
+          QString parseError;
+          const QVector<RemoteProvider> providers = ParseRemoteProviders(
+              QJsonDocument(result).toJson(QJsonDocument::Compact),
+              &parseError);
+          if (!parseError.isEmpty()) {
+            setStatusMessage("Could not parse the remote rclone's provider "
+                             "list.");
+            QMessageBox::critical(this, qApp->applicationDisplayName(),
+                                  parseError);
+            return;
+          }
+          setStatusMessage("Remote rclone provider list loaded.");
+          showCreateRemoteDialog(providers);
+        },
+        15000);
     return;
   }
   if (!confirmConfigMutation("Creating a new remote")) {
@@ -2977,13 +3003,22 @@ void MainWindow::showCreateRemoteDialog(
   layout->setSpacing(12);
   layout->setContentsMargins(12, 12, 12, 12);
 
+  // A remote rclone makes the remote in its own config, where rclone's
+  // setup in a terminal here can't reach.
+  const bool remote = rcEngine()->isRemote();
   auto intro = new QLabel(&dialog);
   UiPolish::SetNotice(
       intro,
-      "Choose a name and provider type. Local, alias, crypt, S3, B2, Azure "
-      "Blob, SFTP, FTP, SMB, WebDAV, HTTP, Google Drive, OneDrive and "
-      "Dropbox remotes are set up in a form here, signing in included. "
-      "Other types open rclone's own setup in a terminal.");
+      remote ? QString("Choose a name and provider type. The remote is made "
+                       "on the remote rclone at %1, in a form here. Only the "
+                       "types the form covers are listed, since rclone's own "
+                       "setup would run on this computer instead.")
+                   .arg(RemoteDaemon::Load().url)
+             : QString("Choose a name and provider type. Local, alias, "
+                       "crypt, S3, B2, Azure Blob, SFTP, FTP, SMB, WebDAV, "
+                       "HTTP, Google Drive, OneDrive and Dropbox remotes are "
+                       "set up in a form here, signing in included. Other "
+                       "types open rclone's own setup in a terminal."));
   layout->addWidget(intro);
 
   auto form = new QFormLayout();
@@ -3013,6 +3048,9 @@ void MainWindow::showCreateRemoteDialog(
     provider->completer()->setFilterMode(Qt::MatchContains);
   }
   for (const RemoteProvider &p : providers) {
+    if (remote && (!ProviderFormSupported(p.prefix) || p.options.isEmpty())) {
+      continue;
+    }
     provider->addItem(RemoteProviderDisplayName(p), p.prefix);
     provider->setItemData(provider->count() - 1, p.description,
                           Qt::ToolTipRole);
@@ -3114,14 +3152,20 @@ void MainWindow::showCreateRemoteDialog(
     createCombineRemote(remoteName, QString());
     return;
   }
-  // A remote daemon keeps its own config, which isn't the one listed here.
-  if (ProviderFormSupported(providerPrefix) && !rcEngine()->isRemote()) {
+  if (ProviderFormSupported(providerPrefix)) {
     for (const RemoteProvider &p : providers) {
       if (p.prefix == providerPrefix && !p.options.isEmpty()) {
         createRemoteWithForm(remoteName, p);
         return;
       }
     }
+  }
+  if (remote) {
+    // A guard: a remote rclone's list holds only the form's types.
+    setStatusMessage(QString("%1 remotes need rclone's own setup on the "
+                             "remote rclone's computer.")
+                         .arg(providerPrefix));
+    return;
   }
   const QDateTime configBefore = rcloneConfigLastModified();
   if (startDetachedTerminalCommand(QStringList()
@@ -3143,11 +3187,15 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
   layout->setSpacing(12);
   layout->setContentsMargins(12, 12, 12, 12);
 
+  // A remote rclone keeps the new remote in its own config, and a browser
+  // sign-in there would open on that computer.
+  const bool remote = rcEngine()->isRemote();
   const QString formIntro =
-      QString("Settings for the new %1 remote \"%2\". Leave a field empty to "
-              "keep rclone's default. Hover over a field for rclone's help on "
-              "it.")
-          .arg(provider.name, remoteName);
+      QString("Settings for the new %1 remote \"%2\"%3. Leave a field empty "
+              "to keep rclone's default. Hover over a field for rclone's help "
+              "on it.")
+          .arg(provider.name, remoteName,
+               remote ? QString(" on the remote rclone") : QString());
   auto intro = new QLabel(&dialog);
   UiPolish::SetNotice(intro, formIntro);
   layout->addWidget(intro);
@@ -3157,6 +3205,7 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
   auto form = new ProviderForm(provider, pages);
   form->setRemoteName(remoteName);
   form->setRcloneCommand(QStringList() << GetRclone() << GetRcloneConf());
+  form->setCommandShown(!remote);
   pages->addWidget(form);
   auto question = new RemoteQuestion(pages);
   pages->addWidget(question);
@@ -3172,10 +3221,14 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
   QPushButton *create = buttons->button(QDialogButtonBox::Ok);
   create->setText("Create");
   UiPolish::SetPrimaryButton(create);
-  QPushButton *terminal =
-      buttons->addButton("Use rclone's Setup", QDialogButtonBox::ActionRole);
-  terminal->setToolTip(
-      "Opens rclone's own step-by-step setup for this remote in a terminal.");
+  // rclone's setup in a terminal here would write this computer's config.
+  QPushButton *terminal = nullptr;
+  if (!remote) {
+    terminal =
+        buttons->addButton("Use rclone's Setup", QDialogButtonBox::ActionRole);
+    terminal->setToolTip(
+        "Opens rclone's own step-by-step setup for this remote in a terminal.");
+  }
   layout->addWidget(buttons);
 
   bool useTerminal = false;
@@ -3192,10 +3245,14 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
   // minutes, and Cancel is how it's stopped.
   auto setBusy = [&](bool busy) {
     create->setEnabled(!busy);
-    terminal->setEnabled(!busy);
+    if (terminal != nullptr) {
+      terminal->setEnabled(!busy);
+    }
     pages->setEnabled(!busy);
   };
-  RcloneRcEngine::RemoteSetupCallback onStep =
+  // Declared first so a step can answer the next one itself.
+  RcloneRcEngine::RemoteSetupCallback onStep;
+  onStep =
       [&](const RcloneRcEngine::RemoteSetupStep &step) {
         setBusy(false);
         if (!step.error.isEmpty()) {
@@ -3216,29 +3273,55 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
         }
         state = step.state;
         stepResult = step.result;
-        question->setQuestion(ParseProviderOption(step.option), step.note);
+        const ProviderOption option = ParseProviderOption(step.option);
+        if (remote && option.name == QLatin1String("config_is_local")) {
+          // Yes would open the sign-in page on the remote rclone's computer.
+          // No has rclone ask for a token from rclone authorize instead.
+          setBusy(true);
+          rcEngine()->answerRemoteQuestion(remoteName, step.state, "false",
+                                           false, &dialog, onStep);
+          return;
+        }
+        // A bad paste comes back as a note alone, and the question stays.
+        question->setStep(option, step.note, step.state);
         pages->setCurrentWidget(question);
         create->setText("Next");
-        UiPolish::SetNotice(
-            intro,
-            question->asksForBrowserSignIn()
-                ? QString("rclone needs you to sign in to %1. Yes opens the "
-                          "sign-in page in your browser, and this window "
-                          "carries on once you're done there.")
-                      .arg(provider.name)
-                : QString("rclone has a question before it can finish "
-                          "setting up \"%1\".")
-                      .arg(remoteName));
+        QString notice =
+            QString("rclone has a question before it can finish setting up "
+                    "\"%1\".")
+                .arg(remoteName);
+        if (question->asksForBrowserSignIn()) {
+          notice = QString("rclone needs you to sign in to %1. Yes opens the "
+                           "sign-in page in your browser, and this window "
+                           "carries on once you're done there.")
+                       .arg(provider.name);
+        } else if (question->asksForPastedSignIn() &&
+                   question->field()->objectName() ==
+                       QLatin1String("config_verification_code")) {
+          notice = QString("Open the link below in your browser, sign in to %1 "
+                           "and paste the code it shows here.")
+                       .arg(provider.name);
+        } else if (question->asksForPastedSignIn()) {
+          notice = QString("Sign in to %1 with rclone authorize. Run the "
+                           "command below in a terminal on a computer with a "
+                           "web browser and the same rclone version. It opens "
+                           "the sign-in page, then prints a block of text "
+                           "between two arrows. Paste that block here.")
+                       .arg(provider.name);
+        }
+        UiPolish::SetNotice(intro, notice);
         UiPolish::SetValidationMessage(validation, QString(), QString());
         if (question->field() != nullptr) {
           question->field()->setFocus(Qt::OtherFocusReason);
         }
       };
 
-  QObject::connect(terminal, &QPushButton::clicked, &dialog, [&]() {
-    useTerminal = true;
-    dialog.reject();
-  });
+  if (terminal != nullptr) {
+    QObject::connect(terminal, &QPushButton::clicked, &dialog, [&]() {
+      useTerminal = true;
+      dialog.reject();
+    });
+  }
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
                    &QDialog::reject);
   QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
@@ -3631,11 +3714,11 @@ void MainWindow::updateRemoteDaemonMode(bool closeBrowserTabs) {
   JobOptions::SetGlobalLimitShared(!remote);
   sharedBandwidth()->setActive(!remote);
   ui.config->setEnabled(!remote);
-  ui.newRemote->setEnabled(!remote);
   ui.config->setToolTip(remote ? RemoteDaemon::LocalOnlyReason()
                                : "Open rclone config in a terminal.");
   ui.newRemote->setToolTip(
-      remote ? RemoteDaemon::LocalOnlyReason()
+      remote ? "Create a remote on the remote rclone, with a form built from "
+               "its provider list."
              : "Create a remote using the provider list from the installed "
                "rclone.");
   ui.refresh->setToolTip(remote ? "Reload remotes from the remote rclone."

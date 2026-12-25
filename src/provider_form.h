@@ -46,6 +46,9 @@ public:
   // Sensitive value is never in it: it shows as <name> for the person to
   // fill in.
   QString command() const;
+  // Hides the command, for a remote rclone: the line would run on this
+  // computer's config, not that one's.
+  void setCommandShown(bool shown);
 
 private:
   struct Row {
@@ -57,6 +60,7 @@ private:
   QString mProviderPrefix;
   QString mRemoteName;
   QStringList mRclone{QStringLiteral("rclone")};
+  QWidget *mCommandRow = nullptr;
   QLineEdit *mCommand = nullptr;
 
   // The shown options whose value differs from rclone's default, in the
@@ -85,6 +89,12 @@ public:
   // why a pasted token didn't work. A step can carry a note and no
   // question, and then there's no field.
   void setQuestion(const ProviderOption &option, const QString &note);
+  // Shows one step of the setup. A step that brings only a note and the
+  // state of the question just asked is rclone's "try again", after a
+  // pasted token it couldn't read say, so that question is asked again
+  // under the note.
+  void setStep(const ProviderOption &option, const QString &note,
+               const QString &state);
   bool hasQuestion() const { return mField != nullptr; }
   // What to send back: the field's value, or rclone's default for a field
   // left empty.
@@ -97,10 +107,14 @@ public:
   // rclone's "Use web browser to automatically authenticate" question.
   // Answering yes makes rclone open a browser for the sign-in and wait.
   bool asksForBrowserSignIn() const;
+  // The sign-in done somewhere else: the token `rclone authorize` prints,
+  // or the code a sign-in page shows (HiDrive).
+  bool asksForPastedSignIn() const;
   QWidget *field() const { return mField; }
 
 private:
   ProviderOption mOption;
+  QString mState;
   QLabel *mText = nullptr;
   QLabel *mNote = nullptr;
   QFormLayout *mForm = nullptr;
