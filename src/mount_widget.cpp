@@ -218,12 +218,6 @@ void MountWidget::runRcCommandAsync(const QString &command,
 
   QStringList args;
   args << "rc" << command << "--rc-addr" << rcAddr();
-  if (!mRcUser.isEmpty()) {
-    args << "--rc-user" << mRcUser;
-  }
-  if (!mRcPass.isEmpty()) {
-    args << "--rc-pass" << mRcPass;
-  }
 
   auto complete = [process, callback = std::move(callback)](
                       bool success, const QByteArray &output,
@@ -271,6 +265,9 @@ void MountWidget::runRcCommandAsync(const QString &command,
   });
 
   UseRclonePassword(process);
+  if (!mRcUser.isEmpty()) {
+    UseRcCredentials(process, mRcUser, mRcPass);
+  }
   process->start(GetRclone(), args, QIODevice::ReadOnly);
 }
 
@@ -432,19 +429,14 @@ void MountWidget::beginUnmount() {
   args << "rc";
   args << "core/quit";
   args << "--rc-addr" << rcAddr();
-  // authenticate with the per-mount credential the endpoint was started with
-  if (!mRcUser.isEmpty()) {
-    args << "--rc-user" << mRcUser;
-  }
-  if (!mRcPass.isEmpty()) {
-    args << "--rc-pass" << mRcPass;
-  }
   QObject::connect(p,
                    static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
                        &QProcess::finished),
                    p, &QObject::deleteLater);
   QObject::connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
   UseRclonePassword(p);
+  // authenticate with the per-mount credential the endpoint was started with
+  UseRcCredentials(p, mRcUser, mRcPass);
   p->start(GetRclone(), args, QIODevice::ReadOnly);
 #else
   runUnmountHelper("fusermount",

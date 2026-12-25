@@ -495,6 +495,12 @@ void AddToEnvironment(QProcess *process,
   process->setProcessEnvironment(env);
 }
 
+void UseRcCredentials(QProcess *process, const QString &user,
+                      const QString &password) {
+  AddToEnvironment(process, {{QStringLiteral("RCLONE_RC_USER"), user},
+                             {QStringLiteral("RCLONE_RC_PASS"), password}});
+}
+
 void UseRclonePassword(QProcess *process) {
   if (!gRclonePassword.isEmpty() && !IsRclonePasswordCommandEnabled()) {
     AddToEnvironment(process, {{QStringLiteral("RCLONE_CONFIG_PASS"),

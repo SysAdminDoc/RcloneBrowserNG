@@ -1,7 +1,12 @@
+#include "utils.h"
+
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextStream>
 
@@ -27,14 +32,37 @@ QList<RcSite> scanForRcPatterns(const QString &srcDir) {
     while (!in.atEnd()) {
       ++lineNo;
       const QString line = in.readLine();
-      if (line.contains("--rc-addr") || line.contains("--rc-no-auth") ||
-          line.contains("\"rcd\"") ||
-          (line.contains("\"rc\"") && line.contains("args"))) {
+      if (line.contains("\"--rc-addr\"") || line.contains("--rc-no-auth") ||
+          line.contains("\"rcd\"")) {
         sites.append({fileName, lineNo, line.trimmed()});
       }
     }
   }
   return sites;
+}
+
+QString sourceDir() {
+  for (const char *candidate : {"/../src", "/src", "/../../src"}) {
+    const QString path = QDir::currentPath() + candidate;
+    if (QDir(path).exists()) {
+      return path;
+    }
+  }
+  return QString();
+}
+
+// Whether the process an argument list belongs to is given the rc login
+// between that line and its start().
+bool startsWithCredentials(const QStringList &lines, int line) {
+  for (int i = line; i < lines.size(); ++i) {
+    if (lines[i].contains("UseRcCredentials(")) {
+      return true;
+    }
+    if (lines[i].contains("->start(GetRclone()")) {
+      return false;
+    }
+  }
+  return false;
 }
 } // namespace
 
@@ -43,14 +71,8 @@ class RcAuthRegressionTest : public QObject {
 
 private slots:
   void rcEndpointsRequireAuth() {
-    QString srcDir = QDir::currentPath() + "/../src";
-    if (!QDir(srcDir).exists()) {
-      srcDir = QDir::currentPath() + "/src";
-    }
-    if (!QDir(srcDir).exists()) {
-      srcDir = QDir::currentPath() + "/../../src";
-    }
-    QVERIFY2(QDir(srcDir).exists(),
+    const QString srcDir = sourceDir();
+    QVERIFY2(!srcDir.isEmpty(),
              "Cannot find src/ directory -- run from build/ or repo root");
 
     const QList<RcSite> sites = scanForRcPatterns(srcDir);
@@ -83,46 +105,28 @@ private slots:
 
       if (site.text.contains("\"rcd\"")) {
         hasRcdStartup = true;
-        const QStringList &lines = fileLines.value(site.file);
-        bool foundAuth = false;
-        int start = qMax(0, site.line - 5);
-        int end = qMin(lines.size(), site.line + 15);
-        for (int i = start; i < end; ++i) {
-          if (lines[i].contains("--rc-user") ||
-              lines[i].contains("--rc-pass")) {
-            foundAuth = true;
-            break;
-          }
-        }
-        QVERIFY2(foundAuth,
-                 qPrintable(
-                     QString("rcd startup at %1:%2 has no --rc-user/--rc-pass "
-                             "within +/-15 lines")
-                         .arg(site.file)
-                         .arg(site.line)));
       }
-
       if (site.text.contains("--rc-addr")) {
         hasMountRc = true;
-        const QStringList &lines = fileLines.value(site.file);
-        bool foundAuth = false;
-        int start = qMax(0, site.line - 10);
-        int end = qMin(lines.size(), site.line + 15);
-        for (int i = start; i < end; ++i) {
-          if (lines[i].contains("--rc-user") ||
-              lines[i].contains("--rc-pass") ||
-              lines[i].contains("mRcUser") || lines[i].contains("mRcPass") ||
-              lines[i].contains("rcUser") || lines[i].contains("rcPass")) {
-            foundAuth = true;
-            break;
-          }
-        }
-        QVERIFY2(foundAuth,
-                 qPrintable(
-                     QString("RC endpoint at %1:%2 has no auth credentials "
-                             "within +/-15 lines")
-                         .arg(site.file)
-                         .arg(site.line)));
+      }
+      if (!site.text.contains("--rc-no-auth")) {
+        QVERIFY2(startsWithCredentials(fileLines.value(site.file), site.line),
+                 qPrintable(QString("RC endpoint at %1:%2 starts without "
+                                    "UseRcCredentials()")
+                                .arg(site.file)
+                                .arg(site.line)));
+      }
+    }
+
+    // Other users on this computer can read a process's arguments.
+    for (auto it = fileLines.cbegin(); it != fileLines.cend(); ++it) {
+      for (int i = 0; i < it.value().size(); ++i) {
+        const QString &line = it.value().at(i);
+        QVERIFY2(!line.contains("\"--rc-user\"") &&
+                     !line.contains("\"--rc-pass\""),
+                 qPrintable(QString("rc login on a command line at %1:%2")
+                                .arg(it.key())
+                                .arg(i + 1)));
       }
     }
 
@@ -131,6 +135,34 @@ private slots:
                          noAuthViolations.join("\n  ")));
     QVERIFY2(hasRcdStartup, "Expected at least one rcd startup site");
     QVERIFY2(hasMountRc, "Expected at least one --rc-addr site");
+  }
+
+  // The rc login and the config password share a child, whichever is set
+  // first, and the child keeps the rest of the environment.
+  void credentialsShareTheEnvironment() {
+    QTemporaryDir dir;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    QCoreApplication::setOrganizationName("rclone-browser-rc-auth-test");
+    QCoreApplication::setApplicationName("rclone-browser-rc-auth-test");
+    SetRclonePassword("config password");
+
+    for (const bool rcFirst : {true, false}) {
+      QProcess process;
+      if (rcFirst) {
+        UseRcCredentials(&process, "someone", "rc password");
+      }
+      UseRclonePassword(&process);
+      if (!rcFirst) {
+        UseRcCredentials(&process, "someone", "rc password");
+      }
+      const QProcessEnvironment env = process.processEnvironment();
+      QCOMPARE(env.value("RCLONE_RC_USER"), QString("someone"));
+      QCOMPARE(env.value("RCLONE_RC_PASS"), QString("rc password"));
+      QCOMPARE(env.value("RCLONE_CONFIG_PASS"), QString("config password"));
+      QVERIFY(env.contains("PATH"));
+    }
+    SetRclonePassword(QString());
   }
 };
 

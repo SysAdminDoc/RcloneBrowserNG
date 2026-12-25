@@ -256,9 +256,10 @@ void RcloneRcEngine::spawnDaemon() {
   mProcess->setProcessChannelMode(QProcess::MergedChannels);
   QStringList args;
   args << "rcd" << GetRcloneConf() << "--rc-addr"
-       << QString("localhost:%1").arg(port) << "--rc-user" << mUser
-       << "--rc-pass" << mPass << "--rc-job-expire-duration" << "1h";
+       << QString("localhost:%1").arg(port) << "--rc-job-expire-duration"
+       << "1h";
   UseRclonePassword(mProcess);
+  UseRcCredentials(mProcess, mUser, mPass);
 
   QPointer<QProcess> processGuard(mProcess);
   QObject::connect(mProcess, &QProcess::errorOccurred, this,

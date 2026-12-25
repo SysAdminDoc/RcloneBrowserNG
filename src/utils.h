@@ -31,6 +31,11 @@ void LoadRcloneSettings();
 void AddToEnvironment(QProcess *process,
                       const QMap<QString, QString> &variables);
 void UseRclonePassword(QProcess *process);
+// Gives an rclone child the login of an rc endpoint, its own or the one it
+// calls. Never through --rc-user and --rc-pass: other users on this
+// computer can read a process's arguments.
+void UseRcCredentials(QProcess *process, const QString &user,
+                      const QString &password);
 void SetRclonePassword(const QString &rclonePassword);
 bool IsRclonePasswordCommandEnabled();
 void SetRclonePasswordCommandEnabled(bool enabled);

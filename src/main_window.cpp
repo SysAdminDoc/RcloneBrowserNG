@@ -6554,8 +6554,6 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
 #if defined(Q_OS_WIN32)
   args << "--rc";
   args << "--rc-addr" << rcAddr;
-  args << "--rc-user" << rcUser;
-  args << "--rc-pass" << rcPass;
 #endif
 
   args.append(GetRcloneConf());
@@ -6564,6 +6562,9 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
   args << remote << folder;
 
   UseRclonePassword(mount);
+#if defined(Q_OS_WIN32)
+  UseRcCredentials(mount, rcUser, rcPass);
+#endif
   mount->start(GetRclone(), args, QIODevice::ReadOnly);
 }
 
