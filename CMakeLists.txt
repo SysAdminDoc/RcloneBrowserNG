@@ -309,6 +309,8 @@ if(BUILD_TESTING)
     tests/provider_form_test.cpp
     src/provider_form.cpp
     src/remote_provider.cpp
+    src/shell_quote.cpp
+    src/interface_polish.cpp
   )
   target_include_directories(provider_form_test PRIVATE src)
   target_link_libraries(provider_form_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)

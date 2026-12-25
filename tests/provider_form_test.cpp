@@ -62,6 +62,9 @@ RemoteProvider providerNamed(const QString &prefix) {
   return RemoteProvider();
 }
 
+// Every message logged while a test's handler is in place.
+QStringList *gLogged = nullptr;
+
 template <typename T> T *fieldOf(const ProviderForm &form, const char *name) {
   return qobject_cast<T *>(form.field(QString::fromLatin1(name)));
 }
@@ -201,6 +204,81 @@ private slots:
     ProviderForm execForm(marked.first());
     QVERIFY(execForm.field("host") != nullptr);
     QVERIFY(execForm.field("ssh") == nullptr);
+  }
+
+  // The command under the form, the line showing it and what Copy puts on
+  // the clipboard never hold a password or a Sensitive value, and nothing
+  // the form logs does either.
+  void theCommandLeavesSecretsOut() {
+    QStringList logged;
+    gLogged = &logged;
+    const QtMessageHandler previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext &, const QString &message) {
+          if (gLogged != nullptr) {
+            gLogged->append(message);
+          }
+        });
+    const auto restore = qScopeGuard([previous]() {
+      qInstallMessageHandler(previous);
+      gLogged = nullptr;
+    });
+    const QStringList secrets{"nas.example.net", "hunter2", "pem-passphrase",
+                              "AKIDEXAMPLE", "wJalrXUtnFEMI"};
+
+    ProviderForm form(providerNamed("sftp"));
+    form.setRemoteName("my nas");
+    form.setRcloneCommand({"C:/Program Files/rclone/rclone.exe", "--config",
+                           "C:/conf/rclone.conf"});
+    fieldOf<QLineEdit>(form, "host")->setText("nas.example.net");
+    fieldOf<QLineEdit>(form, "port")->setText("2222");
+    fieldOf<QLineEdit>(form, "pass")->setText("hunter2 too");
+    fieldOf<QLineEdit>(form, "key_file_pass")->setText("pem-passphrase");
+    // Shown values stay out as well.
+    form.findChild<QCheckBox *>("showHiddenValues")->setChecked(true);
+
+    const QString command = form.command();
+    for (const QString &secret : secrets) {
+      QVERIFY2(!command.contains(secret), qPrintable(command));
+    }
+    QVERIFY2(command.contains("config create"), qPrintable(command));
+    QVERIFY2(command.contains("sftp"), qPrintable(command));
+    QVERIFY2(command.contains("rclone.conf"), qPrintable(command));
+    QVERIFY2(command.contains("port=2222"), qPrintable(command));
+    QVERIFY2(command.contains("host=<host>"), qPrintable(command));
+    QVERIFY2(command.contains("pass=<pass>"), qPrintable(command));
+    QVERIFY2(command.contains("key_file_pass=<key_file_pass>"),
+             qPrintable(command));
+    QVERIFY2(command.contains("--obscure"), qPrintable(command));
+    QCOMPARE(form.findChild<QLineEdit *>("configCommand")->text(), command);
+
+    QGuiApplication::clipboard()->clear();
+    form.findChild<QToolButton *>("copyConfigCommand")->click();
+    QCOMPARE(QGuiApplication::clipboard()->text(), command);
+
+    // S3's keys are Sensitive rather than passwords: placeholders, and
+    // nothing for rclone to obscure.
+    ProviderForm s3(providerNamed("s3"));
+    s3.setRemoteName("bucket");
+    auto *provider = fieldOf<QComboBox>(s3, "provider");
+    provider->setCurrentIndex(provider->findData("Minio"));
+    fieldOf<QLineEdit>(s3, "access_key_id")->setText("AKIDEXAMPLE");
+    fieldOf<QLineEdit>(s3, "secret_access_key")->setText("wJalrXUtnFEMI");
+    const QString s3Command = s3.command();
+    for (const QString &secret : secrets) {
+      QVERIFY2(!s3Command.contains(secret), qPrintable(s3Command));
+    }
+    QVERIFY2(s3Command.contains("provider=Minio"), qPrintable(s3Command));
+    QVERIFY2(s3Command.contains("secret_access_key=<secret_access_key>"),
+             qPrintable(s3Command));
+    QVERIFY2(!s3Command.contains("--obscure"), qPrintable(s3Command));
+    s3.findChild<QToolButton *>("copyConfigCommand")->click();
+    QCOMPARE(QGuiApplication::clipboard()->text(), s3Command);
+
+    for (const QString &line : std::as_const(logged)) {
+      for (const QString &secret : secrets) {
+        QVERIFY2(!line.contains(secret), qPrintable(line));
+      }
+    }
   }
 
   // S3's options and examples follow the provider picked.

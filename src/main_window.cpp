@@ -3152,6 +3152,8 @@ void MainWindow::createRemoteWithForm(const QString &remoteName,
   layout->addWidget(intro);
 
   auto form = new ProviderForm(provider, &dialog);
+  form->setRemoteName(remoteName);
+  form->setRcloneCommand(QStringList() << GetRclone() << GetRcloneConf());
   layout->addWidget(form, 1);
 
   auto validation = new QLabel(&dialog);

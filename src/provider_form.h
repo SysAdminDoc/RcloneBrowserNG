@@ -36,6 +36,16 @@ public:
   // The field for an option, or null when the form doesn't show it.
   QWidget *field(const QString &option) const;
 
+  // The name and the rclone the command below the form uses: the program
+  // first, then any --config.
+  void setRemoteName(const QString &name);
+  void setRcloneCommand(const QStringList &rclone);
+  // `rclone config create` for what's filled in, quoted for this platform's
+  // shell, the way the Copy button puts it on the clipboard. A password or a
+  // Sensitive value is never in it: it shows as <name> for the person to
+  // fill in.
+  QString command() const;
+
 private:
   struct Row {
     ProviderOption option;
@@ -43,10 +53,18 @@ private:
     QFormLayout *layout = nullptr;
   };
   QVector<Row> mRows;
+  QString mProviderPrefix;
+  QString mRemoteName;
+  QStringList mRclone{QStringLiteral("rclone")};
+  QLineEdit *mCommand = nullptr;
 
+  // The shown options whose value differs from rclone's default, in the
+  // order rclone lists them.
+  QVector<QPair<const Row *, QString>> chosen() const;
   QString chosenProvider() const;
   QString valueOf(const Row &row) const;
   bool rowShown(const Row &row) const;
   void fillExamples(const Row &row);
   void applyProvider();
+  void refreshCommand();
 };

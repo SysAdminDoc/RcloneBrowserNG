@@ -1,5 +1,8 @@
 #include "provider_form.h"
 
+#include "interface_polish.h"
+#include "shell_quote.h"
+
 namespace {
 
 QString firstLine(const QString &text) {
@@ -32,7 +35,7 @@ bool ProviderFormSupported(const QString &prefix) {
 }
 
 ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
-    : QWidget(parent) {
+    : QWidget(parent), mProviderPrefix(provider.prefix) {
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
   auto *tabs = new QTabWidget(this);
@@ -95,6 +98,16 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
                                  : QString("%1:").arg(option.name),
                  field);
     mRows.append({option, field, form});
+
+    auto refresh = [this]() { refreshCommand(); };
+    if (auto *check = qobject_cast<QCheckBox *>(field)) {
+      QObject::connect(check, &QCheckBox::toggled, this, refresh);
+    } else if (auto *combo = qobject_cast<QComboBox *>(field)) {
+      QObject::connect(combo, &QComboBox::currentIndexChanged, this, refresh);
+      QObject::connect(combo, &QComboBox::editTextChanged, this, refresh);
+    } else if (auto *line = qobject_cast<QLineEdit *>(field)) {
+      QObject::connect(line, &QLineEdit::textChanged, this, refresh);
+    }
   }
 
   // rclone marks hosts, user names and account names Sensitive as well as
@@ -119,6 +132,30 @@ ProviderForm::ProviderForm(const RemoteProvider &provider, QWidget *parent)
                      });
     layout->addWidget(reveal);
   }
+
+  auto *commandRow = new QHBoxLayout();
+  commandRow->setSpacing(6);
+  auto *commandLabel = new QLabel("Command:", this);
+  mCommand = new QLineEdit(this);
+  mCommand->setObjectName("configCommand");
+  UiPolish::SetReadOnlyValue(mCommand, "rclone command");
+  commandLabel->setBuddy(mCommand);
+  auto *copy = new QToolButton(this);
+  copy->setObjectName("copyConfigCommand");
+  copy->setIcon(UiPolish::CopyIcon());
+  UiPolish::SetCompactToolButton(
+      copy, "Copy rclone command",
+      QString("Copy the rclone config create command for these settings, "
+              "quoted for %1. Passwords and other private values stay "
+              "placeholders for you to fill in.")
+          .arg(ShellQuote::Name(ShellQuote::Native())));
+  QObject::connect(copy, &QToolButton::clicked, this, [this]() {
+    QGuiApplication::clipboard()->setText(command());
+  });
+  commandRow->addWidget(commandLabel);
+  commandRow->addWidget(mCommand, 1);
+  commandRow->addWidget(copy);
+  layout->addLayout(commandRow);
 
   for (const Row &row : std::as_const(mRows)) {
     if (qobject_cast<QComboBox *>(row.field) != nullptr) {
@@ -221,10 +258,12 @@ void ProviderForm::applyProvider() {
       fillExamples(row);
     }
   }
+  refreshCommand();
 }
 
-QJsonObject ProviderForm::parameters() const {
-  QJsonObject chosen;
+QVector<QPair<const ProviderForm::Row *, QString>>
+ProviderForm::chosen() const {
+  QVector<QPair<const Row *, QString>> result;
   for (const Row &row : mRows) {
     if (!rowShown(row)) {
       continue;
@@ -234,15 +273,70 @@ QJsonObject ProviderForm::parameters() const {
       const QString defaultValue =
           row.option.defaultStr == QLatin1String("true") ? "true" : "false";
       if (value != defaultValue) {
-        chosen.insert(row.option.name, value);
+        result.append({&row, value});
       }
       continue;
     }
     if (!value.isEmpty() && value != row.option.defaultStr) {
-      chosen.insert(row.option.name, value);
+      result.append({&row, value});
     }
   }
-  return chosen;
+  return result;
+}
+
+QJsonObject ProviderForm::parameters() const {
+  QJsonObject result;
+  for (const auto &[row, value] : chosen()) {
+    result.insert(row->option.name, value);
+  }
+  return result;
+}
+
+void ProviderForm::setRemoteName(const QString &name) {
+  mRemoteName = name;
+  refreshCommand();
+}
+
+void ProviderForm::setRcloneCommand(const QStringList &rclone) {
+  if (!rclone.isEmpty()) {
+    mRclone = rclone;
+  }
+  refreshCommand();
+}
+
+QString ProviderForm::command() const {
+  QStringList args = mRclone;
+  args << "config"
+       << "create"
+       << (mRemoteName.isEmpty() ? QStringLiteral("<name>") : mRemoteName)
+       << mProviderPrefix;
+  bool password = false;
+  for (const auto &[row, value] : chosen()) {
+    // rclone counts hosts and user names as Sensitive too. None of them is
+    // put where a pasted line, a shell history or a log would keep it.
+    if (row->option.isPassword || row->option.sensitive) {
+      args << QString("%1=<%1>").arg(row->option.name);
+      password = password || row->option.isPassword;
+    } else {
+      args << QString("%1=%2").arg(row->option.name, value);
+    }
+  }
+  // What replaces a password placeholder is typed in plain, so rclone has
+  // to obscure it rather than guess whether it already is.
+  if (password) {
+    args << "--obscure";
+  }
+  return ShellQuote::CommandLine(args, ShellQuote::Native());
+}
+
+void ProviderForm::refreshCommand() {
+  if (mCommand == nullptr) {
+    return;
+  }
+  const QString line = command();
+  mCommand->setText(line);
+  mCommand->setToolTip(line);
+  mCommand->setCursorPosition(0);
 }
 
 QString ProviderForm::missingRequired() const {
