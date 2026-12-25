@@ -576,6 +576,14 @@ private slots:
     QCOMPARE(drive.value("_filter").toObject().value("ExcludeRule").toArray(),
              (QJsonArray{".*/**", ".*"}));
     QVERIFY(!drive.value("opt").toObject().contains("recurse"));
+    QCOMPARE(RemoteDaemon::ListPayload("gdrive:Docs", false, true, false, true)
+                 .value("fs")
+                 .toString(),
+             QString("gdrive,shared_with_me,use_shared_date:Docs"));
+    QCOMPARE(RemoteDaemon::ListPayload("gdrive:Docs", false, false, false, true)
+                 .value("fs")
+                 .toString(),
+             QString("gdrive:Docs"));
 
     const QJsonObject local =
         RemoteDaemon::ListPayload(":local:/data", true, true, true);

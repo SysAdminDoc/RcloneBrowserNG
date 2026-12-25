@@ -11,6 +11,17 @@ void ShowEmptyState(QLabel *card, QTableWidget *results, bool empty) {
   results->setVisible(!empty);
 }
 
+// Sorts the Size column by the byte count it keeps in Qt::UserRole. The
+// default compares the shown text, which put "9 KB" above "10 MB".
+class SizeItem : public QTableWidgetItem {
+public:
+  using QTableWidgetItem::QTableWidgetItem;
+  bool operator<(const QTableWidgetItem &other) const override {
+    return data(Qt::UserRole).toLongLong() <
+           other.data(Qt::UserRole).toLongLong();
+  }
+};
+
 } // namespace
 
 CrossRemoteSearchDialog::CrossRemoteSearchDialog(
@@ -438,9 +449,11 @@ void CrossRemoteSearchDialog::addResult(const QString &remote,
   mResults->setItem(row, 0, new QTableWidgetItem(remote));
   mResults->setItem(row, 1, new QTableWidgetItem(path));
 
-  auto *sizeItem = new QTableWidgetItem(
-      GetNiceSize(static_cast<quint64>(size)));
-  sizeItem->setData(Qt::UserRole, size);
+  // rclone reports -1 for a file it has no size for (a Google Doc): no text,
+  // and it sorts below an empty file.
+  auto *sizeItem = new SizeItem(
+      size < 0 ? QString() : GetNiceSize(static_cast<quint64>(size)));
+  sizeItem->setData(Qt::UserRole, qMax<qint64>(-1, size));
   mResults->setItem(row, 2, sizeItem);
 
   QString displayTime = modTime;

@@ -21,6 +21,18 @@ public:
   void focusPathBar();
   void applyBackendFeatures(const BackendFeatures &features);
 
+  // Opens a folder by path, listing each folder on the way that isn't
+  // loaded yet, and selects it. A path the tree can't reach stays in the
+  // path field with the reason. Used by the path field and by bookmarks.
+  void openPath(const QString &path);
+  QString remoteName() const { return mRemote; }
+  // "remote:path" of the selected folder, or of the folder holding the
+  // selected file. Files dropped on the tab go there.
+  QString currentFolderTarget() const;
+  // On SFTP and FTP a path starting with "/" is from the server's root and
+  // anything else is from the login folder, which the tree shows as "~".
+  void setLeadingSlashIsAbsolute(bool absolute);
+
 signals:
   void addTransfer(const QString &message, const QString &source,
                    const QString &remote, const QStringList &args,
@@ -53,6 +65,13 @@ private:
   QLineEdit *mFileFilter = nullptr;
   QHBoxLayout *mBreadcrumbLayout = nullptr;
   bool mIsLocal = false;
+  QString mRemote;
+  bool mLeadingSlashIsAbsolute = false;
+  // A typed path being opened one folder at a time.
+  bool mWalking = false;
+  QPersistentModelIndex mWalkAt;
+  QStringList mWalkRest;
+  QString mWalkText;
   BackendFeatures mFeatures;
   QPushButton *mTrashButton = nullptr;
 
@@ -73,7 +92,8 @@ private:
   void goForward();
   void pushNavHistory(const QModelIndex &index);
   void updateNavButtons();
-  QModelIndex findLoadedPath(const QString &path) const;
+  void continueWalk();
+  void stopWalk(const QString &problem);
   QString displayPath(const QString &path) const;
   void showFileProperties(const QString &path, const QString &target);
 };

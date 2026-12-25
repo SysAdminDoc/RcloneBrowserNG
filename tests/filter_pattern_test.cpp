@@ -359,6 +359,23 @@ private slots:
     QVERIFY2(!lines[1].contains("never a /"), qPrintable(lines[1]));
   }
 
+  // A pattern copied from rclone's docs keeps the quotes the shell would
+  // have removed, so it matches nothing the user meant (kapitainsky#179).
+  void quotesCopiedFromTheDocsAreCaughtAndCanBeRemoved() {
+    const QString typed = "\"._*\"\n*.tmp\n  '/cache/'  \n\n\"half";
+    QVERIFY(FilterPattern::AnyQuoted(typed));
+    QVERIFY(!FilterPattern::AnyQuoted("*.tmp\n\"half\n'mixed\""));
+    const QStringList lines = DescribeAll(typed);
+    QVERIFY2(lines.size() >= 3, qPrintable(lines.join('\n')));
+    QVERIFY2(lines[0].startsWith("\"._*\": quotes are part of this pattern"),
+             qPrintable(lines[0]));
+    QVERIFY2(lines[2].startsWith("'/cache/': quotes are part"),
+             qPrintable(lines[2]));
+    QCOMPARE(FilterPattern::WithoutQuotes(typed),
+             QString("._*\n*.tmp\n/cache/\n\n\"half"));
+    QVERIFY(!FilterPattern::AnyQuoted(FilterPattern::WithoutQuotes(typed)));
+  }
+
   void anEmptyNegatedClassIsFatal() {
     for (const QString &pattern : {"[!].txt", "[^].txt"}) {
       const auto description = Describe(pattern);

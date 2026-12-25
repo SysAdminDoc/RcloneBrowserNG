@@ -2021,6 +2021,13 @@ QStringList DescribeAll(const QString &patternsText) {
   const QStringList patterns =
       patternsText.split(QChar('\n'), Qt::SkipEmptyParts);
   for (const QString &pattern : patterns) {
+    if (IsQuoted(pattern)) {
+      const QString trimmed = pattern.trimmed();
+      lines << QString("%1: quotes are part of this pattern, so it only "
+                       "matches names that start and end with %2")
+                   .arg(trimmed, trimmed.left(1));
+      continue;
+    }
     const Description description = Describe(pattern);
     if (!description.valid) {
       continue;
@@ -2052,6 +2059,32 @@ QStringList DescribeAll(const QString &patternsText) {
     lines << line;
   }
   return lines;
+}
+
+bool IsQuoted(const QString &pattern) {
+  const QString trimmed = pattern.trimmed();
+  if (trimmed.size() < 3) {
+    return false;
+  }
+  const QChar first = trimmed.front();
+  return (first == QChar('"') || first == QChar('\'')) &&
+         trimmed.back() == first;
+}
+
+bool AnyQuoted(const QString &patternsText) {
+  const QStringList lines = patternsText.split(QChar('\n'));
+  return std::any_of(lines.cbegin(), lines.cend(), IsQuoted);
+}
+
+QString WithoutQuotes(const QString &patternsText) {
+  QStringList lines = patternsText.split(QChar('\n'));
+  for (QString &line : lines) {
+    if (IsQuoted(line)) {
+      const QString trimmed = line.trimmed();
+      line = trimmed.mid(1, trimmed.size() - 2);
+    }
+  }
+  return lines.join(QChar('\n'));
 }
 
 } // namespace FilterPattern

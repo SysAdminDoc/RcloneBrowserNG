@@ -11,6 +11,14 @@ private slots:
     QCOMPARE(JoinRemotePath(".", special), special);
   }
 
+  // The server root of an SFTP remote and a drive on this computer end in a
+  // slash already. "//etc" is a different path on some servers.
+  void aRootEndingInASlashGetsNoSecondOne() {
+    QCOMPARE(JoinRemotePath("/", "etc"), QString("/etc"));
+    QCOMPARE(JoinRemotePath("C:/", "Users"), QString("C:/Users"));
+    QCOMPARE(JoinRemotePath("/etc", "ssh"), QString("/etc/ssh"));
+  }
+
   void nestedJoinPreservesPunctuation() {
     const QString special = "folder [x] (y) : trailing ";
     QCOMPARE(JoinRemotePath("parent", special), "parent/" + special);

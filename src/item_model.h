@@ -35,12 +35,19 @@ struct Item {
   QDir path;
   QString modified;
   quint64 size = 0;
+  // False for a file rclone gives no size for (a Google Doc). Shown blank and
+  // sorted below an empty file.
+  bool sizeKnown = true;
 
   QVector<Item *> childs;
 };
 
 class IconCache;
 class ItemSorter;
+
+// "500 MLSD command not understood" and the like, from an FTP server that
+// can't list a folder with MLSD.
+bool IsMlsdRefusal(const QString &error);
 
 class ItemModel : public QAbstractItemModel {
   Q_OBJECT
@@ -53,7 +60,14 @@ public:
   bool isLoading(const QModelIndex &index) const;
   void refresh(const QModelIndex &index);
   void rename(const QModelIndex &index, const QString &name);
-  void setDriveShared(bool shared) { mDriveShared = shared; }
+  // Changes what a row shows and leaves its path alone.
+  void setLabel(const QModelIndex &index, const QString &label);
+  void setDriveShared(bool shared);
+  // Lists Shared with Me by the date each item was shared, and titles the
+  // date column "Shared". Only the listing uses it, never a transfer.
+  void setSharedDate(bool sharedDate);
+  // The Drive flags a listing of this tab passes on the command line.
+  QStringList driveListingFlags() const;
   bool isTopLevel(const QModelIndex &index) const;
   bool isFolder(const QModelIndex &index) const;
   bool hasDuplicateSiblingName(const QModelIndex &index) const;
@@ -86,7 +100,12 @@ public:
 signals:
   void getIcon(Item *item, const QPersistentModelIndex &index);
   void drop(const QDir &path, const QModelIndex &parent);
+  // Files and folders dropped together from one local folder.
+  void dropMany(const QStringList &paths, const QModelIndex &parent);
   void loadFailed(const QString &path, const QString &error);
+  // A folder's listing finished and its rows are in. `error` is empty when
+  // the listing worked.
+  void loaded(const QModelIndex &parent, const QString &error);
 
 private:
   Item *mRoot;
@@ -105,6 +124,7 @@ private:
   int mSortColumn = 0;
   Qt::SortOrder mSortOrder = Qt::AscendingOrder;
   bool mDriveShared = false;
+  bool mSharedDate = false;
   bool mGooglePhotos = false;
 
   QFont mFixedFont;
@@ -119,6 +139,10 @@ private:
   void finishLoad(const QPersistentModelIndex &parentIndex, Item *parent,
                   Item *loading, QTimer *timer, QVector<Item *> items,
                   const QStringList &loadErrors);
+  // Lists the top row again from "/" when an FTP server refused MLSD for its
+  // login folder. True when it did.
+  bool retryRootAtSlash(const QPersistentModelIndex &parentIndex, Item *parent,
+                        Item *loading, QTimer *timer, const QString &error);
 
   void sortRecursive(Item *item, const ItemSorter &sorter);
   void sort(const QModelIndex &parent, Item *item);

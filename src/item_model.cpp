@@ -3,6 +3,7 @@
 #include "lsjson_parser.h"
 #include "remote_daemon.h"
 #include "remote_path.h"
+#include "selection_arguments.h"
 #include "utils.h"
 #include <algorithm>
 
@@ -27,6 +28,7 @@ Item *itemFromEntry(Item *parent, const QJsonObject &object) {
   child->name = entry.name;
   child->path.setPath(entry.path);
   child->size = entry.size;
+  child->sizeKnown = entry.sizeKnown;
   child->modified = entry.modified;
   return child;
 }
@@ -58,6 +60,10 @@ public:
     case 1:
       if (a->isFolder != b->isFolder) {
         return a->isFolder;
+      }
+      if (a->sizeKnown != b->sizeKnown) {
+        // No size sorts below an empty file.
+        return mOrder == Qt::AscendingOrder ? !a->sizeKnown : !b->sizeKnown;
       }
       if (a->size == b->size) {
         return mOrder == Qt::AscendingOrder
@@ -153,6 +159,12 @@ void ItemModel::rename(const QModelIndex &index, const QString &name) {
   Item *item = get(index);
   item->name = name;
   item->path.setPath(JoinRemotePath(item->parent->path.path(), item->name));
+  emit dataChanged(index, index, QVector<int>{Qt::DisplayRole});
+}
+
+void ItemModel::setLabel(const QModelIndex &index, const QString &label) {
+  Item *item = get(index);
+  item->name = label;
   emit dataChanged(index, index, QVector<int>{Qt::DisplayRole});
 }
 
@@ -300,7 +312,7 @@ QVariant ItemModel::data(const QModelIndex &index, int role) const {
     case 0:
       return item->name;
     case 1:
-      if (item->isFolder || item->state == Item::Special) {
+      if (item->isFolder || item->state == Item::Special || !item->sizeKnown) {
         return QString();
       } else {
         return GetNiceSize(item->size);
@@ -324,13 +336,34 @@ QVariant ItemModel::headerData(int section, Qt::Orientation orientation,
     case 1:
       return "Size";
     case 2:
-      return "Modified";
+      return mDriveShared && mSharedDate ? "Shared" : "Modified";
     default:
       break;
     }
   }
 
   return QVariant();
+}
+
+void ItemModel::setDriveShared(bool shared) {
+  mDriveShared = shared;
+  emit headerDataChanged(Qt::Horizontal, 2, 2);
+}
+
+void ItemModel::setSharedDate(bool sharedDate) {
+  mSharedDate = sharedDate;
+  emit headerDataChanged(Qt::Horizontal, 2, 2);
+}
+
+QStringList ItemModel::driveListingFlags() const {
+  QStringList flags;
+  if (mDriveShared) {
+    flags << "--drive-shared-with-me";
+    if (mSharedDate) {
+      flags << "--drive-use-shared-date";
+    }
+  }
+  return flags;
 }
 
 bool ItemModel::removeRows(int row, int count, const QModelIndex &parent) {
@@ -434,8 +467,19 @@ bool ItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action,
 
   Item *item = get(parent);
   QModelIndex dropTarget = item->isFolder ? parent : parent.parent();
+  // Several items from one folder go up in one transfer (kapitainsky#42).
+  // Items from different folders still get a dialog each.
+  QStringList paths;
   for (const auto &url : data->urls()) {
-    emit drop(QDir(url.toLocalFile()), dropTarget);
+    paths << url.toLocalFile();
+  }
+  if (paths.size() > 1 &&
+      SelectionArguments::SplitLocalSelection(paths, nullptr, nullptr)) {
+    emit dropMany(paths, dropTarget);
+    return false;
+  }
+  for (const QString &path : paths) {
+    emit drop(QDir(path), dropTarget);
   }
 
   return false;
@@ -518,15 +562,18 @@ void ItemModel::load(const QPersistentModelIndex &parentIndex, Item *parent) {
 
         const QVector<Item *> items = parser->items;
         delete parser;
+        if (code != 0 && items.isEmpty() &&
+            retryRootAtSlash(parentIndex, parent, loading, timer,
+                             loadErrors.join('\n'))) {
+          return;
+        }
         finishLoad(parentIndex, parent, loading, timer, items, loadErrors);
       });
 
   UseRclonePassword(proc);
 
   QStringList args;
-  args << "lsjson" << GetRcloneConf();
-  if (mDriveShared)
-    args << "--drive-shared-with-me";
+  args << "lsjson" << GetRcloneConf() << driveListingFlags();
   args << GetShowHidden() << "--no-mimetype";
   if (mGooglePhotos &&
       IsGooglePhotosRecursiveAlbumPath(parent->path.path())) {
@@ -553,7 +600,8 @@ void ItemModel::loadFromDaemon(const QPersistentModelIndex &parentIndex,
   const QJsonObject payload = RemoteDaemon::ListPayload(
       mRemote + ":" + parent->path.path(), GetShowHidden().isEmpty(),
       mDriveShared,
-      mGooglePhotos && IsGooglePhotosRecursiveAlbumPath(parent->path.path()));
+      mGooglePhotos && IsGooglePhotosRecursiveAlbumPath(parent->path.path()),
+      mSharedDate);
   RemoteDaemon::Call(
       "operations/list", payload, this,
       [this, parentIndex, parent, loading, timer](const QJsonObject &result,
@@ -569,9 +617,37 @@ void ItemModel::loadFromDaemon(const QPersistentModelIndex &parentIndex,
             items.append(itemFromEntry(parent, value.toObject()));
           }
         }
+        if (!error.isEmpty() && items.isEmpty() &&
+            retryRootAtSlash(parentIndex, parent, loading, timer, error)) {
+          return;
+        }
         finishLoad(parentIndex, parent, loading, timer, items, loadErrors);
       },
       kDaemonListTimeoutMs);
+}
+
+bool IsMlsdRefusal(const QString &error) {
+  return error.contains(QLatin1String("MLSD"), Qt::CaseInsensitive) &&
+         (error.contains(QLatin1String("not understood"), Qt::CaseInsensitive) ||
+          error.contains(QLatin1String("500 ")) ||
+          error.contains(QLatin1String("502 ")));
+}
+
+bool ItemModel::retryRootAtSlash(const QPersistentModelIndex &parentIndex,
+                                 Item *parent, Item *loading, QTimer *timer,
+                                 const QString &error) {
+  // Some NAS FTP servers (Synology, TerraMaster) answer "500 MLSD command
+  // not understood" for "ftp:" and list "ftp:/" (kapitainsky#119, #128).
+  // The tab then reads the whole server from "/", so its transfers and
+  // mounts use "ftp:/..." too. Only the top row is moved, and only once.
+  if (parent->isDeleted || parent->parent != mRoot ||
+      parent->path.path().startsWith('/') || !IsMlsdRefusal(error)) {
+    return false;
+  }
+  finishLoad(parentIndex, parent, loading, timer, {}, {});
+  parent->path.setPath(QStringLiteral("/"));
+  load(parentIndex, parent);
+  return true;
 }
 
 void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
@@ -619,11 +695,13 @@ void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
     } else {
       Item *old = parent->childs[it.value()];
       if (old->isFolder != item->isFolder ||
-          old->modified != item->modified || old->size != item->size) {
+          old->modified != item->modified || old->size != item->size ||
+          old->sizeKnown != item->sizeKnown) {
         old->state = Item::Unknown;
         old->isFolder = item->isFolder;
         old->modified = item->modified;
         old->size = item->size;
+        old->sizeKnown = item->sizeKnown;
         modified = true;
         emit dataChanged(createIndex(it.value(), 0, parent),
                          createIndex(it.value(), 2, parent),
@@ -656,6 +734,7 @@ void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
   if (modified) {
     sort(parentIndex, parent);
   }
+  emit loaded(QModelIndex(parentIndex), loadErrors.join('\n'));
 }
 
 void ItemModel::sortRecursive(Item *item, const ItemSorter &sorter) {

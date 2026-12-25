@@ -38,6 +38,25 @@ struct SavedTasksLoadResult {
 // A file that cannot be read is never renamed or deleted: an unreadable
 // tasks.json gets a copy kept next to it (NG saves over it later) and an
 // unreadable tasks.bin is left exactly as it is.
+// Saved tasks carried to another computer (kapitainsky#176, #157). The file
+// is a tasks.json without the saved secrets: the heartbeat and webhook URLs
+// and the pre and post commands are left out, and no hook is trusted.
+bool WriteTaskExport(QIODevice *device, const QList<JobOptions *> &tasks,
+                     QString *error = nullptr);
+// Each task read gets a new id and no folder watch, so an import sits beside
+// the tasks already here and starts nothing on its own.
+JobOptionsStoreLoadResult ReadTaskExport(QIODevice *device);
+// The configured remote a task path names: "nas" for "nas:backup", empty
+// for a path on this computer or an on-the-fly backend (":s3:bucket").
+QString TaskRemoteName(const QString &path);
+// The remotes these tasks use that aren't in `known`, sorted.
+QStringList UnknownTaskRemotes(const QList<JobOptions *> &tasks,
+                               const QStringList &known);
+// Points each source and destination on a remote named in `renames` at the
+// remote it maps to, keeping the path.
+void RenameTaskRemotes(const QList<JobOptions *> &tasks,
+                       const QHash<QString, QString> &renames);
+
 SavedTasksLoadResult LoadSavedTasks(const QString &jsonPath,
                                     const QString &binPath);
 

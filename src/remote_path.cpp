@@ -15,6 +15,12 @@ QString JoinRemotePath(const QString &parentPath, const QString &childPath) {
     return childPath;
   }
 
+  // A root that already ends in a slash: "/" on an SFTP server, "C:/" on
+  // this computer.
+  if (parentPath.endsWith('/')) {
+    return parentPath + childPath;
+  }
+
   return parentPath + "/" + childPath;
 }
 

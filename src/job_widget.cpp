@@ -3,6 +3,7 @@
 #include "rclone_exit_code.h"
 #include "interface_polish.h"
 #include "rclone_capabilities.h"
+#include "shell_quote.h"
 #include "utils.h"
 #if !defined(Q_OS_WIN32)
 #include <csignal>
@@ -163,20 +164,14 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
 
   ui.copy->setIcon(
       QApplication::style()->standardIcon(QStyle::SP_FileLinkIcon));
-  UiPolish::SetCompactToolButton(ui.copy, "Copy transfer command",
-                                 "Copy the rclone command to the clipboard.");
+  UiPolish::SetCompactToolButton(
+      ui.copy, "Copy transfer command",
+      QString("Copy the rclone command to the clipboard, quoted for %1.")
+          .arg(ShellQuote::Name(ShellQuote::Native())));
 
   QObject::connect(ui.copy, &QToolButton::clicked, this, [=]() {
-    QStringList quotedArgs;
-    for (const auto &arg : mArgs) {
-      if (arg.contains(' ') || arg.contains('"')) {
-        quotedArgs << '"' + QString(arg).replace('"', "\\\"") + '"';
-      } else {
-        quotedArgs << arg;
-      }
-    }
-    QClipboard *clipboard = QGuiApplication::clipboard();
-    clipboard->setText(quotedArgs.join(" "));
+    QGuiApplication::clipboard()->setText(
+        ShellQuote::CommandLine(mArgs, ShellQuote::Native()));
   });
 
   QObject::connect(mProcess, &QProcess::readyRead, this, [=]() {
@@ -184,6 +179,9 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
       QByteArray raw = mProcess->readLine().trimmed();
       if (raw.isEmpty())
         continue;
+      if (mLogFile) {
+        mLogFile->write(raw + '\n');
+      }
 
       const JobStats::LogLine parsed = JobStats::ParseLogLine(raw);
       if (!parsed.isJson) {
@@ -237,7 +235,8 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
           GetNiceSize(static_cast<quint64>(stats.speed)) + "/s");
       mSparkline->addSample(stats.speed);
 
-      const QString etaText = JobStats::FormatDuration(stats.eta);
+      const QString etaText =
+          JobStats::FormatEta(stats.eta, QDateTime::currentDateTime());
       ui.eta->setText(etaText.isEmpty() ? QString("-") : etaText);
 
       mErrors = stats.errors;
@@ -283,16 +282,20 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
         QLabel *label = nullptr;
         QProgressBar *bar = nullptr;
         if (it == mActive.end()) {
-          label = new QLabel();
+          if (!mIdleRows.isEmpty()) {
+            // A finished file's row takes the next file.
+            label = mIdleRows.takeFirst();
+            bar = static_cast<QProgressBar *>(label->buddy());
+          } else {
+            label = new QLabel();
+            bar = new QProgressBar();
+            bar->setMinimum(0);
+            bar->setMaximum(100);
+            bar->setTextVisible(true);
+            label->setBuddy(bar);
+            ui.progress->addRow(label, bar);
+          }
           label->setText(JobStats::ElideTransferName(file.name));
-
-          bar = new QProgressBar();
-          bar->setMinimum(0);
-          bar->setMaximum(100);
-          bar->setTextVisible(true);
-          label->setBuddy(bar);
-
-          ui.progress->addRow(label, bar);
           mActive.insert(file.name, label);
         } else {
           label = it.value();
@@ -310,17 +313,18 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
       }
       setProgressOverflow(hiddenRows);
 
-      // remove progress bars for files no longer in the transferring list
+      // A file that left the transferring list keeps its row, full, until
+      // the next file takes it or the job ends. Deleting rows as files
+      // came and went changed the card's height on every stats line, so
+      // the cards below moved under the mouse (kapitainsky#169).
       for (auto it = mActive.begin(); it != mActive.end(); /* empty */) {
         auto label = it.value();
         if (updated.contains(label)) {
           ++it;
         } else {
           it = mActive.erase(it);
-          ui.progress->removeWidget(label->buddy());
-          ui.progress->removeWidget(label);
-          delete label->buddy();
-          delete label;
+          static_cast<QProgressBar *>(label->buddy())->setValue(100);
+          mIdleRows.append(label);
         }
       }
     }
@@ -333,6 +337,9 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
                              QProcess::ExitStatus exitStatus) {
                      mProcess->deleteLater();
                      clearFileProgress();
+                     if (mLogFile) {
+                       mLogFile->close();
+                     }
 
                      mRunning = false;
                      mFinishedAt = QDateTime::currentDateTimeUtc();
@@ -435,6 +442,22 @@ JobWidget::~JobWidget() {}
 
 void JobWidget::showDetails() { ui.showDetails->setChecked(true); }
 
+void JobWidget::setLogFile(const QString &path) {
+  auto *file = new QFile(path, this);
+  // Appended to, as rclone's own --log-file does.
+  if (!file->open(QIODevice::WriteOnly | QIODevice::Append)) {
+    const QString line =
+        QString("Couldn't open the log file %1 (%2). The transfer runs, and "
+                "its log is only here.")
+            .arg(QDir::toNativeSeparators(path), file->errorString());
+    ui.output->appendPlainText(line);
+    Diagnostics::appendLog("job", line);
+    delete file;
+    return;
+  }
+  mLogFile = file;
+}
+
 JobHistoryEntry JobWidget::historyEntry() const {
   JobHistoryEntry entry;
   entry.startedAt = mStartedAt;
@@ -456,10 +479,10 @@ JobHistoryEntry JobWidget::historyEntry() const {
 
 void JobWidget::setProgressOverflow(int hiddenCount) {
   if (hiddenCount <= 0) {
+    // Emptied, not removed, so the card keeps its height until the job
+    // ends.
     if (mOverflowLabel) {
-      ui.progress->removeWidget(mOverflowLabel);
-      delete mOverflowLabel;
-      mOverflowLabel = nullptr;
+      mOverflowLabel->clear();
     }
     return;
   }
@@ -467,6 +490,7 @@ void JobWidget::setProgressOverflow(int hiddenCount) {
   if (!mOverflowLabel) {
     mOverflowLabel = new QLabel();
     UiPolish::SetMuted(mOverflowLabel);
+    mOverflowLabel->setMinimumHeight(mOverflowLabel->fontMetrics().height());
     ui.progress->addRow(mOverflowLabel);
   }
   mOverflowLabel->setText(
@@ -474,14 +498,20 @@ void JobWidget::setProgressOverflow(int hiddenCount) {
 }
 
 void JobWidget::clearFileProgress() {
-  for (auto label : mActive) {
+  const QList<QLabel *> rows = mActive.values() + mIdleRows;
+  for (auto label : rows) {
     ui.progress->removeWidget(label->buddy());
     ui.progress->removeWidget(label);
     delete label->buddy();
     delete label;
   }
   mActive.clear();
-  setProgressOverflow(0);
+  mIdleRows.clear();
+  if (mOverflowLabel) {
+    ui.progress->removeWidget(mOverflowLabel);
+    delete mOverflowLabel;
+    mOverflowLabel = nullptr;
+  }
 }
 
 void JobWidget::togglePause() {

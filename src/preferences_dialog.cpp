@@ -1,5 +1,6 @@
 #include "preferences_dialog.h"
 #include "app_log.h"
+#include "filter_pattern.h"
 #include "interface_polish.h"
 #include "mount_options.h"
 #include "remote_daemon.h"
@@ -92,6 +93,46 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
       "*.tmp\n.DS_Store\nThumbs.db\n*.partial");
   ui.defaultExclude->setAccessibleName("Default exclude patterns");
   UiPolish::SetOutputView(ui.defaultExclude, "Default exclude patterns");
+  // The same check the transfer dialog makes (kapitainsky#179).
+  if (auto *grid = qobject_cast<QGridLayout *>(
+          ui.defaultExclude->parentWidget()->layout())) {
+    auto *quotesRow = new QWidget(ui.defaultExclude->parentWidget());
+    quotesRow->setObjectName("defaultExcludeQuotes");
+    auto *rowLayout = new QHBoxLayout(quotesRow);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    auto *quotesNote = new QLabel(
+        "Quotes are part of a pattern here, so a quoted line only matches "
+        "names that start and end with that quote.",
+        quotesRow);
+    quotesNote->setWordWrap(true);
+    UiPolish::SetMuted(quotesNote);
+    auto *removeQuotes = new QPushButton("Remove quotes", quotesRow);
+    rowLayout->addWidget(quotesNote, 1);
+    rowLayout->addWidget(removeQuotes);
+    grid->addWidget(quotesRow, grid->rowCount(), 1, 1, 2);
+    quotesRow->setVisible(false);
+    QObject::connect(removeQuotes, &QPushButton::clicked, this, [this]() {
+      ui.defaultExclude->setPlainText(
+          FilterPattern::WithoutQuotes(ui.defaultExclude->toPlainText()));
+    });
+    QObject::connect(ui.defaultExclude, &QPlainTextEdit::textChanged,
+                     quotesRow, [this, quotesRow]() {
+                       quotesRow->setVisible(FilterPattern::AnyQuoted(
+                           ui.defaultExclude->toPlainText()));
+                     });
+
+    // Off by default (kapitainsky#218).
+    mQuitWithoutAsking = new QCheckBox(
+        "Quit without asking about running jobs",
+        ui.defaultExclude->parentWidget());
+    mQuitWithoutAsking->setObjectName("quitWithoutAsking");
+    mQuitWithoutAsking->setToolTip(
+        "Quit stops running transfers, mounts and streams with no question. "
+        "A mount with uploads still waiting keeps its warning.");
+    mQuitWithoutAsking->setChecked(
+        GetSettings()->value("Settings/quitWithoutAsking", false).toBool());
+    grid->addWidget(mQuitWithoutAsking, grid->rowCount(), 0, 1, 3);
+  }
 
   ui.http_proxy->setPlaceholderText("http://127.0.0.1:1087");
   ui.https_proxy->setPlaceholderText("https://127.0.0.1:1087");
@@ -664,6 +705,10 @@ bool PreferencesDialog::getShowHidden() const {
 
 bool PreferencesDialog::getHideCryptBackends() const {
   return ui.hideCryptBackends->isChecked();
+}
+
+bool PreferencesDialog::getQuitWithoutAsking() const {
+  return mQuitWithoutAsking && mQuitWithoutAsking->isChecked();
 }
 
 QString PreferencesDialog::getLogLevel() const {

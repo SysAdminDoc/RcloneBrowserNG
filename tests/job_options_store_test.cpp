@@ -82,6 +82,85 @@ class JobOptionsStoreTest : public QObject {
   Q_OBJECT
 
 private slots:
+  // kapitainsky#143 and #139: a second task that differs in one field had
+  // to be built again from nothing.
+  void aDuplicateKeepsEveryOptionUnderANewIdAndName() {
+    JobOptions original(false);
+    original.description = "Photos";
+    original.operation = JobOptions::Sync;
+    original.sync = true;
+    original.source = "C:/Pictures";
+    original.dest = "drive:Backup/Pictures";
+    original.excluded = "*.tmp";
+    original.extra = "--fast-list";
+    original.maxDelete = 50;
+    original.watchFolder = true;
+
+    const JobOptions copy = original.Duplicate({"Photos", "Photos (copy)"});
+    QCOMPARE(copy.description, QString("Photos (copy 2)"));
+    QVERIFY(copy.uniqueId != original.uniqueId);
+    QVERIFY(!copy.uniqueId.isNull());
+    QVERIFY(!copy.watchFolder);
+    QCOMPARE(copy.getOptions(), original.getOptions());
+    QCOMPARE(original.Duplicate({"Photos"}).description,
+             QString("Photos (copy)"));
+  }
+
+  // There was no way to carry tasks to another computer (kapitainsky#176).
+  void exportedTasksLeaveSecretsOutAndImportBesideTheOthers() {
+    JobOptions task(false);
+    task.description = "Photos";
+    task.operation = JobOptions::Sync;
+    task.source = "/home/me/Pictures";
+    task.dest = "olddrive:Backup/Pictures";
+    task.extra = "--fast-list";
+    task.heartbeatUrl = "https://hc-ping.example/secret-uuid";
+    task.webhookUrl = "https://hooks.example/token";
+    task.preCommand = "echo pre";
+    task.postCommand = "echo post";
+    task.hooksTrusted = true;
+    task.watchFolder = true;
+    JobOptions other(false);
+    other.description = "Docs";
+    other.source = "nas:docs";
+    other.dest = ":local:D:/Docs";
+
+    QByteArray bytes;
+    QBuffer out(&bytes);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY2(WriteTaskExport(&out, {&task, &other}, &error),
+             qPrintable(error));
+    for (const char *secret : {"secret-uuid", "token", "echo pre", "echo post"}) {
+      QVERIFY2(!bytes.contains(secret), secret);
+    }
+
+    QBuffer in(&bytes);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult imported = ReadTaskExport(&in);
+    const auto cleanup =
+        qScopeGuard([&imported]() { ClearJobOptionsList(&imported.tasks); });
+    QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+    QCOMPARE(imported.tasks.size(), 2);
+    JobOptions *photos = imported.tasks.first();
+    QCOMPARE(photos->description, QString("Photos"));
+    QVERIFY(photos->uniqueId != task.uniqueId);
+    QVERIFY(photos->heartbeatUrl.isEmpty() && photos->webhookUrl.isEmpty());
+    QVERIFY(photos->preCommand.isEmpty() && photos->postCommand.isEmpty());
+    QVERIFY(!photos->hooksTrusted && !photos->watchFolder);
+    QCOMPARE(photos->extra, QString("--fast-list"));
+
+    QCOMPARE(TaskRemoteName("nas:docs"), QString("nas"));
+    QVERIFY(TaskRemoteName(":local:D:/Docs").isEmpty());
+    QVERIFY(TaskRemoteName("/srv/a:b").isEmpty());
+    QCOMPARE(UnknownTaskRemotes(imported.tasks, {"nas"}),
+             QStringList{"olddrive"});
+    RenameTaskRemotes(imported.tasks, {{"olddrive", "drive"}});
+    QCOMPARE(photos->dest, QString("drive:Backup/Pictures"));
+    QCOMPARE(photos->source, QString("/home/me/Pictures"));
+    QCOMPARE(imported.tasks.last()->source, QString("nas:docs"));
+  }
+
   void newFormatRoundTrip() {
     QList<JobOptions *> tasks;
     tasks.append(makeTask());
@@ -413,6 +492,40 @@ private slots:
       QVERIFY2(!options.getOptions().contains("--bwlimit"), limit);
     }
     QCOMPARE(notes, 2);
+  }
+
+  // kapitainsky#79: a password command in the default options never reached
+  // the call that lists the remotes, so rclone asked for the config password
+  // at every start.
+  void theDefaultOptionsPasswordCommandUnlocksTheConfig() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
+    QCoreApplication::setOrganizationName("rclone-browser-job-options-test");
+    QCoreApplication::setApplicationName("rclone-browser-job-options-test");
+    const auto restore = qScopeGuard(
+        [] { QSettings::setDefaultFormat(QSettings::NativeFormat); });
+    GetSettings()->setValue("Settings/defaultRcloneOptions",
+                            "--fast-list --password-command \"pass show rc\"");
+    GetSettings()->setValue("Settings/usePasswordCommand", false);
+
+    QStringList conf = GetRcloneConf();
+    const qsizetype at = conf.indexOf("--password-command");
+    QVERIFY2(at >= 0 && at + 1 < conf.size(), qPrintable(conf.join(' ')));
+    QCOMPARE(conf.at(at + 1), QString("pass show rc"));
+    QVERIFY(!conf.contains("--fast-list"));
+
+#if defined(Q_OS_WIN)
+    // With the credential manager on, its command is the only one passed.
+    GetSettings()->setValue("Settings/usePasswordCommand", true);
+    conf = GetRcloneConf();
+    QCOMPARE(conf.count("--password-command"), 1);
+    QVERIFY(!conf.contains("pass show rc"));
+    const QStringList defaults = GetDefaultRcloneOptionsList();
+    QVERIFY(!defaults.contains("--password-command"));
+    QVERIFY(defaults.contains("--fast-list"));
+#endif
   }
 };
 

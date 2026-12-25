@@ -27,6 +27,17 @@ QString RedactedJobDetail(const JobHistoryEntry &entry);
 // arguments, and those rows have nothing to rerun.
 bool CanRerun(const JobHistoryEntry &entry);
 
+// Which way a finished job moved its bytes, for the up and down totals in the
+// status bar. A remote to remote job counts as both, and a job between two
+// folders on this computer counts as neither.
+enum class TransferDirection { Local, Upload, Download, RemoteToRemote };
+
+// rclone's own rule: no colon, a slash or backslash before the first colon,
+// a Windows drive letter, or the on-the-fly local backend means a path on
+// this computer.
+bool IsLocalTransferPath(const QString &path);
+TransferDirection DirectionOf(const QString &source, const QString &dest);
+
 QVector<JobHistoryEntry> ReadJobHistory(QIODevice *device, QString *error);
 bool WriteJobHistory(QIODevice *device, const QVector<JobHistoryEntry> &entries,
                      QString *error);

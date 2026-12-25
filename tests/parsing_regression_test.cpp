@@ -102,6 +102,20 @@ void ParsingRegressionTest::preservesLargeSizes() {
   QCOMPARE(entries[0].size, static_cast<quint64>(8796093022208LL));
 }
 
+void ParsingRegressionTest::aGoogleDocHasNoSize() {
+  // Google Drive lists a Google Doc with Size -1, which used to become
+  // about 16 EB. An empty file next to it keeps its real 0.
+  const QByteArray listing =
+      R"([{"Path":"Plan.docx","Name":"Plan.docx","Size":-1,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},)"
+      R"({"Path":"empty.txt","Name":"empty.txt","Size":0,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"}])";
+  const auto entries = parseListing({listing});
+  QCOMPARE(entries.size(), 2);
+  QVERIFY(!entries[0].sizeKnown);
+  QCOMPARE(entries[0].size, static_cast<quint64>(0));
+  QVERIFY(entries[1].sizeKnown);
+  QCOMPARE(entries[1].size, static_cast<quint64>(0));
+}
+
 void ParsingRegressionTest::preservesUnicodeNames() {
   const QByteArray listing =
       R"([{"Path":"日本語.txt","Name":"日本語.txt","Size":3,"IsDir":false,"ModTime":"2026-03-01T12:00:00Z"},)"
@@ -222,6 +236,18 @@ void ParsingRegressionTest::clampsProgressAndFormatsCounts() {
   QCOMPARE(JobStats::FormatDuration(59), QStringLiteral("59s"));
   QCOMPARE(JobStats::FormatDuration(60), QStringLiteral("1m0s"));
   QCOMPARE(JobStats::FormatDuration(3600), QStringLiteral("1h0m0s"));
+
+  // The clock time a job ends, in the system's format (kapitainsky#112).
+  const QDateTime twoPm(QDate(2026, 12, 25), QTime(14, 0));
+  const QLocale locale = QLocale::system();
+  QCOMPARE(JobStats::FormatEta(3 * 3600 + 12 * 60, twoPm),
+           QString("3h12m0s (%1)")
+               .arg(locale.toString(QTime(17, 12), QLocale::ShortFormat)));
+  QCOMPARE(JobStats::FormatEta(12 * 3600, twoPm),
+           QString("12h0m0s (%1 %2)")
+               .arg(locale.toString(QDate(2026, 12, 26), "ddd"),
+                    locale.toString(QTime(2, 0), QLocale::ShortFormat)));
+  QCOMPARE(JobStats::FormatEta(0, twoPm), QString());
 
   QCOMPARE(JobStats::FormatCount(3, 0), QStringLiteral("3"));
   QCOMPARE(JobStats::FormatCount(0, 7), QStringLiteral("0 / 7"));

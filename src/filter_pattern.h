@@ -60,4 +60,18 @@ Description Describe(const QString &pattern);
 // The lines shown under the exclude editor, one per non-empty pattern.
 QStringList DescribeAll(const QString &patternsText);
 
+// True for a line wrapped in a matching pair of " or ', the way rclone's docs
+// write a pattern for the shell. No shell sees these lines, so rclone gets
+// the quotes as part of the pattern and `"._*"` matches nothing a user means
+// (kapitainsky#179). Measured on v1.76.1 with lsf: `--exclude '"._*"'` keeps
+// ._foo, `--exclude '._*'` drops it.
+bool IsQuoted(const QString &pattern);
+
+// True when any line of patternsText is quoted.
+bool AnyQuoted(const QString &patternsText);
+
+// patternsText with the outer quotes taken off every quoted line. Other lines,
+// blank ones included, are kept as they are.
+QString WithoutQuotes(const QString &patternsText);
+
 } // namespace FilterPattern

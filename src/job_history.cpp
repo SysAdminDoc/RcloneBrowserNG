@@ -87,6 +87,44 @@ QDir historyDir() {
 }
 } // namespace
 
+bool IsLocalTransferPath(const QString &path) {
+  if (path.startsWith(QLatin1String(":local:"))) {
+    return true;
+  }
+  if (path.startsWith(':')) {
+    return false;
+  }
+  const qsizetype colon = path.indexOf(':');
+  if (colon < 0) {
+    return true;
+  }
+  const QString before = path.left(colon);
+  if (before.contains('/') || before.contains('\\')) {
+    return true;
+  }
+#ifdef Q_OS_WIN
+  if (before.size() == 1 && before.at(0).isLetter()) {
+    return true;
+  }
+#endif
+  return false;
+}
+
+TransferDirection DirectionOf(const QString &source, const QString &dest) {
+  const bool localSource = IsLocalTransferPath(source);
+  const bool localDest = IsLocalTransferPath(dest);
+  if (localSource && localDest) {
+    return TransferDirection::Local;
+  }
+  if (localSource) {
+    return TransferDirection::Upload;
+  }
+  if (localDest) {
+    return TransferDirection::Download;
+  }
+  return TransferDirection::RemoteToRemote;
+}
+
 QVector<JobHistoryEntry> ReadJobHistory(QIODevice *device, QString *error) {
   if (error) {
     error->clear();

@@ -88,9 +88,11 @@ QString formatFilePropertiesHtml(const QString &path,
   if (parseError.error == QJsonParseError::NoError && !arr.isEmpty()) {
     const QJsonObject obj = arr.first().toObject();
     const qint64 size = obj.value("Size").toVariant().toLongLong();
+    // rclone reports -1 for a file it has no size for, such as a Google Doc.
     lines << propertyLine(
-        "Size", GetNiceSize(static_cast<quint64>(size)) +
-                    QString(" (%L1 bytes)").arg(size));
+        "Size", size < 0 ? QString("Unknown")
+                         : GetNiceSize(static_cast<quint64>(size)) +
+                               QString(" (%L1 bytes)").arg(size));
 
     const QString modTime = obj.value("ModTime").toString();
     if (!modTime.isEmpty()) {
@@ -358,7 +360,7 @@ private:
 RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                            bool isLocal, bool isGoogle, bool isGooglePhotos,
                            QWidget *parent)
-    : QWidget(parent) {
+    : QWidget(parent), mRemote(remote) {
   ui.setupUi(this);
   ui.horizontalLayout->setContentsMargins(10, 10, 10, 10);
   ui.verticalLayout->setSpacing(8);
@@ -501,9 +503,11 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                 QJsonObject obj = val.toObject();
                 QString path = obj.value("Path").toString();
                 qint64 size = obj.value("Size").toVariant().toLongLong();
-                items << QString("%1  (%2)")
-                             .arg(path,
-                                  GetNiceSize(static_cast<quint64>(size)));
+                items << (size < 0
+                              ? path
+                              : QString("%1  (%2)")
+                                    .arg(path, GetNiceSize(
+                                                   static_cast<quint64>(size))));
               }
               QDialog dlg(this);
               dlg.setWindowTitle(
@@ -731,6 +735,29 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
   mModel = model;
   QObject::connect(ui.checkBoxShared, &QCheckBox::toggled, model,
                    &ItemModel::setDriveShared);
+  if (isGoogle && !isGooglePhotos) {
+    // rclone reports no "last opened" date, but it can list Shared with Me
+    // by the day each item was shared (kapitainsky#122).
+    auto *sharedDate = new QCheckBox("Shared date", this);
+    sharedDate->setObjectName("checkBoxSharedDate");
+    sharedDate->setToolTip("Show and sort by the date each item was shared "
+                           "with you. Only this tab's listing uses it.");
+    sharedDate->setEnabled(false);
+    ui.buttonsGrid->addWidget(sharedDate, 1, ui.buttonsGrid->columnCount(),
+                              Qt::AlignRight);
+    QObject::connect(ui.checkBoxShared, &QCheckBox::toggled, sharedDate,
+                     &QWidget::setEnabled);
+    QObject::connect(sharedDate, &QCheckBox::toggled, this,
+                     [this, model](bool checked) {
+                       model->setSharedDate(checked);
+                       if (!ui.checkBoxShared->isChecked()) {
+                         return;
+                       }
+                       for (int row = 0; row < model->rowCount(QModelIndex()); ++row) {
+                         model->refresh(model->index(row, 0, QModelIndex()));
+                       }
+                     });
+  }
   ui.tree->setModel(model);
   QTimer::singleShot(0, ui.tree, SLOT(setFocus()));
 
@@ -768,18 +795,20 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                    });
   QObject::connect(editPathButton, &QToolButton::clicked, this,
                    [this]() { showPathEditor(); });
-  QObject::connect(ui.path, &QLineEdit::returnPressed, this, [this]() {
-    const QModelIndex index = findLoadedPath(ui.path->text());
-    if (index.isValid()) {
-      selectIndex(index);
-      hidePathEditor();
-    } else {
-      QMessageBox::information(
-          this, "Path not loaded",
-          "That path is not loaded in this tab yet. Use the browser tree to "
-          "open it first.");
-    }
-  });
+  QObject::connect(ui.path, &QLineEdit::returnPressed, this,
+                   [this]() { openPath(ui.path->text()); });
+  QObject::connect(model, &ItemModel::loaded, this,
+                   [this](const QModelIndex &parent, const QString &error) {
+                     if (!mWalking || QModelIndex(mWalkAt) != parent) {
+                       return;
+                     }
+                     if (!error.isEmpty()) {
+                       // loadFailed already showed rclone's message.
+                       stopWalk(QString());
+                       return;
+                     }
+                     continueWalk();
+                   });
 
   // selection helper - actions can fire while nothing is selected, so never
   // call .front() on an empty list
@@ -1081,9 +1110,10 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
       ProgressDialog progress("New Folder", "Creating...", folderMsg, &process,
                               this);
-      if (progress.exec() == QDialog::Accepted) {
-        model->refresh(index);
-      }
+      // A cancelled or failed mkdir may still have made the folder, so the
+      // listing is read again whatever happened.
+      progress.exec();
+      model->refresh(index);
     }
   });
 
@@ -1137,6 +1167,9 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       ProgressDialog progress("Rename", "Renaming...", pathMsg, &process, this);
       if (progress.exec() == QDialog::Accepted) {
         model->rename(index, name);
+      } else if (index.parent().isValid()) {
+        // Cancelled or failed partway: show what's really there.
+        model->refresh(index.parent());
       }
     }
   });
@@ -1184,9 +1217,9 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       process.setProcessChannelMode(QProcess::MergedChannels);
 
       ProgressDialog progress("Move", "Moving...", pathMsg, &process, this);
-      if (progress.exec() == QDialog::Accepted) {
-        model->refresh(index);
-      }
+      // A cancelled move can leave some files moved, so refresh either way.
+      progress.exec();
+      model->refresh(index);
     }
   });
 
@@ -1283,6 +1316,10 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     }
 
     QString path = model->path(index).path();
+    const QString target = remote + ":" + path;
+    // What this path was mounted with last time, or the global defaults when
+    // it was never mounted.
+    const MountProfile saved = LoadMountProfile(*settings, target);
 
     QDialog dlg(this);
     dlg.setWindowTitle(QString("Mount %1").arg(remote));
@@ -1293,12 +1330,11 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
     auto *mountPoint = new QLineEdit(&dlg);
 #if defined(Q_OS_WIN32)
-    mountPoint->setText(
-        settings->value("Settings/lastMountPoint", "Z:").toString());
+    mountPoint->setText(saved.mountPoint.isEmpty() ? QString("Z:")
+                                                   : saved.mountPoint);
     mountPoint->setPlaceholderText("Drive letter (Z:) or folder path");
 #else
-    mountPoint->setText(
-        settings->value("Settings/lastMountPoint").toString());
+    mountPoint->setText(saved.mountPoint);
     mountPoint->setPlaceholderText("/mnt/remote");
 #endif
     mountPoint->setAccessibleName("Mount point");
@@ -1316,12 +1352,11 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     layout->addRow("", browseBtn);
 #endif
 
-    const MountOptionState mountState = LoadMountOptionState(*settings);
     auto *preset = new QComboBox(&dlg);
     for (const MountPreset &mountPreset : MountPresets()) {
       preset->addItem(mountPreset.label, mountPreset.id);
     }
-    const int presetIndex = preset->findData(mountState.presetId);
+    const int presetIndex = preset->findData(saved.presetId);
     if (presetIndex >= 0) {
       preset->setCurrentIndex(presetIndex);
     }
@@ -1347,7 +1382,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     layout->addRow("Preset flags:", presetFlags);
 
     auto *expertOptions = new QLineEdit(&dlg);
-    expertOptions->setText(mountState.expertOptions);
+    expertOptions->setText(saved.expertOptions);
     expertOptions->setPlaceholderText(
         "Additional flags, for example --network-mode");
     expertOptions->setAccessibleName("Expert mount options");
@@ -1357,8 +1392,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     layout->addRow("Expert options:", expertOptions);
 
     auto *readOnly = new QCheckBox("Read-only mount", &dlg);
-    readOnly->setChecked(
-        settings->value("Settings/mountReadOnly", false).toBool());
+    readOnly->setChecked(saved.readOnly);
     readOnly->setAccessibleName("Read-only mount");
     layout->addRow("", readOnly);
 
@@ -1390,13 +1424,22 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
     QString folder = mountPoint->text();
     const QString presetId = preset->currentData().toString();
+    // The path keeps its own copy. The global values stay the starting
+    // point for a path that was never mounted.
+    MountProfile chosen;
+    chosen.mountPoint = folder;
+    chosen.presetId = presetId;
+    chosen.expertOptions = expertOptions->text().trimmed();
+    chosen.readOnly = readOnly->isChecked();
+    chosen.driveShared = ui.checkBoxShared->isChecked();
+    SaveMountProfile(*settings, target, chosen);
     settings->setValue("Settings/lastMountPoint", folder);
     settings->setValue("Settings/mountReadOnly", readOnly->isChecked());
     settings->setValue("Settings/driveShared", ui.checkBoxShared->isChecked());
     settings->setValue("Settings/mountPreset", presetId);
     settings->setValue("Settings/mount", expertOptions->text().trimmed());
 
-    emit addMount(remote + ":" + path, folder);
+    emit addMount(target, folder);
   });
 
   QObject::connect(ui.stream, &QAction::triggered, this, [=]() {
@@ -1496,7 +1539,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       QString src = t.getSource();
       QString dst = t.getDest();
       JobOptions *opts = t.getJobOptions();
-      QStringList args = opts->getOptions();
+      // Files picked together in the file chooser go up as one transfer.
+      QStringList args = t.selectionArguments() + opts->getOptions();
       const QString backupDirTemplate = opts->backupDir;
       const int backupRetainCount =
           opts->dryRun ? 0 : opts->backupRetainCount;
@@ -1711,25 +1755,25 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     }
   });
 
-  QObject::connect(
-      model, &ItemModel::drop, this,
-      [=](const QDir &path, const QModelIndex &parent) {
+  // One dropped item, or several from one folder (`selection`), which go up
+  // as one filtered copy of that folder.
+  const auto uploadDropped = [=](const QString &dest, const QString &source,
+                                 const QStringList &selection) {
         activateWindow();
-        QDir destPath = model->path(parent);
-        QString dest = QFileInfo(path.path()).isDir()
-                           ? destPath.filePath(path.dirName())
-                           : destPath.path();
-
         {auto s = GetSettings(); s->setValue("Settings/driveShared", ui.checkBoxShared->isChecked());}
         TransferDialog t(false, true, remote, dest, true, this);
-        t.setSource(path.path());
+        if (selection.isEmpty()) {
+          t.setSource(source);
+        } else if (!t.setSourceSelection(selection)) {
+          return;
+        }
 
         if (t.exec() == QDialog::Accepted) {
           QString src = t.getSource();
           QString dst = t.getDest();
 
           JobOptions *opts = t.getJobOptions();
-          QStringList args = opts->getOptions();
+          QStringList args = t.selectionArguments() + opts->getOptions();
           const QString backupDirTemplate = opts->backupDir;
           const int backupRetainCount =
               opts->dryRun ? 0 : opts->backupRetainCount;
@@ -1737,7 +1781,12 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
               opts->verifyAfterTransfer && !opts->dryRun;
           const bool vssSnapshot =
               opts->snapshotApplies() && !opts->dryRun;
-          const QString msg = QString("%1 from %2").arg(t.getMode()).arg(src);
+          const QString msg =
+              selection.isEmpty()
+                  ? QString("%1 from %2").arg(t.getMode()).arg(src)
+                  : QString("%1 from %2 (%3 items)")
+                        .arg(t.getMode(), src)
+                        .arg(selection.size());
           if (t.wasEnqueued()) {
             emit enqueueTransfer(msg, src, dst, args, backupDirTemplate,
                                  backupRetainCount, opts->heartbeatUrl,
@@ -1751,7 +1800,21 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                              vssSnapshot);
           }
         }
+  };
+  QObject::connect(
+      model, &ItemModel::drop, this,
+      [=](const QDir &path, const QModelIndex &parent) {
+        const QDir destPath = model->path(parent);
+        uploadDropped(QFileInfo(path.path()).isDir()
+                          ? destPath.filePath(path.dirName())
+                          : destPath.path(),
+                      path.path(), {});
       });
+  QObject::connect(model, &ItemModel::dropMany, this,
+                   [=](const QStringList &paths, const QModelIndex &parent) {
+                     uploadDropped(model->path(parent).path(), QString(),
+                                   paths);
+                   });
 
   ui.tree->setContextMenuPolicy(Qt::CustomContextMenu);
   QObject::connect(
@@ -2345,7 +2408,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
                   table->setItem(i, 0, new QTableWidgetItem(displayTime));
                   table->setItem(i, 1, new QTableWidgetItem(
-                      GetNiceSize(static_cast<quint64>(size))));
+                      size < 0 ? QString()
+                               : GetNiceSize(static_cast<quint64>(size))));
                   table->setItem(i, 2, new QTableWidgetItem(
                       versionId.isEmpty() ? "(current)" : versionId));
 
@@ -2750,45 +2814,164 @@ void RemoteWidget::updateNavButtons() {
     mForwardButton->setEnabled(mNavPos < mNavHistory.size() - 1);
 }
 
-QModelIndex RemoteWidget::findLoadedPath(const QString &path) const {
+void RemoteWidget::openPath(const QString &path) {
   if (!mModel) {
-    return QModelIndex();
+    return;
+  }
+  mWalkText = path;
+  // Spaces count: a folder can be named "x " (with the space).
+  QString text = path;
+  text.remove(QLatin1Char('\r'));
+  text.remove(QLatin1Char('\n'));
+  if (mIsLocal) {
+    text = QDir::fromNativeSeparators(text);
   }
 
-  QString target = QDir::fromNativeSeparators(path.trimmed());
-  if (!mIsLocal && target == "/") {
-    target.clear();
-  }
-
-  std::function<QModelIndex(const QModelIndex &)> search =
-      [&](const QModelIndex &parent) -> QModelIndex {
-    const int rows = mModel->rowCount(parent);
-    for (int row = 0; row < rows; ++row) {
-      QModelIndex child = mModel->index(row, 0, parent);
-      if (!child.isValid()) {
-        continue;
+  QModelIndex start;
+  QString rest;
+  const int roots = mModel->rowCount(QModelIndex());
+  if (mIsLocal) {
+    // The roots are the drives, "C:/" and so on.
+    for (int row = 0; row < roots && !start.isValid(); ++row) {
+      const QModelIndex root = mModel->index(row, 0, QModelIndex());
+      QString prefix = QDir::fromNativeSeparators(mModel->path(root).path());
+      if (!prefix.endsWith('/')) {
+        prefix += '/';
       }
-      if (QDir::fromNativeSeparators(mModel->path(child).path()) == target) {
-        return child;
-      }
-      if (mModel->isFolder(child)) {
-        QModelIndex found = search(child);
-        if (found.isValid()) {
-          return found;
-        }
+      if (text.startsWith(prefix, Qt::CaseInsensitive) ||
+          text.compare(prefix.chopped(1), Qt::CaseInsensitive) == 0) {
+        start = root;
+        rest = text.mid(prefix.size());
       }
     }
-    return QModelIndex();
-  };
+    if (!start.isValid()) {
+      // Somewhere outside the drives, a network share for one, opens as a
+      // root of its own.
+      start = mModel->addRoot(QDir::toNativeSeparators(text), text);
+    }
+  } else {
+    const QModelIndex home = mModel->index(0, 0, QModelIndex());
+    if (mLeadingSlashIsAbsolute && text.startsWith('/')) {
+      for (int row = 1; row < roots && !start.isValid(); ++row) {
+        const QModelIndex root = mModel->index(row, 0, QModelIndex());
+        if (mModel->path(root).path() == QLatin1String("/")) {
+          start = root;
+        }
+      }
+      if (!start.isValid()) {
+        start = mModel->addRoot("/", "/");
+      }
+      rest = text.mid(1);
+    } else {
+      // Elsewhere a leading "/" means the same as none.
+      start = home;
+      rest = text;
+      if (mLeadingSlashIsAbsolute && rest.startsWith('~')) {
+        rest = rest.mid(1);
+      }
+    }
+  }
 
-  return search(QModelIndex());
+  mWalkAt = QPersistentModelIndex(start);
+  mWalkRest = rest.split('/', Qt::SkipEmptyParts);
+  mWalking = true;
+  continueWalk();
+}
+
+void RemoteWidget::continueWalk() {
+  while (mWalking) {
+    const QModelIndex at(mWalkAt);
+    if (!at.isValid()) {
+      stopWalk("That folder went away while it was opening.");
+      return;
+    }
+    if (mWalkRest.isEmpty()) {
+      mWalking = false;
+      selectIndex(at);
+      hidePathEditor();
+      return;
+    }
+    const Item *item = mModel->get(at);
+    if (item->state != Item::Ready) {
+      // Lists the folder if nobody has yet. The model's loaded signal
+      // carries on from here.
+      ui.tree->expand(at);
+      mModel->rowCount(at);
+      return;
+    }
+    const QString name = mWalkRest.first();
+    QModelIndex next;
+    const int rows = mModel->rowCount(at);
+    for (int row = 0; row < rows; ++row) {
+      const QModelIndex child = mModel->index(row, 0, at);
+      const Item *candidate = mModel->get(child);
+      if (candidate->state == Item::Special || candidate->name != name) {
+        continue;
+      }
+      next = child;
+      if (candidate->isFolder) {
+        break;
+      }
+    }
+    if (!next.isValid()) {
+      stopWalk(QString("There's nothing named \"%1\" in %2.")
+                   .arg(name, displayPath(item->path.path())));
+      return;
+    }
+    if (!mModel->isFolder(next) && mWalkRest.size() > 1) {
+      stopWalk(QString("\"%1\" is a file, not a folder.").arg(name));
+      return;
+    }
+    mWalkAt = QPersistentModelIndex(next);
+    mWalkRest.removeFirst();
+  }
+}
+
+void RemoteWidget::stopWalk(const QString &problem) {
+  mWalking = false;
+  mWalkRest.clear();
+  showPathEditor(mWalkText);
+  ui.path->setAccessibleDescription(problem);
+  if (!problem.isEmpty()) {
+    QToolTip::showText(ui.path->mapToGlobal(QPoint(0, ui.path->height())),
+                       problem, ui.path);
+  }
+}
+
+QString RemoteWidget::currentFolderTarget() const {
+  QModelIndex index;
+  if (mModel) {
+    const QModelIndexList rows = ui.tree->selectionModel()->selectedRows();
+    index = rows.isEmpty() ? ui.tree->currentIndex() : rows.front();
+    if (index.isValid() && !mModel->isFolder(index)) {
+      index = mModel->parent(index);
+    }
+  }
+  if (!index.isValid() && mModel) {
+    index = mModel->index(0, 0, QModelIndex());
+  }
+  const QString path = index.isValid() ? mModel->path(index).path() : QString();
+  return mRemote + ":" + path;
+}
+
+void RemoteWidget::setLeadingSlashIsAbsolute(bool absolute) {
+  mLeadingSlashIsAbsolute = absolute;
+  if (absolute && mModel && !mIsLocal) {
+    const QModelIndex home = mModel->index(0, 0, QModelIndex());
+    if (home.isValid() && mModel->path(home).path().isEmpty()) {
+      mModel->setLabel(home, "~");
+    }
+  }
 }
 
 QString RemoteWidget::displayPath(const QString &path) const {
   if (mIsLocal) {
     return QDir::toNativeSeparators(path);
   }
-  return path.isEmpty() ? "/" : path;
+  if (path.isEmpty()) {
+    return mLeadingSlashIsAbsolute ? "~" : "/";
+  }
+  return path;
 }
 
 RemoteWidget::~RemoteWidget() {}

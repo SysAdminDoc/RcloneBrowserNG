@@ -111,6 +111,8 @@ set(SOURCE
   progress_dialog.cpp
   job_widget.cpp
   mount_widget.cpp
+  shell_quote.cpp
+  queue_finished_action.cpp
   stream_widget.cpp
   preferences_dialog.cpp
   icon_cache.cpp
@@ -165,6 +167,10 @@ set(OTHER
   winfsp_floor.h
   remote_daemon.h
   rc_certificate.h
+  shell_quote.h
+  instance_message.h
+  terminal_launch.h
+  queue_finished_action.h
   progress_dialog.h
   job_widget.h
   mount_widget.h

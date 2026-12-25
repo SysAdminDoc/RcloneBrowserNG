@@ -35,6 +35,7 @@ public:
   bool getRowColors() const;
   bool getShowHidden() const;
   bool getHideCryptBackends() const;
+  bool getQuitWithoutAsking() const;
   QString getLogLevel() const;
   bool getDarkMode() const;
   QString getIconSize() const;
@@ -53,6 +54,7 @@ public:
 
 private:
   Ui::PreferencesDialog ui;
+  QCheckBox *mQuitWithoutAsking = nullptr;
   // The certificate the last Test Connection was refused over, which Trust
   // Certificate copies into the field.
   QString mPresentedCertificate;

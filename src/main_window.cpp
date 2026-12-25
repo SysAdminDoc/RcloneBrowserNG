@@ -1,8 +1,12 @@
 #include "main_window.h"
 #include "bwlimit_timetable.h"
+
+#include <algorithm>
 #include "dry_run_check.h"
 #include "job_options.h"
+#include "job_stats.h"
 #include "job_widget.h"
+#include "terminal_launch.h"
 #include "mount_backend.h"
 #include "mount_health.h"
 #include "mount_options.h"
@@ -29,7 +33,9 @@
 #include "transfer_dialog.h"
 #include "interface_polish.h"
 #include "job_history.h"
+#include "job_options_store.h"
 #include "rclone_capabilities.h"
+#include "shell_quote.h"
 #include "utils.h"
 #include "schedule_dialog.h"
 #include "vss_snapshot.h"
@@ -86,6 +92,46 @@ QString shellQuote(QString arg) {
   return "'" + arg.replace("'", "'\"'\"'") + "'";
 }
 
+// The tray icon. Not qApp->windowIcon(), which macOS leaves unset so the
+// Dock keeps the bundle's icon.
+static QIcon appIcon() { return QIcon(QStringLiteral(":/icons/icon.png")); }
+
+namespace {
+
+// The transfer cards on the Jobs tab, newest first. A card that was closed
+// is out of the layout at once, though it's deleted later.
+QList<QWidget *> transferCards(QLayout *jobs) {
+  QList<QWidget *> cards;
+  for (int i = 0; i < jobs->count(); ++i) {
+    QWidget *widget = jobs->itemAt(i)->widget();
+    if (qobject_cast<JobWidget *>(widget) ||
+        qobject_cast<RcJobWidget *>(widget)) {
+      cards << widget;
+    }
+  }
+  return cards;
+}
+
+bool cardFailed(QWidget *card) {
+  if (auto *job = qobject_cast<JobWidget *>(card)) {
+    return !job->isRunning() && !job->wasSuccessful() && !job->wasCancelled();
+  }
+  auto *rc = qobject_cast<RcJobWidget *>(card);
+  // A card with no arguments to run again (a batch delete) can't be retried.
+  return rc && !rc->isRunning() && !rc->wasSuccessful() &&
+         !rc->wasCancelled() && !rc->historyEntry().args.isEmpty();
+}
+
+bool cardSucceeded(QWidget *card) {
+  if (auto *job = qobject_cast<JobWidget *>(card)) {
+    return !job->isRunning() && job->wasSuccessful();
+  }
+  auto *rc = qobject_cast<RcJobWidget *>(card);
+  return rc && !rc->isRunning() && rc->wasSuccessful();
+}
+
+} // namespace
+
 constexpr int kStagedSourceRole = Qt::UserRole + 1;
 constexpr int kStagedDestRole = Qt::UserRole + 2;
 constexpr int kStagedArgsRole = Qt::UserRole + 3;
@@ -99,6 +145,10 @@ constexpr int kStagedTaskNameRole = Qt::UserRole + 10;
 constexpr int kStagedVerifyRole = Qt::UserRole + 11;
 constexpr int kStagedHooksTrustedRole = Qt::UserRole + 12;
 constexpr int kStagedVssRole = Qt::UserRole + 13;
+// On items of the Remotes list. Qt::UserRole + 1 marks any remote kept out
+// of the list, which the filter box leaves hidden; these say why.
+constexpr int kHiddenByUserRole = Qt::UserRole + 20;
+constexpr int kCryptBackendRole = Qt::UserRole + 21;
 
 StagedTransfer stagedTransferFromItem(const QListWidgetItem *item) {
   StagedTransfer transfer;
@@ -221,16 +271,117 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.verticalLayout_5->setContentsMargins(12, 12, 12, 12);
   ui.verticalLayout_6->setSpacing(10);
   ui.jobs->setSpacing(8);
+  // No height of its own: it only pushes closed cards to the top, and gives
+  // way to a card with its output open (updateJobsStretch).
+  ui.verticalSpacer->changeSize(20, 0, QSizePolicy::Minimum,
+                                QSizePolicy::Expanding);
+  ui.jobs->invalidate();
   ui.tasksActionBar->setMaximumHeight(QWIDGETSIZE_MAX);
   // Its own height only. With the list empty it used to take half the tab
   // and float the buttons in the middle.
   ui.tasksActionBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   if (auto *bar = qobject_cast<QBoxLayout *>(ui.tasksActionBar->layout())) {
     bar->addStretch(1);
+    // Tasks can be dragged into any order, and this sorts them once
+    // (kapitainsky#21).
+    auto *sortTasks = new QPushButton("Sort by Name", ui.tasksActionBar);
+    sortTasks->setObjectName("sortTasksByName");
+    sortTasks->setToolTip("Put the saved tasks in name order. Drag a task "
+                          "to move it anywhere after that.");
+    bar->addWidget(sortTasks);
+    QObject::connect(sortTasks, &QPushButton::clicked, this, [this]() {
+      ListOfJobOptions::getInstance()->SortByName();
+      setStatusMessage("Saved tasks sorted by name.");
+    });
+    // Carry tasks to another computer or through a reset (kapitainsky#176).
+    auto *exportTasks = new QPushButton("Export...", ui.tasksActionBar);
+    exportTasks->setObjectName("exportTasks");
+    exportTasks->setToolTip("Save the selected tasks, or all of them, to a "
+                            "file. Saved secrets such as webhook URLs and "
+                            "pre and post commands are left out.");
+    bar->addWidget(exportTasks);
+    QObject::connect(exportTasks, &QPushButton::clicked, this, [this]() {
+      const QString path = QFileDialog::getSaveFileName(
+          this, "Export Tasks",
+          QDir::home().filePath("rclone-browser-tasks.json"),
+          "Task files (*.json)");
+      if (!path.isEmpty()) {
+        exportTasksTo(path);
+      }
+    });
+    auto *importTasks = new QPushButton("Import...", ui.tasksActionBar);
+    importTasks->setObjectName("importTasks");
+    importTasks->setToolTip("Add the tasks from an exported file beside the "
+                            "ones here.");
+    bar->addWidget(importTasks);
+    QObject::connect(importTasks, &QPushButton::clicked, this, [this]() {
+      const QString path = QFileDialog::getOpenFileName(
+          this, "Import Tasks", QDir::homePath(), "Task files (*.json)");
+      if (!path.isEmpty()) {
+        importTasksFrom(path);
+      }
+    });
   }
   UiPolish::SetEmptyState(
       ui.noJobsAvailable, "No active work",
       "Transfers, mounts and streams will appear here with live progress.");
+  {
+    auto *jobsBar = new QWidget(ui.tab);
+    jobsBar->setObjectName("jobsBar");
+    auto *jobsBarLayout = new QHBoxLayout(jobsBar);
+    jobsBarLayout->setContentsMargins(0, 0, 0, 0);
+    jobsBarLayout->setSpacing(6);
+    // Once the last transfer ends (kapitainsky#80).
+    mQueueFinishedButton = new QToolButton(jobsBar);
+    mQueueFinishedButton->setObjectName("queueFinishedAction");
+    mQueueFinishedButton->setPopupMode(QToolButton::InstantPopup);
+    auto *queueMenu = new QMenu(mQueueFinishedButton);
+    for (QueueFinishedAction action :
+         {QueueFinishedAction::Nothing, QueueFinishedAction::Quit,
+          QueueFinishedAction::Sleep, QueueFinishedAction::ShutDown,
+          QueueFinishedAction::RunCommand}) {
+      const QString label =
+          action == QueueFinishedAction::RunCommand
+              ? QString("Run command...")
+              : QueueFinishedActionLabel(action);
+      QObject::connect(queueMenu->addAction(label), &QAction::triggered, this,
+                       [this, action]() {
+                         if (action != QueueFinishedAction::RunCommand) {
+                           setQueueFinishedAction(action);
+                           return;
+                         }
+                         bool ok = false;
+                         const QString command = QInputDialog::getText(
+                             this, "When Everything Finishes",
+                             "Command to run once every transfer has "
+                             "finished:",
+                             QLineEdit::Normal, mQueueFinishedCommand, &ok);
+                         if (ok && !command.trimmed().isEmpty()) {
+                           setQueueFinishedAction(action, command.trimmed());
+                         }
+                       });
+    }
+    mQueueFinishedButton->setMenu(queueMenu);
+    jobsBarLayout->addWidget(mQueueFinishedButton);
+    jobsBarLayout->addStretch(1);
+    mRetryFailedButton = new QPushButton("Retry failed", jobsBar);
+    mRetryFailedButton->setObjectName("retryFailedJobs");
+    mRetryFailedButton->setToolTip(
+        "Start every transfer that failed again and close its old card.");
+    mClearFinishedButton = new QPushButton("Clear finished", jobsBar);
+    mClearFinishedButton->setObjectName("clearFinishedJobs");
+    mClearFinishedButton->setToolTip(
+        "Close the cards of transfers that finished without errors.");
+    jobsBarLayout->addWidget(mRetryFailedButton);
+    jobsBarLayout->addWidget(mClearFinishedButton);
+    ui.verticalLayout_2->insertWidget(0, jobsBar);
+    QObject::connect(mRetryFailedButton, &QPushButton::clicked, this,
+                     &MainWindow::retryFailedJobs);
+    QObject::connect(mClearFinishedButton, &QPushButton::clicked, this,
+                     &MainWindow::clearFinishedJobs);
+    updateJobsBar();
+    setQueueFinishedAction(QueueFinishedAction::Nothing);
+  }
   UiPolish::SetMuted(ui.statusBar);
   UiPolish::SetActionBar(ui.tasksActionBar);
 
@@ -310,9 +461,14 @@ MainWindow::MainWindow(bool initializeRuntime)
   mRemotesHiddenNotice = new QLabel(this);
   mRemotesHiddenNotice->setObjectName("remotesHiddenNotice");
   mRemotesHiddenNotice->setWordWrap(true);
-  mRemotesHiddenNotice->setTextFormat(Qt::PlainText);
+  // Rich text for the "Show hidden" link. Every remote name in it is escaped.
+  mRemotesHiddenNotice->setTextFormat(Qt::RichText);
+  mRemotesHiddenNotice->setTextInteractionFlags(Qt::LinksAccessibleByMouse |
+                                                Qt::LinksAccessibleByKeyboard);
   UiPolish::SetMuted(mRemotesHiddenNotice);
   mRemotesHiddenNotice->hide();
+  QObject::connect(mRemotesHiddenNotice, &QLabel::linkActivated, this,
+                   [this](const QString &) { showHiddenRemotes(); });
   if (auto *layout =
           qobject_cast<QVBoxLayout *>(ui.remotes->parentWidget()->layout())) {
     layout->insertWidget(0, remotesTools);
@@ -350,6 +506,11 @@ MainWindow::MainWindow(bool initializeRuntime)
         }
         autoMount->setToolTip(
             "Mount this remote automatically when the app starts.");
+        menu.addSeparator();
+        auto *hideFromList = menu.addAction("Hide from List");
+        hideFromList->setToolTip(
+            "Leave this remote out of the list. It still works inside a "
+            "union, combine, alias or crypt remote.");
         if (RemoteDaemon::IsEnabled()) {
           // Each of these starts rclone on this computer.
           for (QAction *action :
@@ -504,6 +665,8 @@ MainWindow::MainWindow(bool initializeRuntime)
                 QString("%1 removed from auto-mount.").arg(remoteName));
           }
           s->setValue("Settings/autoMountRemotes", autoMounts);
+        } else if (chosen == hideFromList) {
+          hideRemoteFromList(remoteName);
         }
       });
   UiPolish::SetNavigationView(ui.tasksListWidget, "Saved tasks");
@@ -521,7 +684,7 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.open->setToolTip("Open the selected remote in a browser tab.");
   UiPolish::SetPrimaryButton(ui.open);
 
-  mSystemTray.setIcon(qApp->windowIcon());
+  mSystemTray.setIcon(appIcon());
   updateJobIndicators();
   {
     auto settings = GetSettings();
@@ -660,6 +823,8 @@ MainWindow::MainWindow(bool initializeRuntime)
       settings->setValue("Settings/showHidden", dialog.getShowHidden());
       settings->setValue("Settings/hideCryptBackends",
                          dialog.getHideCryptBackends());
+      settings->setValue("Settings/quitWithoutAsking",
+                         dialog.getQuitWithoutAsking());
       settings->setValue("Settings/logLevel", dialog.getLogLevel());
       AppLog::SetLevel(AppLog::LevelFromName(dialog.getLogLevel()));
       settings->setValue("Settings/darkMode", dialog.getDarkMode());
@@ -737,7 +902,16 @@ MainWindow::MainWindow(bool initializeRuntime)
   remoteHealth->setToolTip(
       "Check rclone version, remote connectivity, quota, and mount "
       "readiness for all configured remotes.");
+  // The daily check at start runs once a day at most and can be off, so this
+  // is the way to ask (kapitainsky#195).
+  auto *checkUpdates = new QAction("Check for Updates", this);
+  checkUpdates->setObjectName("checkForUpdates");
+  checkUpdates->setToolTip(
+      "Look for a newer Rclone Browser NG on GitHub now.");
+  QObject::connect(checkUpdates, &QAction::triggered, this,
+                   [this]() { checkBrowserUpdate(true); });
   ui.menuHelp->addSeparator();
+  ui.menuHelp->addAction(checkUpdates);
   ui.menuHelp->addAction(remoteHealth);
   ui.menuHelp->addAction(copyDiagnostics);
   ui.menuHelp->addAction(saveSupportBundle);
@@ -1316,6 +1490,29 @@ MainWindow::MainWindow(bool initializeRuntime)
                    });
 
   ui.tasksListWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  // A dragged task stays where it's dropped, across restarts. Off while the
+  // filter hides some tasks, where a drop's place would be ambiguous.
+  ui.tasksListWidget->setDragDropMode(QAbstractItemView::InternalMove);
+  ui.tasksListWidget->setDefaultDropAction(Qt::MoveAction);
+  QObject::connect(mTasksFilter, &QLineEdit::textChanged, this,
+                   [this](const QString &text) {
+                     ui.tasksListWidget->setDragDropMode(
+                         text.isEmpty() ? QAbstractItemView::InternalMove
+                                        : QAbstractItemView::NoDragDrop);
+                   });
+  // A drag of several tasks moves them one row at a time, and saving rebuilds
+  // the list, so the order is read once the drop is over.
+  QObject::connect(ui.tasksListWidget->model(), &QAbstractItemModel::rowsMoved,
+                   this, [this]() {
+                     if (mTaskOrderSavePending) {
+                       return;
+                     }
+                     mTaskOrderSavePending = true;
+                     QTimer::singleShot(0, this, [this]() {
+                       mTaskOrderSavePending = false;
+                       saveTaskOrderFromList();
+                     });
+                   });
 
   QObject::connect(ui.tasksListWidget, &QListWidget::itemSelectionChanged, this,
                    [=]() {
@@ -1371,15 +1568,8 @@ MainWindow::MainWindow(bool initializeRuntime)
     cmd << QDir::toNativeSeparators(GetRclone());
     cmd << GetRcloneConf();
     cmd << jo->getOptions();
-    QStringList quoted;
-    for (const auto &arg : cmd) {
-      if (arg.contains(' ') || arg.contains('"')) {
-        quoted << '"' + QString(arg).replace('"', "\\\"") + '"';
-      } else {
-        quoted << arg;
-      }
-    }
-    QGuiApplication::clipboard()->setText(quoted.join(" "));
+    QGuiApplication::clipboard()->setText(
+        ShellQuote::CommandLine(cmd, ShellQuote::Native()));
   });
 
   ui.tasksListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1391,8 +1581,27 @@ MainWindow::MainWindow(bool initializeRuntime)
         if (!item || !item->GetData())
           return;
         QMenu menu;
+        QAction *duplicateAction = menu.addAction("Duplicate");
         QAction *exportAction = menu.addAction("Export as script...");
-        if (menu.exec(ui.tasksListWidget->mapToGlobal(pos)) != exportAction)
+        QAction *chosen = menu.exec(ui.tasksListWidget->mapToGlobal(pos));
+        if (chosen == duplicateAction) {
+          // Saving rebuilds the list, so the copy's row is found afterwards.
+          JobOptions *copy =
+              ListOfJobOptions::getInstance()->Duplicate(item->GetData());
+          for (int row = 0; copy && row < ui.tasksListWidget->count(); ++row) {
+            auto *candidate = static_cast<JobOptionsListWidgetItem *>(
+                ui.tasksListWidget->item(row));
+            if (candidate->GetData() == copy) {
+              ui.tasksListWidget->setCurrentItem(candidate);
+              break;
+            }
+          }
+          if (copy) {
+            setStatusMessage(QString("Saved \"%1\".").arg(copy->description));
+          }
+          return;
+        }
+        if (chosen != exportAction)
           return;
 
         JobOptions *jo = item->GetData();
@@ -1411,41 +1620,35 @@ MainWindow::MainWindow(bool initializeRuntime)
         if (path.isEmpty())
           return;
 
+        // The script text carries its own line endings (a .sh keeps LF even
+        // when it's written on Windows), so the file isn't opened as text.
         QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        if (!f.open(QIODevice::WriteOnly)) {
           QMessageBox::warning(this, "Export", "Cannot write to " + path);
           return;
         }
         QTextStream out(&f);
+        // The file's extension picks the shell, and the platform's own
+        // script type is the default for any other name.
 #ifdef Q_OS_WIN
-        if (path.endsWith(".bat", Qt::CaseInsensitive)) {
-          out << "@echo off\r\n";
-          for (const auto &arg : cmd) {
-            if (arg.contains(' '))
-              out << '"' << arg << "\" ";
-            else
-              out << arg << ' ';
-          }
-          out << "\r\npause\r\n";
-        } else {
-          for (const auto &arg : cmd) {
-            if (arg.contains(' ') || arg.contains('\''))
-              out << '"' << QString(arg).replace('"', "`\"") << "\" ";
-            else
-              out << arg << ' ';
-          }
-          out << "\n";
-        }
+        ShellQuote::Shell shell = ShellQuote::Shell::PowerShell;
 #else
-        out << "#!/bin/sh\n";
-        for (const auto &arg : cmd) {
-          if (arg.contains(' ') || arg.contains('\'') || arg.contains('"'))
-            out << '\'' << QString(arg).replace('\'', "'\\''") << "' ";
-          else
-            out << arg << ' ';
-        }
-        out << "\n";
+        ShellQuote::Shell shell = ShellQuote::Shell::Posix;
 #endif
+        if (path.endsWith(".bat", Qt::CaseInsensitive) ||
+            path.endsWith(".cmd", Qt::CaseInsensitive)) {
+          shell = ShellQuote::Shell::Batch;
+        } else if (path.endsWith(".ps1", Qt::CaseInsensitive)) {
+          shell = ShellQuote::Shell::PowerShell;
+        } else if (path.endsWith(".sh", Qt::CaseInsensitive)) {
+          shell = ShellQuote::Shell::Posix;
+        }
+        if (shell == ShellQuote::Shell::PowerShell) {
+          // Windows PowerShell reads a script with no byte order mark in the
+          // system code page, which breaks names outside it.
+          out.setGenerateByteOrderMark(true);
+        }
+        out << ShellQuote::Script(cmd, shell);
       });
 
   QObject::connect(ui.buttonDeleteTask, &QPushButton::clicked, this, [=]() {
@@ -1501,7 +1704,10 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.buttonRunTask->setToolTip("Run selected saved task(s). Shift/Ctrl-click to select multiple.");
   ui.buttonEditTask->setToolTip("Edit task options (single selection only).");
   ui.buttonDeleteTask->setToolTip("Delete selected saved task(s).");
-  ui.buttonCopyTaskCmd->setToolTip("Copy the selected task's rclone command (single selection only).");
+  ui.buttonCopyTaskCmd->setToolTip(
+      QString("Copy the selected task's rclone command, quoted for %1 "
+              "(single selection only).")
+          .arg(ShellQuote::Name(ShellQuote::Native())));
   ui.buttonDryrunTask->setAccessibleName("Dry run selected tasks");
   ui.buttonRunTask->setAccessibleName("Run selected tasks");
   ui.buttonEditTask->setAccessibleName("Edit selected task");
@@ -1753,7 +1959,8 @@ MainWindow::MainWindow(bool initializeRuntime)
       QAction *action = bookmarkMenu->addAction(bm);
       QObject::connect(action, &QAction::triggered, this, [this, bm, makeRemoteWidget]() {
         QString remoteName;
-        if (!SplitRemoteTarget(bm, &remoteName, nullptr)) return;
+        QString folder;
+        if (!SplitRemoteTarget(bm, &remoteName, &folder)) return;
         QString remoteType =
             remoteName == LocalFilesystemRemote() ? "local" : "unknown";
         for (int i = 0; i < ui.remotes->count(); ++i) {
@@ -1765,6 +1972,8 @@ MainWindow::MainWindow(bool initializeRuntime)
         auto *remote = makeRemoteWidget(remoteName, remoteType, ui.tabs);
         int index = ui.tabs->addTab(remote, bm);
         ui.tabs->setCurrentIndex(index);
+        // The tab opens at the bookmarked folder, not the top of the remote.
+        remote->openPath(folder);
       });
     }
     if (!bookmarks.isEmpty()) {
@@ -1940,8 +2149,19 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.statusBar->addPermanentWidget(snailBtn);
 
   mStatsLabel = new QLabel();
-  mStatsLabel->setAccessibleName("Cumulative transfer statistics");
+  mStatsLabel->setObjectName("transferTotals");
+  mStatsLabel->setAccessibleName("Transfer totals");
   UiPolish::SetMuted(mStatsLabel);
+  mStatsLabel->setContextMenuPolicy(Qt::CustomContextMenu);
+  QObject::connect(mStatsLabel, &QWidget::customContextMenuRequested, this,
+                   [this](const QPoint &pos) {
+                     QMenu menu(mStatsLabel);
+                     QAction *reset = menu.addAction("Reset totals");
+                     reset->setObjectName("resetTransferTotals");
+                     QObject::connect(reset, &QAction::triggered, this,
+                                      &MainWindow::resetTransferTotals);
+                     menu.exec(mStatsLabel->mapToGlobal(pos));
+                   });
   ui.statusBar->addPermanentWidget(mStatsLabel);
   updateGlobalStats();
 
@@ -2124,8 +2344,10 @@ MainWindow::~MainWindow() {
 
   QStringList openTabs;
   for (int i = 0; i < ui.tabs->count(); ++i) {
-    if (qobject_cast<RemoteWidget *>(ui.tabs->widget(i))) {
-      openTabs << ui.tabs->tabText(i);
+    if (auto *remote = qobject_cast<RemoteWidget *>(ui.tabs->widget(i))) {
+      // The remote's name, which the restore looks up. A bookmark tab's
+      // title is "remote:folder".
+      openTabs << remote->remoteName();
     }
   }
   settings->setValue("MainWindow/openTabs", openTabs);
@@ -2409,6 +2631,11 @@ RemoteWidget *MainWindow::createRemoteWidgetInstance(const QString &name,
   auto *remote =
       new RemoteWidget(&mIcons, name, isLocal, isGoogle, isGooglePhotos,
                        parent);
+  // rclone reads "sftp:/etc" from the server's root and "sftp:etc" from the
+  // login folder. FTP works the same way.
+  remote->setLeadingSlashIsAbsolute(
+      type.compare("sftp", Qt::CaseInsensitive) == 0 ||
+      type.compare("ftp", Qt::CaseInsensitive) == 0);
 
   if (!isLocal) {
     auto defaultFeatures = BackendFeatures::defaultForType(type);
@@ -2852,10 +3079,39 @@ QString MainWindow::terminalRcloneConfigCommand(const QStringList &args) const {
 bool MainWindow::startDetachedTerminalCommand(const QStringList &args,
                                               const QDateTime &configBefore,
                                               const QString &errorTitle) {
-  Q_UNUSED(errorTitle);
   const QStringList fullArgs = GetRcloneConf() + args;
+  // A missing rclone used to open nothing and say nothing (kapitainsky#239).
+  const QString rclone = GetRclone();
+  const QString resolved = QFileInfo(rclone).isAbsolute()
+                               ? rclone
+                               : QStandardPaths::findExecutable(rclone);
+  const QFileInfo rcloneInfo(resolved);
+  if (resolved.isEmpty() || !rcloneInfo.isFile() ||
+      !rcloneInfo.isExecutable()) {
+    QMessageBox::critical(
+        this, errorTitle,
+        QString("Couldn't start %1, because %2. Set the rclone path in "
+                "Preferences.")
+            .arg(QDir::toNativeSeparators(rclone),
+                 rcloneInfo.isDir() ? QString("it's a folder")
+                 : rcloneInfo.exists() ? QString("it can't be run")
+                                       : QString("there's no file there")));
+    return false;
+  }
 
   auto *p = new QProcess(this);
+  QObject::connect(p, &QProcess::errorOccurred, this,
+                   [=](QProcess::ProcessError error) {
+                     if (error != QProcess::FailedToStart) {
+                       return;
+                     }
+                     QMessageBox::critical(
+                         this, errorTitle,
+                         QString("Couldn't start %1: %2")
+                             .arg(QDir::toNativeSeparators(p->program()),
+                                  p->errorString()));
+                     p->deleteLater();
+                   });
 
   QObject::connect(p,
                    static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
@@ -2874,8 +3130,12 @@ bool MainWindow::startDetachedTerminalCommand(const QStringList &args,
         args->flags |= CREATE_NEW_CONSOLE;
         args->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
       });
-  p->setProgram(GetRclone());
-  p->setArguments(fullArgs);
+  // Through cmd, so a failed run leaves its error on screen until a key is
+  // pressed instead of closing with the console.
+  const QString comSpec = qEnvironmentVariable("ComSpec");
+  p->setProgram(comSpec.isEmpty() ? QStringLiteral("cmd.exe") : comSpec);
+  p->setNativeArguments(
+      TerminalLaunch::CmdHoldOnError(QStringList{rclone} + fullArgs));
 
 #elif defined(Q_OS_MACOS)
   // use a unique file in the per-user temp dir rather than a fixed
@@ -2900,32 +3160,11 @@ bool MainWindow::startDetachedTerminalCommand(const QStringList &args,
 #else
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   QString terminal = env.value("TERMINAL");
-  QString execFlag = "-e";
-
-  struct TerminalDef {
-    const char *name;
-    const char *flag;
-  };
-  static const TerminalDef terminals[] = {
-      {"gnome-terminal", "--"},
-      {"konsole", "-e"},
-      {"xfce4-terminal", "-e"},
-      {"mate-terminal", "-e"},
-      {"tilix", "-e"},
-      {"kitty", "--"},
-      {"alacritty", "-e"},
-      {"foot", "--"},
-      {"wezterm", "start"},
-      {"xterm", "-e"},
-      {"x-terminal-emulator", "-e"},
-      {"lxterminal", "-e"},
-  };
 
   if (terminal.isEmpty()) {
-    for (const auto &t : terminals) {
-      terminal = QStandardPaths::findExecutable(t.name);
+    for (const auto &t : TerminalLaunch::kTerminals) {
+      terminal = QStandardPaths::findExecutable(QString::fromLatin1(t.name));
       if (!terminal.isEmpty()) {
-        execFlag = t.flag;
         break;
       }
     }
@@ -2941,8 +3180,8 @@ bool MainWindow::startDetachedTerminalCommand(const QStringList &args,
   }
 
   QStringList termArgs;
-  termArgs << execFlag;
-  termArgs << GetRclone() << fullArgs;
+  termArgs << TerminalLaunch::ExecFlag(terminal);
+  termArgs << TerminalLaunch::PosixHoldOnError(QStringList{rclone} + fullArgs);
   p->setArguments(termArgs);
   p->setProgram(terminal);
 #endif
@@ -3082,19 +3321,112 @@ void MainWindow::updateRemotesHiddenNotice() {
   if (!mRemotesHiddenNotice) {
     return;
   }
-  if (mHiddenCryptBackends <= 0) {
+  if (mHiddenCryptBackends <= 0 && mHiddenByUser <= 0) {
     mRemotesHiddenNotice->clear();
     mRemotesHiddenNotice->hide();
     return;
   }
-  mRemotesHiddenNotice->setText(
-      QString("%1 %2 hidden as crypt %3. Turn off \"Hide remotes used as "
-              "crypt backends\" in Preferences to show %4.")
-          .arg(mHiddenCryptBackends)
-          .arg(mHiddenCryptBackends == 1 ? "remote is" : "remotes are")
-          .arg(mHiddenCryptBackends == 1 ? "backend" : "backends")
-          .arg(mHiddenCryptBackends == 1 ? "it" : "them"));
+  QStringList parts;
+  if (mHiddenCryptBackends > 0) {
+    parts << QString("%1 %2 hidden as crypt %3. Turn off \"Hide remotes used "
+                     "as crypt backends\" in Preferences to show %4.")
+                 .arg(mHiddenCryptBackends)
+                 .arg(mHiddenCryptBackends == 1 ? "remote is" : "remotes are")
+                 .arg(mHiddenCryptBackends == 1 ? "backend" : "backends")
+                 .arg(mHiddenCryptBackends == 1 ? "it" : "them")
+                 .toHtmlEscaped();
+  }
+  if (mHiddenByUser > 0) {
+    parts << QString("%1 %2 hidden from the list. <a href=\"show-hidden\">"
+                     "Show hidden</a>")
+                 .arg(mHiddenByUser)
+                 .arg(mHiddenByUser == 1 ? "remote is" : "remotes are");
+  }
+  mRemotesHiddenNotice->setText(parts.join(QChar(' ')));
   mRemotesHiddenNotice->show();
+}
+
+QString MainWindow::hiddenRemotesKey() const {
+  // Names belong to one config, so each config file keeps its own list.
+  if (RemoteDaemon::IsEnabled()) {
+    return QStringLiteral("remote rclone");
+  }
+  const QString conf =
+      GetSettings()->value("Settings/rcloneConf").toString().trimmed();
+  return conf.isEmpty() ? QStringLiteral("default config")
+                        : QDir::cleanPath(QFileInfo(conf).absoluteFilePath());
+}
+
+QStringList MainWindow::hiddenRemotes() const {
+  const QJsonObject all =
+      QJsonDocument::fromJson(
+          GetSettings()->value("Settings/hiddenRemotes").toByteArray())
+          .object();
+  return all.value(hiddenRemotesKey()).toVariant().toStringList();
+}
+
+void MainWindow::setHiddenRemotes(const QStringList &names) {
+  auto settings = GetSettings();
+  QJsonObject all =
+      QJsonDocument::fromJson(
+          settings->value("Settings/hiddenRemotes").toByteArray())
+          .object();
+  if (names.isEmpty()) {
+    all.remove(hiddenRemotesKey());
+  } else {
+    all.insert(hiddenRemotesKey(), QJsonArray::fromStringList(names));
+  }
+  settings->setValue(
+      "Settings/hiddenRemotes",
+      QString::fromUtf8(QJsonDocument(all).toJson(QJsonDocument::Compact)));
+}
+
+void MainWindow::applyHiddenRemotes() {
+  const QStringList hidden = hiddenRemotes();
+  mHiddenByUser = 0;
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    auto *item = ui.remotes->item(i);
+    if (hidden.contains(item->text())) {
+      item->setHidden(true);
+      item->setData(Qt::UserRole + 1, true);
+      item->setData(kHiddenByUserRole, true);
+      ++mHiddenByUser;
+    }
+  }
+  updateRemotesHiddenNotice();
+}
+
+void MainWindow::hideRemoteFromList(const QString &name) {
+  QStringList hidden = hiddenRemotes();
+  if (!hidden.contains(name)) {
+    hidden << name;
+    setHiddenRemotes(hidden);
+  }
+  applyHiddenRemotes();
+  setStatusMessage(
+      QString("%1 is hidden from the list. Show hidden brings it back.")
+          .arg(name));
+}
+
+void MainWindow::showHiddenRemotes() {
+  setHiddenRemotes({});
+  const QString filter = mRemotesFilter ? mRemotesFilter->text() : QString();
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    auto *item = ui.remotes->item(i);
+    if (!item->data(kHiddenByUserRole).toBool()) {
+      continue;
+    }
+    item->setData(kHiddenByUserRole, false);
+    if (item->data(kCryptBackendRole).toBool()) {
+      // Still hidden by the Preferences setting.
+      continue;
+    }
+    item->setData(Qt::UserRole + 1, false);
+    item->setHidden(!filter.isEmpty() &&
+                    !item->text().contains(filter, Qt::CaseInsensitive));
+  }
+  mHiddenByUser = 0;
+  updateRemotesHiddenNotice();
 }
 
 void MainWindow::showTasksEmptyState(const QString &title,
@@ -3207,6 +3539,7 @@ void MainWindow::rcloneListRemotes() {
   }
   ui.remotes->clear();
   mHiddenCryptBackends = 0;
+  mHiddenByUser = 0;
   updateRemotesHiddenNotice();
   if (RemoteDaemon::IsEnabled()) {
     showRemotesEmptyState("Loading remotes",
@@ -3397,6 +3730,7 @@ void MainWindow::showRemotes(
     item->setToolTip(tooltip);
     ui.remotes->addItem(item);
   }
+  applyHiddenRemotes();
   layoutRemotes();
 
   const bool remoteDaemon = RemoteDaemon::IsEnabled();
@@ -3446,25 +3780,22 @@ void MainWindow::showRemotes(
     }
 
     auto autoSettings = GetSettings();
-    QStringList autoMounts =
-        autoSettings->value("Settings/autoMountRemotes")
-            .toStringList();
-    QString defaultMount =
-        autoSettings->value("Settings/lastMountPoint").toString();
-    for (const QString &name : autoMounts) {
-      bool found = false;
-      for (int ri = 0; ri < ui.remotes->count(); ++ri) {
-        if (ui.remotes->item(ri)->text() == name &&
-            (ui.remotes->item(ri)->flags() & Qt::ItemIsEnabled)) {
-          found = true;
-          break;
-        }
+    QStringList available;
+    for (int ri = 0; ri < ui.remotes->count(); ++ri) {
+      if (ui.remotes->item(ri)->flags() & Qt::ItemIsEnabled) {
+        available << ui.remotes->item(ri)->text();
       }
-      if (!found)
-        continue;
-      if (defaultMount.isEmpty())
-        continue;
-      addMount(name + ":", defaultMount);
+    }
+    // Each remote comes back at its own mount point with its own flags.
+    const AutoMountPlan plan = PlanAutoMounts(
+        *autoSettings,
+        autoSettings->value("Settings/autoMountRemotes").toStringList(),
+        available);
+    for (const auto &mount : plan.mounts) {
+      addMount(mount.first, mount.second);
+    }
+    if (!plan.problems.isEmpty()) {
+      QMessageBox::warning(this, "Auto-mount", plan.problems.join("\n"));
     }
   }
 }
@@ -3539,6 +3870,7 @@ void MainWindow::hideCryptBackends(const QJsonObject &root) {
     if (cryptBackends.contains(item->text())) {
       item->setHidden(true);
       item->setData(Qt::UserRole + 1, true);
+      item->setData(kCryptBackendRole, true);
       ++hiddenCount;
     }
   }
@@ -3577,32 +3909,59 @@ bool MainWindow::canClose() {
     return true;
   }
 
-  bool wasVisible = isVisible();
+  // A preference skips the question (kapitainsky#218). A mount with uploads
+  // still waiting keeps its own warning in MountWidget::cancel.
+  bool stopJobs =
+      GetSettings()->value("Settings/quitWithoutAsking", false).toBool();
+  if (!stopJobs) {
+    bool wasVisible = isVisible();
 
-  ui.tabs->setCurrentIndex(1);
-  showNormal();
+    ui.tabs->setCurrentIndex(1);
+    showNormal();
 
-  QMessageBox prompt(QMessageBox::Question, qApp->applicationDisplayName(),
-                     mJobCount == 1
-                         ? QString("1 job is still running.")
-                         : QString("%1 jobs are still running.").arg(mJobCount),
-                     QMessageBox::NoButton, this);
-  prompt.setInformativeText(mJobCount == 1 ? "Quitting stops it."
-                                           : "Quitting stops them.");
-  QPushButton *stopButton =
-      prompt.addButton("Stop and Quit", QMessageBox::AcceptRole);
-  QPushButton *keepButton =
-      prompt.addButton("Keep Running", QMessageBox::RejectRole);
-  prompt.setDefaultButton(keepButton);
-  prompt.setEscapeButton(keepButton);
-  prompt.exec();
-  const bool stopJobs = prompt.clickedButton() == stopButton;
+    QMessageBox prompt(
+        QMessageBox::Question, qApp->applicationDisplayName(),
+        mJobCount == 1 ? QString("1 job is still running.")
+                       : QString("%1 jobs are still running.").arg(mJobCount),
+        QMessageBox::NoButton, this);
+    prompt.setInformativeText(mJobCount == 1 ? "Quitting stops it."
+                                             : "Quitting stops them.");
+    QPushButton *stopButton =
+        prompt.addButton("Stop and Quit", QMessageBox::AcceptRole);
+    QPushButton *keepButton =
+        prompt.addButton("Keep Running", QMessageBox::RejectRole);
+    prompt.setDefaultButton(keepButton);
+    prompt.setEscapeButton(keepButton);
+    prompt.exec();
+    stopJobs = prompt.clickedButton() == stopButton;
 
-  if (!wasVisible) {
-    hide();
+    if (!wasVisible) {
+      hide();
+    }
   }
 
   if (stopJobs) {
+    // The app quits before a stopped card can finish, so its history entry
+    // is written here, as stopped. The finished handlers skip theirs.
+    mQuitting = true;
+    for (QWidget *card : transferCards(ui.jobs)) {
+      JobHistoryEntry entry;
+      if (auto *job = qobject_cast<JobWidget *>(card)) {
+        if (!job->isRunning()) {
+          continue;
+        }
+        entry = job->historyEntry();
+      } else if (auto *rc = qobject_cast<RcJobWidget *>(card)) {
+        if (!rc->isRunning()) {
+          continue;
+        }
+        entry = rc->historyEntry();
+      }
+      entry.success = false;
+      entry.finishedAt = QDateTime::currentDateTimeUtc();
+      entry.statusLabel = QStringLiteral("Stopped when the app quit");
+      persistJobHistory(entry);
+    }
     // collect first - cancel() emits closed() which removes widgets from
     // the layout and would shift indices mid-iteration, skipping jobs
     QList<QWidget *> widgets;
@@ -3628,7 +3987,41 @@ bool MainWindow::canClose() {
   return false;
 }
 
+void MainWindow::watchCardOutput(QWidget *card) {
+  // The output box sits in the card's details, so folding the details away
+  // hides it as well and has to give the height back.
+  if (auto *output = card->findChild<QPlainTextEdit *>("output")) {
+    output->installEventFilter(this);
+  }
+  if (auto *details = card->findChild<QWidget *>("details")) {
+    details->installEventFilter(this);
+  }
+}
+
+void MainWindow::updateJobsStretch() {
+  // A card whose output is open takes the tab's free height, shared with any
+  // other open one. Each open output keeps room for about ten lines, so with
+  // several open the tab scrolls instead of squeezing them.
+  for (int i = 0; i < ui.jobs->count(); ++i) {
+    QWidget *card = ui.jobs->itemAt(i)->widget();
+    auto *output = card ? card->findChild<QPlainTextEdit *>("output") : nullptr;
+    const bool open = output && output->isVisibleTo(card);
+    if (output) {
+      output->setMinimumHeight(open ? 150 : 0);
+    }
+    ui.jobs->setStretch(i, open ? 1 : 0);
+  }
+}
+
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+  if ((event->type() == QEvent::ShowToParent ||
+       event->type() == QEvent::HideToParent) &&
+      ((obj->objectName() == QLatin1String("output") &&
+        qobject_cast<QPlainTextEdit *>(obj)) ||
+       (obj->objectName() == QLatin1String("details") &&
+        obj->isWidgetType()))) {
+    QTimer::singleShot(0, this, &MainWindow::updateJobsStretch);
+  }
   if (obj == ui.tabs->tabBar()) {
     if (event->type() == QEvent::MouseButtonRelease) {
       auto *mouseEvent = static_cast<QMouseEvent *>(event);
@@ -3665,10 +4058,16 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
       auto *dropEvent = static_cast<QDropEvent *>(event);
       int tabIdx = ui.tabs->tabBar()->tabAt(dropEvent->position().toPoint());
       if (tabIdx >= 3) {
+        auto *remoteTab = qobject_cast<RemoteWidget *>(ui.tabs->widget(tabIdx));
+        if (!remoteTab) {
+          return false;
+        }
         QString rawData = QString::fromUtf8(
             dropEvent->mimeData()->data("application/x-rclone-remote-path"));
         QStringList sources = rawData.split('\n', Qt::SkipEmptyParts);
-        QString tabName = ui.tabs->tabText(tabIdx);
+        // The folder open in that tab. The tab's title is only a label: a
+        // bookmark's title is the whole "remote:folder".
+        const QString destination = remoteTab->currentFolderTarget();
         dropEvent->acceptProposedAction();
 
         for (const QString &source : sources) {
@@ -3676,10 +4075,10 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
           args << "copy" << "--verbose" << "--use-json-log"
                << "--stats" << "1s" << "--stats-file-name-length" << "0"
                << GetDefaultRcloneOptionsList()
-               << source << tabName + ":";
+               << source << destination;
           addTransfer(
-              QString("Copy %1 to %2").arg(source, tabName),
-              source, tabName + ":", args);
+              QString("Copy %1 to %2").arg(source, destination),
+              source, destination, args);
         }
         return true;
       }
@@ -3713,6 +4112,8 @@ void MainWindow::listTasks() {
     mTasksFilter->clear();
     mTasksFilter->blockSignals(wasBlocked);
   }
+  // The filter is empty again, so dragging is back on.
+  ui.tasksListWidget->setDragDropMode(QAbstractItemView::InternalMove);
   ui.tasksListWidget->clear();
 
   ListOfJobOptions *ljo = ListOfJobOptions::getInstance();
@@ -4310,7 +4711,9 @@ void MainWindow::addRcJobWidget(RcJobWidget *widget,
                                        : widget->historyEntry().statusLabel);
                      }
 
-                     persistJobHistory(widget->historyEntry());
+                     if (!mQuitting) {
+                       persistJobHistory(widget->historyEntry());
+                     }
                      // Stricter than wasSuccessful(), as on the process
                      // route: pruning runs `rclone purge` and assumes the
                      // copy finished, which a --max-transfer stop didn't.
@@ -4329,12 +4732,14 @@ void MainWindow::addRcJobWidget(RcJobWidget *widget,
     if (ui.jobs->count() == 2) {
       ui.noJobsAvailable->show();
     }
+    updateJobsBar();
   });
 
   if (ui.jobs->count() == 2) {
     ui.noJobsAvailable->hide();
   }
 
+  watchCardOutput(widget);
   ui.jobs->insertWidget(0, widget);
   ui.jobs->insertWidget(1, line);
   noteJobStarted();
@@ -4561,11 +4966,17 @@ void MainWindow::startTransferProcess(
     int backupRetainCount, bool verifyAfterTransfer, VssSession *snapshot) {
   auto *transfer = new QProcess(this);
   transfer->setProcessChannelMode(QProcess::MergedChannels);
-  QStringList processArgs = GetRcloneConf() + args;
+  // The card writes the log file, so rclone keeps printing to the card.
+  QStringList runArgs = args;
+  const QString logFile = JobStats::TakeLogFile(runArgs);
+  QStringList processArgs = GetRcloneConf() + runArgs;
 
   AppLog::Write(AppLog::Level::Info, "job",
                 QString("started: %1 (%2 -> %3)").arg(message, source, dest));
   auto *widget = new JobWidget(transfer, message, args, source, dest);
+  if (!logFile.isEmpty()) {
+    widget->setLogFile(logFile);
+  }
   // The card owns the snapshot, so closing it can't leave one behind.
   const QPointer<VssSession> session = snapshot;
   const bool readsSnapshot = snapshot != nullptr;
@@ -4606,7 +5017,9 @@ void MainWindow::startTransferProcess(
           // Run get the real source, as Retry does.
           entry.args = VssSnapshot::WithSource(entry.args, source);
         }
-        persistJobHistory(entry);
+        if (!mQuitting) {
+          persistJobHistory(entry);
+        }
         // Deliberately stricter than wasSuccessful(). Pruning old backup
         // directories runs `rclone purge`, and verification compares the two
         // ends: both assume the copy finished. A run cut short by
@@ -4678,12 +5091,14 @@ void MainWindow::startTransferProcess(
     if (ui.jobs->count() == 2) {
       ui.noJobsAvailable->show();
     }
+    updateJobsBar();
   });
 
   if (ui.jobs->count() == 2) {
     ui.noJobsAvailable->hide();
   }
 
+  watchCardOutput(widget);
   ui.jobs->insertWidget(0, widget);
   ui.jobs->insertWidget(1, line);
   noteJobStarted();
@@ -4914,6 +5329,129 @@ void MainWindow::noteJobFinished(bool success) {
   }
   updateJobIndicators();
   drainTransferQueue();
+  // Deferred so the card that just finished reads as finished.
+  QTimer::singleShot(0, this, &MainWindow::checkQueueFinished);
+}
+
+void MainWindow::setQueueFinishedAction(QueueFinishedAction action,
+                                        const QString &command) {
+  mQueueFinishedAction = action;
+  if (action == QueueFinishedAction::RunCommand) {
+    mQueueFinishedCommand = command;
+  }
+  const QString text =
+      "When everything finishes: " + QueueFinishedActionLabel(action);
+  mQueueFinishedButton->setToolTip(
+      action == QueueFinishedAction::RunCommand
+          ? QString("Runs once every transfer has finished: %1").arg(command)
+          : QString("What to do once every transfer has finished and none "
+                    "are waiting. It happens once, then goes back to "
+                    "Nothing. Mounts don't count."));
+  mQueueFinishedButton->setText(text);
+  mQueueFinishedButton->setAccessibleName(text);
+}
+
+void MainWindow::checkQueueFinished() {
+  if (mQueueFinishedAction == QueueFinishedAction::Nothing || mQuitting ||
+      !mTransferQueue.isEmpty()) {
+    return;
+  }
+  for (QWidget *card : transferCards(ui.jobs)) {
+    auto *job = qobject_cast<JobWidget *>(card);
+    auto *rc = qobject_cast<RcJobWidget *>(card);
+    if ((job && job->isRunning()) || (rc && rc->isRunning())) {
+      return;
+    }
+  }
+  const QueueFinishedAction action = mQueueFinishedAction;
+  const QString command = mQueueFinishedCommand;
+  setQueueFinishedAction(QueueFinishedAction::Nothing);
+  if (!QueueFinishedActionNeedsCountdown(action)) {
+    runQueueFinishedAction(action, command);
+    return;
+  }
+
+  // Sleep and Shut down give a minute to change one's mind.
+  auto *countdown = new QDialog(this);
+  countdown->setObjectName("queueFinishedCountdown");
+  countdown->setAttribute(Qt::WA_DeleteOnClose);
+  countdown->setWindowTitle("All Transfers Finished");
+  auto *layout = new QVBoxLayout(countdown);
+  auto *label = new QLabel(countdown);
+  layout->addWidget(label);
+  auto *buttons = new QDialogButtonBox(countdown);
+  QPushButton *now = buttons->addButton(
+      action == QueueFinishedAction::Sleep ? "Sleep Now" : "Shut Down Now",
+      QDialogButtonBox::AcceptRole);
+  QPushButton *cancel = buttons->addButton(QDialogButtonBox::Cancel);
+  cancel->setDefault(true);
+  layout->addWidget(buttons);
+  auto remaining = std::make_shared<int>(60);
+  const auto showRemaining = [label, action, remaining]() {
+    label->setText(QString("Every transfer has finished. %1 in %2 seconds.")
+                       .arg(action == QueueFinishedAction::Sleep
+                                ? "Going to sleep"
+                                : "Shutting down")
+                       .arg(*remaining));
+  };
+  showRemaining();
+  auto *timer = new QTimer(countdown);
+  QObject::connect(timer, &QTimer::timeout, countdown,
+                   [this, countdown, timer, action, remaining, showRemaining]() {
+                     if (--*remaining > 0) {
+                       showRemaining();
+                       return;
+                     }
+                     timer->stop();
+                     countdown->close();
+                     runQueueFinishedAction(action, QString());
+                   });
+  QObject::connect(now, &QPushButton::clicked, countdown,
+                   [this, countdown, timer, action]() {
+                     timer->stop();
+                     countdown->close();
+                     runQueueFinishedAction(action, QString());
+                   });
+  QObject::connect(cancel, &QPushButton::clicked, countdown,
+                   [this, countdown]() {
+                     countdown->close();
+                     setStatusMessage("Cancelled. The computer stays on.");
+                   });
+  timer->start(1000);
+  countdown->show();
+}
+
+void MainWindow::runQueueFinishedAction(QueueFinishedAction action,
+                                        const QString &command) {
+  switch (action) {
+  case QueueFinishedAction::Nothing:
+    return;
+  case QueueFinishedAction::Quit:
+    setStatusMessage("Every transfer has finished. Quitting.");
+    ui.quit->trigger();
+    return;
+  case QueueFinishedAction::Sleep:
+    if (!SleepThisComputer()) {
+      setStatusMessage("Every transfer has finished, but the computer "
+                       "couldn't be put to sleep.");
+    }
+    return;
+  case QueueFinishedAction::ShutDown:
+    if (!StartDetachedHidden(
+            QueueFinishedSystemCommand(QueueFinishedAction::ShutDown))) {
+      setStatusMessage("Every transfer has finished, but the computer "
+                       "couldn't be shut down.");
+    }
+    return;
+  case QueueFinishedAction::RunCommand:
+    setStatusMessage(StartShellCommandDetached(command)
+                         ? QString("Every transfer has finished. Ran: %1")
+                               .arg(command)
+                         : QString("Every transfer has finished, but this "
+                                   "command couldn't start: %1")
+                               .arg(command));
+    return;
+  }
 }
 
 void MainWindow::checkStaleness() {
@@ -5001,9 +5539,195 @@ void MainWindow::updateJobIndicators() {
     mSystemTray.setIcon(QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
     mSystemTray.setToolTip("Rclone Browser NG - last transfer needs attention");
   } else {
-    mSystemTray.setIcon(qApp->windowIcon());
+    mSystemTray.setIcon(appIcon());
     mSystemTray.setToolTip("Rclone Browser NG");
   }
+  updateJobsBar();
+}
+
+bool MainWindow::exportTasksTo(const QString &path) {
+  QList<JobOptions *> chosen;
+  for (QListWidgetItem *selected : ui.tasksListWidget->selectedItems()) {
+    auto *item = static_cast<JobOptionsListWidgetItem *>(selected);
+    if (item && item->GetData()) {
+      chosen << item->GetData();
+    }
+  }
+  if (chosen.isEmpty()) {
+    chosen = ListOfJobOptions::getInstance()->getTasks();
+  }
+  if (chosen.isEmpty()) {
+    setStatusMessage("There are no saved tasks to export.");
+    return false;
+  }
+  QSaveFile file(path);
+  QString error;
+  if (!file.open(QIODevice::WriteOnly) ||
+      !WriteTaskExport(&file, chosen, &error) || !file.commit()) {
+    const QString reason = error.isEmpty() ? file.errorString() : error;
+    setStatusMessage(QString("Couldn't export the tasks: %1").arg(reason));
+    QMessageBox::warning(this, "Export Tasks",
+                         QString("Couldn't write %1.\n\n%2")
+                             .arg(QDir::toNativeSeparators(path), reason));
+    return false;
+  }
+  setStatusMessage(QString("Exported %1 task(s) to %2")
+                       .arg(chosen.size())
+                       .arg(QDir::toNativeSeparators(path)));
+  return true;
+}
+
+int MainWindow::importTasksFrom(const QString &path,
+                                const QHash<QString, QString> *renames) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) {
+    setStatusMessage(QString("Couldn't open %1: %2")
+                         .arg(QDir::toNativeSeparators(path),
+                              file.errorString()));
+    QMessageBox::warning(this, "Import Tasks",
+                         QString("Couldn't open %1.\n\n%2")
+                             .arg(QDir::toNativeSeparators(path),
+                                  file.errorString()));
+    return 0;
+  }
+  JobOptionsStoreLoadResult imported = ReadTaskExport(&file);
+  if (!imported.error.isEmpty() || imported.tasks.isEmpty()) {
+    const QString reason = imported.error.isEmpty()
+                               ? QString("The file holds no tasks.")
+                               : imported.error;
+    ClearJobOptionsList(&imported.tasks);
+    setStatusMessage("Nothing imported: " + reason);
+    QMessageBox::warning(this, "Import Tasks",
+                         QString("Nothing was imported from %1.\n\n%2")
+                             .arg(QDir::toNativeSeparators(path), reason));
+    return 0;
+  }
+
+  QStringList known;
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    known << ui.remotes->item(i)->text();
+  }
+  const QStringList unknown = UnknownTaskRemotes(imported.tasks, known);
+  QHash<QString, QString> chosen;
+  if (renames) {
+    chosen = *renames;
+  } else if (!unknown.isEmpty() && !known.isEmpty()) {
+    QDialog dialog(this);
+    dialog.setWindowTitle("Import Tasks");
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *note = new QLabel(
+        "These tasks use remotes that aren't configured here. Pick the "
+        "remote each one should use, or keep the name and add that remote "
+        "later.",
+        &dialog);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto *form = new QFormLayout();
+    QHash<QString, QComboBox *> pickers;
+    for (const QString &name : unknown) {
+      auto *picker = new QComboBox(&dialog);
+      picker->addItem(QString("Keep \"%1\"").arg(name), name);
+      for (const QString &remote : known) {
+        picker->addItem(remote, remote);
+      }
+      form->addRow(name + ":", picker);
+      pickers.insert(name, picker);
+    }
+    layout->addLayout(form);
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText("Import");
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                     &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                     &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) {
+      ClearJobOptionsList(&imported.tasks);
+      setStatusMessage("Import cancelled.");
+      return 0;
+    }
+    for (auto it = pickers.cbegin(); it != pickers.cend(); ++it) {
+      const QString target = it.value()->currentData().toString();
+      if (target != it.key()) {
+        chosen.insert(it.key(), target);
+      }
+    }
+  }
+  RenameTaskRemotes(imported.tasks, chosen);
+
+  auto *store = ListOfJobOptions::getInstance();
+  int added = 0;
+  for (JobOptions *task : imported.tasks) {
+    // Fresh tasks with new ids, so the store takes each one.
+    store->Persist(task);
+    ++added;
+  }
+  imported.tasks.clear();
+  setStatusMessage(QString("Imported %1 task(s) from %2")
+                       .arg(added)
+                       .arg(QDir::toNativeSeparators(path)));
+  return added;
+}
+
+void MainWindow::saveTaskOrderFromList() {
+  QList<JobOptions *> order;
+  for (int i = 0; i < ui.tasksListWidget->count(); ++i) {
+    auto *item =
+        static_cast<JobOptionsListWidgetItem *>(ui.tasksListWidget->item(i));
+    if (item && item->GetData()) {
+      order << item->GetData();
+    }
+  }
+  ListOfJobOptions::getInstance()->Reorder(order);
+}
+
+void MainWindow::updateJobsBar() {
+  if (!mRetryFailedButton) {
+    return;
+  }
+  const QList<QWidget *> cards = transferCards(ui.jobs);
+  mRetryFailedButton->setEnabled(
+      std::any_of(cards.cbegin(), cards.cend(), cardFailed));
+  mClearFinishedButton->setEnabled(
+      std::any_of(cards.cbegin(), cards.cend(), cardSucceeded));
+}
+
+void MainWindow::retryFailedJobs() {
+  int retried = 0;
+  for (QWidget *card : transferCards(ui.jobs)) {
+    if (!cardFailed(card)) {
+      continue;
+    }
+    if (auto *job = qobject_cast<JobWidget *>(card)) {
+      job->requestRetry();
+      job->dismiss();
+    } else if (auto *rc = qobject_cast<RcJobWidget *>(card)) {
+      const JobHistoryEntry entry = rc->historyEntry();
+      addTransfer(entry.name, entry.source, entry.dest, entry.args);
+      rc->dismiss();
+    }
+    ++retried;
+  }
+  setStatusMessage(QString("Started %1 failed transfer(s) again.").arg(retried));
+  updateJobsBar();
+}
+
+void MainWindow::clearFinishedJobs() {
+  int cleared = 0;
+  for (QWidget *card : transferCards(ui.jobs)) {
+    if (!cardSucceeded(card)) {
+      continue;
+    }
+    if (auto *job = qobject_cast<JobWidget *>(card)) {
+      job->dismiss();
+    } else if (auto *rc = qobject_cast<RcJobWidget *>(card)) {
+      rc->dismiss();
+    }
+    ++cleared;
+  }
+  setStatusMessage(QString("Cleared %1 finished transfer(s).").arg(cleared));
+  updateJobsBar();
 }
 
 void MainWindow::runPostCommand(const QString &command,
@@ -5113,25 +5837,80 @@ void MainWindow::persistJobHistory(const JobHistoryEntry &entry) {
     settings->setValue("Stats/totalBytes", totalBytes);
     settings->setValue("Stats/totalFiles", totalFiles);
     settings->setValue("Stats/totalJobs", totalJobs);
+    if (!settings->contains("Stats/countingSince")) {
+      settings->setValue("Stats/countingSince",
+                         QDateTime::currentDateTimeUtc());
+    }
+    const TransferDirection direction = DirectionOf(entry.source, entry.dest);
+    const bool up = direction == TransferDirection::Upload ||
+                    direction == TransferDirection::RemoteToRemote;
+    const bool down = direction == TransferDirection::Download ||
+                      direction == TransferDirection::RemoteToRemote;
+    if (up) {
+      mSessionUploaded += entry.bytes;
+      settings->setValue("Stats/uploadedBytes",
+                         settings->value("Stats/uploadedBytes", 0).toLongLong() +
+                             entry.bytes);
+    }
+    if (down) {
+      mSessionDownloaded += entry.bytes;
+      settings->setValue(
+          "Stats/downloadedBytes",
+          settings->value("Stats/downloadedBytes", 0).toLongLong() +
+              entry.bytes);
+    }
     updateGlobalStats();
   }
 }
 
+void MainWindow::resetTransferTotals() {
+  auto settings = GetSettings();
+  for (const char *key :
+       {"Stats/totalBytes", "Stats/totalFiles", "Stats/totalJobs",
+        "Stats/uploadedBytes", "Stats/downloadedBytes"}) {
+    settings->remove(QString::fromLatin1(key));
+  }
+  settings->setValue("Stats/countingSince", QDateTime::currentDateTimeUtc());
+  mSessionUploaded = 0;
+  mSessionDownloaded = 0;
+  updateGlobalStats();
+  setStatusMessage("Transfer totals reset.");
+}
+
 void MainWindow::updateGlobalStats() {
   auto settings = GetSettings();
-  qint64 totalBytes = settings->value("Stats/totalBytes", 0).toLongLong();
-  int totalFiles = settings->value("Stats/totalFiles", 0).toInt();
-  int totalJobs = settings->value("Stats/totalJobs", 0).toInt();
-  if (totalJobs == 0) {
+  const qint64 totalBytes = settings->value("Stats/totalBytes", 0).toLongLong();
+  const int totalFiles = settings->value("Stats/totalFiles", 0).toInt();
+  const int totalJobs = settings->value("Stats/totalJobs", 0).toInt();
+  if (totalJobs == 0 && mSessionUploaded == 0 && mSessionDownloaded == 0) {
     mStatsLabel->clear();
+    mStatsLabel->setToolTip(QString());
     return;
   }
-  mStatsLabel->setText(
-      QString("%1 transferred | %2 files | %3 jobs")
-          .arg(GetNiceSize(static_cast<quint64>(totalBytes)))
-          .arg(totalFiles)
-          .arg(totalJobs));
-  mStatsLabel->setToolTip("Cumulative transfer statistics across all sessions.");
+  auto size = [](qint64 bytes) {
+    return GetNiceSize(static_cast<quint64>(bytes));
+  };
+  mStatsLabel->setText(QString("This session: %1 up, %2 down")
+                           .arg(size(mSessionUploaded),
+                                size(mSessionDownloaded)));
+  const QDateTime since =
+      settings->value("Stats/countingSince").toDateTime().toLocalTime();
+  QString tip =
+      QString("All time: %1 up, %2 down")
+          .arg(size(settings->value("Stats/uploadedBytes", 0).toLongLong()),
+               size(settings->value("Stats/downloadedBytes", 0).toLongLong()));
+  if (since.isValid()) {
+    tip += QString(", counted since %1")
+               .arg(QLocale::system().toString(since.date(),
+                                               QLocale::ShortFormat));
+  }
+  tip += QString("\n%1 moved in %2 files over %3 jobs, copies between local "
+                 "folders included")
+             .arg(size(totalBytes))
+             .arg(totalFiles)
+             .arg(totalJobs);
+  tip += "\nRight-click to reset the totals.";
+  mStatsLabel->setToolTip(tip);
 }
 
 void MainWindow::pruneBackupRetention(const QString &backupDirTemplate,
@@ -5449,18 +6228,22 @@ void MainWindow::checkRcloneUpdate(const QString &currentVersion) {
           });
 }
 
-void MainWindow::checkBrowserUpdate() {
+void MainWindow::checkBrowserUpdate(bool asked) {
   auto settings = GetSettings();
-  bool enabled =
-      settings->value("Settings/checkRcloneBrowserUpdates", true).toBool();
-  if (!enabled)
-    return;
+  if (!asked) {
+    bool enabled =
+        settings->value("Settings/checkRcloneBrowserUpdates", true).toBool();
+    if (!enabled)
+      return;
 
-  QString last =
-      settings->value("Settings/lastRcloneBrowserUpdateCheck").toString();
-  QString today = QDate::currentDate().toString();
-  if (last == today)
-    return;
+    QString last =
+        settings->value("Settings/lastRcloneBrowserUpdateCheck").toString();
+    QString today = QDate::currentDate().toString();
+    if (last == today)
+      return;
+  } else {
+    setStatusMessage("Checking for updates...");
+  }
 
   if (!mNetworkManager)
     mNetworkManager = new QNetworkAccessManager(this);
@@ -5474,22 +6257,55 @@ void MainWindow::checkBrowserUpdate() {
       reply->abort();
   });
 
-  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, asked]() {
     reply->deleteLater();
-    if (reply->error() != QNetworkReply::NoError)
+    if (reply->error() != QNetworkReply::NoError) {
+      if (asked) {
+        setStatusMessage(QString());
+        QMessageBox::warning(
+            this, "Check for Updates",
+            QString("Couldn't reach GitHub to check for updates: %1")
+                .arg(reply->error() == QNetworkReply::OperationCanceledError
+                         ? QString("no answer in 10 seconds")
+                         : reply->errorString()));
+      }
       return;
+    }
 
     auto settings = GetSettings();
     settings->setValue("Settings/lastRcloneBrowserUpdateCheck",
                        QDate::currentDate().toString());
 
     QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-    if (!doc.isObject() || !doc.object().contains("tag_name"))
+    if (!doc.isObject() || !doc.object().contains("tag_name")) {
+      if (asked) {
+        setStatusMessage(QString());
+        QMessageBox::warning(this, "Check for Updates",
+                             "GitHub's answer didn't name a release.");
+      }
       return;
+    }
 
     QString latest = doc.object().value("tag_name").toString().trimmed();
+    if (latest.startsWith(QChar('v'), Qt::CaseInsensitive)) {
+      latest.remove(0, 1);
+    }
 
-    if (compareVersion(latest.toStdString(), RCLONE_BROWSER_VERSION) == 1) {
+    if (compareVersion(latest.toStdString(), RCLONE_BROWSER_VERSION) != 1) {
+      if (asked) {
+        setStatusMessage(
+            QString("Rclone Browser NG v" RCLONE_BROWSER_VERSION
+                    " is up to date."));
+        QMessageBox::information(
+            this, "Check for Updates",
+            "You have the latest version, v" RCLONE_BROWSER_VERSION ".");
+      }
+      return;
+    }
+    if (asked) {
+      setStatusMessage(QString());
+    }
+    {
       QMessageBox box(QMessageBox::Information, "App update available",
                       QString("A newer version of Rclone Browser NG is "
                               "available.\n\nInstalled: v" RCLONE_BROWSER_VERSION
@@ -5515,20 +6331,13 @@ void MainWindow::addMount(const QString &remote, const QString &folder) {
 void MainWindow::startMount(const QString &remote, const QString &folder,
                             bool keepMounted, int restartAttempt) {
   auto settings = GetSettings();
-  const MountOptionState mountState = LoadMountOptionState(*settings);
-  const bool driveShared = settings->value("Settings/driveShared").toBool();
-  bool readOnly = settings->value("Settings/mountReadOnly").toBool();
-  // The pre-preset dialog stored --read-only directly in Settings/mount. Keep
-  // that legacy command intact instead of reporting a duplicate managed flag.
-  if (!settings->contains("Settings/mountPreset") &&
-      SplitRcloneOptions(mountState.expertOptions).contains(
-          QStringLiteral("--read-only"))) {
-    readOnly = false;
-  }
+  // The flags this path was mounted with, or the global ones for a path
+  // that has never been mounted from the dialog.
+  const MountProfile profile = LoadMountProfile(*settings, remote);
   QString mountOptionError;
   const QStringList mountOptions = BuildMountOptions(
-      mountState.presetId, mountState.expertOptions, readOnly, driveShared,
-      &mountOptionError);
+      profile.presetId, profile.expertOptions, profile.readOnly,
+      profile.driveShared, &mountOptionError);
   if (!mountOptionError.isEmpty()) {
     QMessageBox::warning(this, "Invalid mount options", mountOptionError);
     return;
@@ -5732,6 +6541,7 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
     ui.noJobsAvailable->hide();
   }
 
+  watchCardOutput(widget);
   ui.jobs->insertWidget(0, widget);
   ui.jobs->insertWidget(1, line);
   ui.tabs->setTabText(1, QString("Jobs (%1)").arg(++mJobCount));
@@ -5812,6 +6622,7 @@ void MainWindow::addStream(const QString &remote, const QString &stream) {
     ui.noJobsAvailable->hide();
   }
 
+  watchCardOutput(widget);
   ui.jobs->insertWidget(0, widget);
   ui.jobs->insertWidget(1, line);
   ui.tabs->setTabText(1, QString("Jobs (%1)").arg(++mJobCount));

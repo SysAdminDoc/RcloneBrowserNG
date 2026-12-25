@@ -115,6 +115,17 @@ private slots:
     QVERIFY(dialog.getHideCryptBackends());
   }
 
+  // The quit question can be turned off, and starts on (kapitainsky#218).
+  void quittingWithoutAskingIsOptInAndManaged() {
+    PreferencesDialog dialog;
+    auto *quit = dialog.findChild<QCheckBox *>("quitWithoutAsking");
+    verifyManaged(dialog, quit, "quitWithoutAsking");
+    QVERIFY(!quit->isChecked());
+    QVERIFY(!dialog.getQuitWithoutAsking());
+    quit->setChecked(true);
+    QVERIFY(dialog.getQuitWithoutAsking());
+  }
+
   void remoteDaemonSettingsHaveTheirOwnTab() {
     PreferencesDialog dialog;
     auto *tab = dialog.findChild<QWidget *>("tab_remoteDaemon");

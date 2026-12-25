@@ -128,6 +128,11 @@ public:
     return uniqueId == other.uniqueId;
   }
 
+  // A copy to save as a new task: every option the same, a new id, a name
+  // none of `takenNames` has ("<name> (copy)", then "(copy 2)" and so on),
+  // and no folder watch. System schedules go by task name, so it has none.
+  JobOptions Duplicate(const QStringList &takenNames) const;
+
   /*
    * This allows the de-serialization method to accomodate changes
    * to the class structure, especially (most easily) added members.

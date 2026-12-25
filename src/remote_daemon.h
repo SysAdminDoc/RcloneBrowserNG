@@ -76,9 +76,11 @@ QJsonArray CommandArguments(const QStringList &args, const QString &config);
 
 // operations/list for one folder. target is what the CLI would be given,
 // "remote:path" or ":local:/path". driveShared is --drive-shared-with-me,
-// which only exists as a connection string parameter over the API.
+// which only exists as a connection string parameter over the API, and so is
+// sharedDate (--drive-use-shared-date, only with driveShared).
 QJsonObject ListPayload(const QString &target, bool showHidden,
-                        bool driveShared, bool recursiveFilesOnly);
+                        bool driveShared, bool recursiveFilesOnly,
+                        bool sharedDate = false);
 
 struct Request {
   QString endpoint;

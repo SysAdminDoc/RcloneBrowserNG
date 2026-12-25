@@ -295,7 +295,8 @@ void RunCommand(const QStringList &args, QObject *context,
 }
 
 QJsonObject ListPayload(const QString &target, bool showHidden,
-                        bool driveShared, bool recursiveFilesOnly) {
+                        bool driveShared, bool recursiveFilesOnly,
+                        bool sharedDate) {
   QJsonObject opt;
   opt.insert("noMimeType", true);
   if (recursiveFilesOnly) {
@@ -305,7 +306,10 @@ QJsonObject ListPayload(const QString &target, bool showHidden,
 
   QJsonObject payload;
   payload.insert("fs", driveShared
-                           ? withConnectionParameter(target, "shared_with_me")
+                           ? withConnectionParameter(
+                                 target, sharedDate
+                                             ? "shared_with_me,use_shared_date"
+                                             : "shared_with_me")
                            : target);
   payload.insert("remote", QString());
   payload.insert("opt", opt);

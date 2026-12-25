@@ -4,6 +4,7 @@
 #include "job_history.h"
 #include "job_options.h"
 #include "pch.h"
+#include "queue_finished_action.h"
 #include "rc_delete_batch.h"
 #include "remote_list_parser.h"
 #include "remote_provider.h"
@@ -44,6 +45,39 @@ public:
 public slots:
   void bringToFront();
   void handleSendToFiles(const QStringList &files);
+  // The Jobs tab's two buttons (kapitainsky#118). Retry failed starts each
+  // transfer that failed again, through the concurrent-transfer cap, and
+  // closes its old card. A cancelled run doesn't count as failed. Clear
+  // finished closes the cards of transfers that succeeded.
+  void retryFailedJobs();
+  void clearFinishedJobs();
+  // Enables each of them only when it has something to do.
+  void updateJobsBar();
+  // Keeps a remote out of the Remotes list for this config file, across
+  // restarts. It still works as a source for other remotes.
+  void hideRemoteFromList(const QString &name);
+  // Brings back every remote hidden that way.
+  void showHiddenRemotes();
+  // Saves the Tasks tab's order, after a task was dragged.
+  void saveTaskOrderFromList();
+  // Clears the up and down totals, the session's and the all-time ones.
+  void resetTransferTotals();
+  // What happens once the last transfer has finished (kapitainsky#80).
+  void setQueueFinishedAction(QueueFinishedAction action,
+                              const QString &command = QString());
+  // Fires the chosen action when no transfer runs or waits for a slot.
+  void checkQueueFinished();
+  // Writes the selected tasks, or all of them, without their secrets.
+  bool exportTasksTo(const QString &path);
+  // Adds the tasks in an exported file beside the ones here, and returns how
+  // many. Remotes not configured here are mapped by `renames` when given,
+  // else the user picks one for each.
+  int importTasksFrom(const QString &path,
+                      const QHash<QString, QString> *renames = nullptr);
+  // Lets job cards with their output open fill the Jobs tab's free height.
+  // Every card goes through watchCardOutput before it joins the tab.
+  void updateJobsStretch();
+  void watchCardOutput(QWidget *card);
 
 private slots:
   void rcloneGetVersion();
@@ -74,9 +108,14 @@ private:
   bool mAlwaysShowInTray;
   bool mCloseToTray;
   bool mNotifyFinishedTransfers;
+  // Set once Quit has stopped the jobs and written their history.
+  bool mQuitting = false;
+  bool mTaskOrderSavePending = false;
 
   QLabel *mStatusMessage;
   QLabel *mStatsLabel = nullptr;
+  qint64 mSessionUploaded = 0;
+  qint64 mSessionDownloaded = 0;
   QLineEdit *mBandwidthLimit = nullptr;
   QPlainTextEdit *mErrorLog = nullptr;
   QToolButton *mErrorLogToggle = nullptr;
@@ -84,6 +123,7 @@ private:
   QLabel *mRemotesEmptyState = nullptr;
   QLabel *mRemotesHiddenNotice = nullptr;
   int mHiddenCryptBackends = 0;
+  int mHiddenByUser = 0;
   bool mListRemotesJson = false;
   QLineEdit *mTasksFilter = nullptr;
   QLabel *mTasksEmptyState = nullptr;
@@ -105,11 +145,18 @@ private:
   QWidget *mStagingBar = nullptr;
   QPushButton *mRunStagedButton = nullptr;
   QPushButton *mClearStagedButton = nullptr;
+  QPushButton *mRetryFailedButton = nullptr;
+  QToolButton *mQueueFinishedButton = nullptr;
+  QueueFinishedAction mQueueFinishedAction = QueueFinishedAction::Nothing;
+  QString mQueueFinishedCommand;
+  void runQueueFinishedAction(QueueFinishedAction action,
+                              const QString &command);
+  QPushButton *mClearFinishedButton = nullptr;
   QHash<QUuid, QFileSystemWatcher *> mWatchers;
   QHash<QUuid, QTimer *> mWatchTimers;
   QSet<QUuid> mPausedWatchTasks;
 
-  bool canClose();
+  Q_INVOKABLE bool canClose();
   void closeEvent(QCloseEvent *ev) override;
   bool eventFilter(QObject *obj, QEvent *event) override;
   bool getConfigPassword(QProcess *p);
@@ -132,6 +179,11 @@ private:
   void layoutRemotes();
   bool shouldHideCryptBackends();
   void hideCryptBackends(const QJsonObject &dump);
+  // Remotes hidden with "Hide from List", per config file (kapitainsky#178).
+  QString hiddenRemotesKey() const;
+  QStringList hiddenRemotes() const;
+  void setHiddenRemotes(const QStringList &names);
+  void applyHiddenRemotes();
   // The engine, made on first use and pointed at the remote rclone when one
   // is set in Preferences.
   RcloneRcEngine *rcEngine();
@@ -213,7 +265,7 @@ private:
                       const QString &backupDirTemplate = QString(),
                       int backupRetainCount = 0);
   void showJobHistory();
-  void noteJobStarted();
+  Q_INVOKABLE void noteJobStarted();
   void noteJobFinished(bool success);
   void updateJobIndicators();
   void persistJobHistory(const JobHistoryEntry &entry);
@@ -228,7 +280,9 @@ private:
   void checkRcloneUpdate(const QString &currentVersion);
   void useRclone(const QString &path);
   void mapRcloneConfig();
-  void checkBrowserUpdate();
+  // asked: from Help > Check for Updates, which ignores the preference and
+  // the once-a-day limit and reports every outcome.
+  void checkBrowserUpdate(bool asked = false);
   QNetworkAccessManager *mNetworkManager = nullptr;
 
   struct BackgroundError {

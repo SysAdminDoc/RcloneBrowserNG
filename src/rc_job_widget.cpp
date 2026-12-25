@@ -2,9 +2,11 @@
 #include "adaptive_bandwidth_driver.h"
 #include "rclone_rc_engine.h"
 #include "interface_polish.h"
+#include "job_stats.h"
 #include "rclone_capabilities.h"
 #include "rc_job_result.h"
 #include "rclone_exit_code.h"
+#include "shell_quote.h"
 #include "utils.h"
 
 #include <limits>
@@ -88,18 +90,13 @@ RcJobWidget::RcJobWidget(RcloneRcEngine *engine, int jobId,
 
   ui.copy->setIcon(
       QApplication::style()->standardIcon(QStyle::SP_FileLinkIcon));
-  UiPolish::SetCompactToolButton(ui.copy, "Copy transfer command",
-                                 "Copy the rclone rc command to the clipboard.");
+  UiPolish::SetCompactToolButton(
+      ui.copy, "Copy transfer command",
+      QString("Copy the rclone rc command to the clipboard, quoted for %1.")
+          .arg(ShellQuote::Name(ShellQuote::Native())));
   QObject::connect(ui.copy, &QToolButton::clicked, this, [=]() {
-    QStringList quotedArgs;
-    for (const auto &arg : mDisplayArgs) {
-      if (arg.contains(' ') || arg.contains('"')) {
-        quotedArgs << '"' + QString(arg).replace('"', "\\\"") + '"';
-      } else {
-        quotedArgs << arg;
-      }
-    }
-    QGuiApplication::clipboard()->setText(quotedArgs.join(" "));
+    QGuiApplication::clipboard()->setText(
+        ShellQuote::CommandLine(mDisplayArgs, ShellQuote::Native()));
   });
 
   buildBandwidthControl();
@@ -536,6 +533,11 @@ void RcJobWidget::applyStats(const QJsonObject &stats) {
                        .arg(pct));
   ui.totalsize->setText(GetNiceSize(static_cast<quint64>(totalBytes)));
   ui.bandwidth->setText(GetNiceSize(static_cast<quint64>(speed)) + "/s");
+  // core/stats gives null while there's no estimate. The field stayed blank
+  // on these cards before.
+  const QString etaText = JobStats::FormatEta(
+      stats.value("eta").toDouble(), QDateTime::currentDateTime());
+  ui.eta->setText(etaText.isEmpty() ? QString("-") : etaText);
   // The current attempt's errors, as cmd.Run counts them.
   mGroupErrors = stats.value("errors").toInt();
   mGroupRetryFlag = stats.value("retryError").toBool();

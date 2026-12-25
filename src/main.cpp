@@ -2,6 +2,7 @@
 #include "app_log.h"
 #include "bwlimit_timetable.h"
 #include "identity_migration.h"
+#include "instance_message.h"
 #include "job_history.h"
 #include "list_of_job_options.h"
 #include "main_window.h"
@@ -77,7 +78,12 @@ int main(int argc, char *argv[]) {
   app.setApplicationDisplayName("Rclone Browser NG");
   ApplyAppIdentity();
   QGuiApplication::setDesktopFileName("io.github.sysadmindoc.rclonebrowserng");
+#if !defined(Q_OS_MACOS)
+  // On macOS this would also set the Dock icon, over one the user gave the
+  // app in Get Info (kapitainsky#186). The bundle's icon.icns is the Dock
+  // icon there, and the menu bar icon is set on its own.
   app.setWindowIcon(QIcon(":/icons/icon.png"));
+#endif
 
   // Before anything reads or writes settings, so a first start under the new
   // identity still sees the preferences saved under the old one.
@@ -504,14 +510,29 @@ int main(int argc, char *argv[]) {
       "RcloneBrowserNG_" + lockUser + "_" +
       QString::number(qHash(tmpDir));
 
-  // Try to connect to an already-running instance.
+  QStringList sendToFiles;
+  int sendToIdx = app.arguments().indexOf("--send-to");
+  if (sendToIdx >= 0) {
+    for (int i = sendToIdx + 1; i < app.arguments().size(); ++i) {
+      QString arg = app.arguments().at(i);
+      if (arg.startsWith("--"))
+        break;
+      sendToFiles << arg;
+    }
+  }
+
+  // Try to connect to an already-running instance. It gets the files from
+  // "Send to" too, so they aren't lost when the app is already open.
   {
     QLocalSocket socket;
     socket.connectToServer(serverName);
     if (socket.waitForConnected(500)) {
-      socket.write("raise");
+      socket.write(InstanceMessage::Encode(sendToFiles));
       socket.waitForBytesWritten(1000);
       socket.disconnectFromServer();
+      if (socket.state() != QLocalSocket::UnconnectedState) {
+        socket.waitForDisconnected(1000);
+      }
       return 0;
     }
   }
@@ -530,17 +551,6 @@ int main(int argc, char *argv[]) {
   if (!lockFile.tryLock(100)) {
     lockFile.removeStaleLockFile();
     lockFile.tryLock(100);
-  }
-
-  QStringList sendToFiles;
-  int sendToIdx = app.arguments().indexOf("--send-to");
-  if (sendToIdx >= 0) {
-    for (int i = sendToIdx + 1; i < app.arguments().size(); ++i) {
-      QString arg = app.arguments().at(i);
-      if (arg.startsWith("--"))
-        break;
-      sendToFiles << arg;
-    }
   }
 
   MainWindow w;
@@ -565,9 +575,35 @@ int main(int argc, char *argv[]) {
 
   QObject::connect(&server, &QLocalServer::newConnection, &w, [&]() {
     while (auto *client = server.nextPendingConnection()) {
-      client->waitForReadyRead(500);
-      client->deleteLater();
-      w.bringToFront();
+      // The second launch writes its message and hangs up. Read all of it
+      // before acting, without blocking the window.
+      auto message = std::make_shared<QByteArray>();
+      auto done = std::make_shared<bool>(false);
+      auto finish = [&w, client, message, done]() {
+        if (*done) {
+          return;
+        }
+        *done = true;
+        *message += client->readAll();
+        client->deleteLater();
+        w.bringToFront();
+        const QStringList files = InstanceMessage::SendToFiles(*message);
+        if (!files.isEmpty()) {
+          AppLog::Write(AppLog::Level::Info, "send-to",
+                        QString("Got %1 file(s) from another launch.")
+                            .arg(files.size()));
+          // Out of the socket's signal first: the upload dialog is modal.
+          QTimer::singleShot(0, &w,
+                             [&w, files]() { w.handleSendToFiles(files); });
+        }
+      };
+      QObject::connect(client, &QLocalSocket::readyRead, client,
+                       [client, message]() { *message += client->readAll(); });
+      QObject::connect(client, &QLocalSocket::disconnected, &w, finish);
+      if (client->state() == QLocalSocket::UnconnectedState) {
+        // It hung up before the signals were connected.
+        finish();
+      }
     }
   });
 

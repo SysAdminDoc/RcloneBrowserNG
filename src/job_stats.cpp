@@ -77,6 +77,21 @@ QString FormatDuration(double seconds) {
   return QString("%1s").arg(secs);
 }
 
+QString FormatEta(double seconds, const QDateTime &now) {
+  const QString left = FormatDuration(seconds);
+  if (left.isEmpty()) {
+    return left;
+  }
+  const QDateTime end = now.addSecs(static_cast<qint64>(seconds));
+  const QLocale locale = QLocale::system();
+  QString when = locale.toString(end.time(), QLocale::ShortFormat);
+  if (end.date() != now.date()) {
+    when = locale.toString(end.date(), QStringLiteral("ddd")) + QChar(' ') +
+           when;
+  }
+  return QString("%1 (%2)").arg(left, when);
+}
+
 int PercentComplete(double bytes, double totalBytes) {
   if (totalBytes <= 0) {
     return 0;
@@ -100,6 +115,31 @@ QString ElideTransferName(const QString &name) {
     return name;
   }
   return name.left(25) + "..." + name.right(19);
+}
+
+QString TakeLogFile(QStringList &args) {
+  static const QString kFlag = QStringLiteral("--log-file");
+  QString path;
+  QStringList kept;
+  kept.reserve(args.size());
+  for (int i = 0; i < args.size(); ++i) {
+    const QString &arg = args.at(i);
+    if (arg == QLatin1String("--")) {
+      kept += args.mid(i);
+      break;
+    }
+    if (arg == kFlag && i + 1 < args.size()) {
+      path = args.at(++i);
+      continue;
+    }
+    if (arg.startsWith(kFlag + QChar('='))) {
+      path = arg.mid(kFlag.size() + 1);
+      continue;
+    }
+    kept << arg;
+  }
+  args = kept;
+  return path;
 }
 
 } // namespace JobStats

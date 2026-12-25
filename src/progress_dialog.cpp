@@ -5,7 +5,7 @@
 ProgressDialog::ProgressDialog(const QString &title, const QString &operation,
                                const QString &message, QProcess *process,
                                QWidget *parent, bool close, bool trim)
-    : QDialog(parent) {
+    : QDialog(parent), mProcess(process) {
   ui.setupUi(this);
   if (layout()) {
     layout()->setContentsMargins(12, 12, 12, 12);
@@ -23,7 +23,16 @@ ProgressDialog::ProgressDialog(const QString &title, const QString &operation,
   ui.buttonShowOutput->setStyleSheet(QString());
   UiPolish::SetDisclosureButton(ui.buttonShowOutput, "Show command output");
   UiPolish::SetStatus(ui.buttonShowOutput, "running", "Running");
+  // While rclone runs the button is Cancel, so a stalled command can be
+  // stopped (kapitainsky#220). It turns into Close when rclone exits.
+  ui.buttonBox->setStandardButtons(QDialogButtonBox::Cancel);
+  ui.buttonBox->setEnabled(true);
   UiPolish::SetDialogButtonBox(ui.buttonBox);
+  auto finishedButtons = [this]() {
+    ui.buttonBox->setStandardButtons(QDialogButtonBox::Close);
+    UiPolish::SetDialogButtonBox(ui.buttonBox);
+    ui.buttonBox->setEnabled(true);
+  };
 
   UiPolish::SetOutputView(ui.output);
   ui.output->setReadOnly(true);
@@ -56,10 +65,14 @@ ProgressDialog::ProgressDialog(const QString &title, const QString &operation,
                         if (!output.isEmpty())
                           ui.output->appendPlainText(output);
                       }
-                      if (status == QProcess::NormalExit && code == 0) {
+                      finishedButtons();
+                      if (mCancelled) {
+                        UiPolish::SetStatus(ui.buttonShowOutput, "error",
+                                            "Cancelled");
+                        ui.labelOperation->setText("Cancelled");
+                      } else if (status == QProcess::NormalExit && code == 0) {
                         UiPolish::SetStatus(ui.buttonShowOutput, "success",
                                             "Finished");
-                        ui.buttonBox->setEnabled(true);
                         if (close) {
                           emit accept();
                         }
@@ -72,17 +85,21 @@ ProgressDialog::ProgressDialog(const QString &title, const QString &operation,
                                   .arg(code));
                         }
                         ui.buttonShowOutput->setChecked(true);
-                        ui.buttonBox->setEnabled(true);
                       }
                     });
 
+  // A process that started and then died also reports finished, which
+  // covers it. This is for one that never started.
   QObject::connect(process, &QProcess::errorOccurred, this,
-                   [=](QProcess::ProcessError) {
+                   [=](QProcess::ProcessError error) {
+                     if (error != QProcess::FailedToStart) {
+                       return;
+                     }
                      UiPolish::SetStatus(ui.buttonShowOutput, "error",
                                          "Failed to start");
                      ui.output->appendPlainText(process->errorString());
                      ui.buttonShowOutput->setChecked(true);
-                     ui.buttonBox->setEnabled(true);
+                     finishedButtons();
                    });
 
   QObject::connect(process, &QProcess::readyRead, this, [=]() {
@@ -103,6 +120,20 @@ ProgressDialog::~ProgressDialog() {}
 void ProgressDialog::expand() { ui.buttonShowOutput->setChecked(true); }
 
 void ProgressDialog::allowToClose() { ui.buttonBox->setEnabled(true); }
+
+void ProgressDialog::reject() {
+  if (mProcess && mProcess->state() != QProcess::NotRunning) {
+    if (!mCancelled) {
+      mCancelled = true;
+      UiPolish::SetStatus(ui.buttonShowOutput, "running", "Cancelling");
+      // rclone gets no chance to tidy up, which is what a stalled command
+      // needs. The finished handler says "Cancelled".
+      mProcess->kill();
+    }
+    return;
+  }
+  QDialog::reject();
+}
 //
 // QString ProgressDialog::getOutput() const
 //{

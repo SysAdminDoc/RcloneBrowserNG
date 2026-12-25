@@ -1,5 +1,6 @@
 #include "list_of_job_options.h"
 #include "job_options_store.h"
+#include <algorithm>
 #include <QDataStream>
 #include <qdir.h>
 #include <qlogging.h>
@@ -45,6 +46,51 @@ bool ListOfJobOptions::Forget(JobOptions *jo) {
   //  qDebug() << QString("removed [%1]").arg(jo->description);
   PersistToUserData();
   return isKnown;
+}
+
+JobOptions *ListOfJobOptions::Duplicate(JobOptions *jo) {
+  const qsizetype ix = tasks.indexOf(jo);
+  if (ix < 0) {
+    return nullptr;
+  }
+  QStringList names;
+  for (const JobOptions *task : tasks) {
+    names << task->description;
+  }
+  auto *copy = new JobOptions(jo->Duplicate(names));
+  tasks.insert(ix + 1, copy);
+  PersistToUserData();
+  return copy;
+}
+
+void ListOfJobOptions::Reorder(const QList<JobOptions *> &order) {
+  QList<JobOptions *> reordered;
+  reordered.reserve(tasks.size());
+  for (JobOptions *task : order) {
+    if (tasks.contains(task) && !reordered.contains(task)) {
+      reordered << task;
+    }
+  }
+  for (JobOptions *task : tasks) {
+    if (!reordered.contains(task)) {
+      reordered << task;
+    }
+  }
+  if (reordered == tasks) {
+    return;
+  }
+  tasks = reordered;
+  PersistToUserData();
+}
+
+void ListOfJobOptions::SortByName() {
+  std::stable_sort(tasks.begin(), tasks.end(),
+                   [](const JobOptions *a, const JobOptions *b) {
+                     return QString::localeAwareCompare(
+                                a->description.toCaseFolded(),
+                                b->description.toCaseFolded()) < 0;
+                   });
+  PersistToUserData();
 }
 
 QString ListOfJobOptions::GetPersistenceFilePath() {

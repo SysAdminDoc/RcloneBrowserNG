@@ -85,4 +85,38 @@ FilterRules BuildSelectionFilter(const QVector<SelectionEntry> &entries) {
   return result;
 }
 
+bool SplitLocalSelection(const QStringList &paths, QString *parentFolder,
+                         QVector<SelectionEntry> *entries) {
+#ifdef Q_OS_WIN
+  const Qt::CaseSensitivity folderCase = Qt::CaseInsensitive;
+#else
+  const Qt::CaseSensitivity folderCase = Qt::CaseSensitive;
+#endif
+  QString parent;
+  QVector<SelectionEntry> found;
+  for (const QString &path : paths) {
+    const QFileInfo info(QDir::cleanPath(QDir::fromNativeSeparators(path)));
+    if (path.trimmed().isEmpty() || info.fileName().isEmpty()) {
+      return false;
+    }
+    const QString folder = info.absolutePath();
+    if (parent.isEmpty()) {
+      parent = folder;
+    } else if (folder.compare(parent, folderCase) != 0) {
+      return false;
+    }
+    found.append({info.fileName(), info.isDir()});
+  }
+  if (found.isEmpty()) {
+    return false;
+  }
+  if (parentFolder) {
+    *parentFolder = parent;
+  }
+  if (entries) {
+    *entries = found;
+  }
+  return true;
+}
+
 } // namespace SelectionArguments

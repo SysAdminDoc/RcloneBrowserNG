@@ -43,8 +43,13 @@ QString formattedModTime(const QJsonObject &entry) {
   return raw;
 }
 
-quint64 fileSize(const QJsonObject &entry) {
-  return static_cast<quint64>(entry.value("Size").toDouble());
+// Blank when rclone doesn't know the size: it reports -1 for a Google Doc.
+QString fileSize(const QJsonObject &entry) {
+  const double size = entry.value("Size").toDouble();
+  if (size < 0) {
+    return QString();
+  }
+  return QString::number(static_cast<quint64>(size));
 }
 
 } // namespace

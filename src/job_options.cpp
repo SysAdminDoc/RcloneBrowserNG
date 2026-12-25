@@ -74,6 +74,17 @@ const qint32 JobOptions::classVersion = 9;
 
 JobOptions::~JobOptions() {}
 
+JobOptions JobOptions::Duplicate(const QStringList &takenNames) const {
+  JobOptions copy(*this);
+  copy.uniqueId = QUuid::createUuid();
+  copy.watchFolder = false;
+  copy.description = description + " (copy)";
+  for (int n = 2; takenNames.contains(copy.description); ++n) {
+    copy.description = QString("%1 (copy %2)").arg(description).arg(n);
+  }
+  return copy;
+}
+
 QStringList JobOptions::getPreviewOptions() const {
   JobOptions preview(*this);
   preview.dryRun = true;

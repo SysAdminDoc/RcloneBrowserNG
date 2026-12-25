@@ -15,6 +15,14 @@ public:
   ~TransferDialog() override;
 
   void setSource(const QString &path);
+  // Uploads exactly these files and folders, which sit in one folder: that
+  // folder becomes the source and a filter keeps everything else out
+  // (kapitainsky#42). False, with the reason shown, when they can't go up
+  // as one transfer.
+  bool setSourceSelection(const QStringList &localPaths);
+  // The filter rules for that selection, to go ahead of the transfer's own
+  // arguments. Empty without a selection.
+  QStringList selectionArguments() const { return mSelectionArguments; }
 
   QString getMode() const;
   QString getSource() const;
@@ -58,6 +66,11 @@ private:
   QPlainTextEdit *mPreview = nullptr;
   QPushButton *mPreviewButton = nullptr;
   QLabel *mExcludeExplanation = nullptr;
+  QPushButton *mRemoveQuotes = nullptr;
+  QStringList mSelectionArguments;
+  QLabel *mSelectionLabel = nullptr;
+  QPushButton *mSaveTask = nullptr;
+  void clearSourceSelection();
   // Whether the server-side option was actually on offer the last time
   // the paths were checked. A tick left behind after the user retargets
   // the transfer must not reach the command line.

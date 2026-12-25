@@ -54,6 +54,12 @@ QString LogText(const LogLine &line);
 // "1h2m3s", "2m3s" or "3s". Empty for a non-positive duration.
 QString FormatDuration(double seconds);
 
+// The time left and the clock time it ends, in the system's own time format:
+// "3h12m0s (5:12 PM)", with the weekday in front of the time when it ends on
+// another day than now (kapitainsky#112). Empty while rclone gives no
+// estimate.
+QString FormatEta(double seconds, const QDateTime &now);
+
 // Percentage complete, clamped: rclone can briefly report more bytes than
 // totalBytes while a transfer is retried, and a progress bar above 100 reads
 // as a bug.
@@ -66,5 +72,12 @@ QString FormatCount(int done, int total);
 // Long transfer names are shortened from the middle so both the leading
 // directories and the file name stay readable.
 QString ElideTransferName(const QString &name);
+
+// Takes every --log-file out of args and returns the one rclone would use,
+// the last, written as two words or with "=". rclone sends its whole log to
+// that file and nothing to the app, so a card reading its output showed no
+// size, speed or errors for the run (kapitainsky#142). The card writes the
+// lines to the file itself instead. Arguments after "--" are left alone.
+QString TakeLogFile(QStringList &args);
 
 } // namespace JobStats

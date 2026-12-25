@@ -134,6 +134,89 @@ private slots:
     QVERIFY(cacheValidation.error.contains("incompatible"));
   }
 
+  // kapitainsky#215 and #185: every auto-mount used the last mount point
+  // anyone picked by hand, with the flags of whatever was mounted last.
+  void eachMountKeepsItsOwnPointAndFlags() {
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    QSettings settings(file.fileName(), QSettings::IniFormat);
+    MountProfile a;
+    a.mountPoint = "X:";
+    a.presetId = "balanced";
+    a.readOnly = true;
+    SaveMountProfile(settings, "A:", a);
+    MountProfile b;
+    b.mountPoint = "Y:";
+    b.presetId = "streaming";
+    SaveMountProfile(settings, "B:", b);
+    // Two folders of one remote keep their own flags.
+    MountProfile docs;
+    docs.mountPoint = "/mnt/docs";
+    docs.presetId = "custom";
+    docs.expertOptions = "--network-mode";
+    SaveMountProfile(settings, "C:docs/2026", docs);
+    // Mounting C by hand at Z: also moves the global values. A and B
+    // don't follow.
+    MountProfile c;
+    c.mountPoint = "Z:";
+    c.presetId = "offline";
+    SaveMountProfile(settings, "C:", c);
+    settings.setValue("Settings/lastMountPoint", "Z:");
+    settings.setValue("Settings/mountPreset", "offline");
+    settings.setValue("Settings/mountReadOnly", false);
+
+    const MountProfile gotA = LoadMountProfile(settings, "A:");
+    QVERIFY(gotA.saved);
+    QCOMPARE(gotA.mountPoint, QString("X:"));
+    QCOMPARE(gotA.presetId, QString("balanced"));
+    QVERIFY(gotA.readOnly);
+    const MountProfile gotB = LoadMountProfile(settings, "B:");
+    QCOMPARE(gotB.mountPoint, QString("Y:"));
+    QCOMPARE(gotB.presetId, QString("streaming"));
+    QVERIFY(!gotB.readOnly);
+    const MountProfile gotDocs = LoadMountProfile(settings, "C:docs/2026");
+    QCOMPARE(gotDocs.mountPoint, QString("/mnt/docs"));
+    QCOMPARE(gotDocs.expertOptions, QString("--network-mode"));
+    QCOMPARE(LoadMountProfile(settings, "C:").presetId, QString("offline"));
+
+    // Nothing saved: the current global values.
+    const MountProfile fresh = LoadMountProfile(settings, "D:");
+    QVERIFY(!fresh.saved);
+    QCOMPARE(fresh.mountPoint, QString("Z:"));
+    QCOMPARE(fresh.presetId, QString("offline"));
+
+    const AutoMountPlan plan = PlanAutoMounts(
+        settings, {"A", "B", "Gone"}, {"A", "B", "C", "D"});
+    QCOMPARE(plan.mounts.size(), 2);
+    QCOMPARE(plan.mounts.at(0).first, QString("A:"));
+    QCOMPARE(plan.mounts.at(0).second, QString("X:"));
+    QCOMPARE(plan.mounts.at(1).first, QString("B:"));
+    QCOMPARE(plan.mounts.at(1).second, QString("Y:"));
+    QVERIFY(plan.problems.isEmpty());
+  }
+
+  void twoRemotesOnOneMountPointStartOnlyTheFirst() {
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    QSettings settings(file.fileName(), QSettings::IniFormat);
+    MountProfile one;
+    one.mountPoint = "/mnt/shared";
+    one.presetId = "balanced";
+    SaveMountProfile(settings, "First:", one);
+    MountProfile two = one;
+    two.mountPoint = "/mnt/shared/";
+    SaveMountProfile(settings, "Second:", two);
+
+    const AutoMountPlan plan =
+        PlanAutoMounts(settings, {"First", "Second"}, {"First", "Second"});
+    QCOMPARE(plan.mounts.size(), 1);
+    QCOMPARE(plan.mounts.at(0).first, QString("First:"));
+    QCOMPARE(plan.problems.size(), 1);
+    QVERIFY2(plan.problems.at(0).contains("First:") &&
+                 plan.problems.at(0).contains("Second:"),
+             qPrintable(plan.problems.at(0)));
+  }
+
   void mountOptionsPreserveExpertFlags() {
     QString error;
     const QStringList options = BuildMountOptions(

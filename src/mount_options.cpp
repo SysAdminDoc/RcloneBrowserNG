@@ -190,3 +190,147 @@ QStringList BuildMountOptions(const QString &presetId,
   }
   return result;
 }
+
+namespace {
+
+// Every path's profile lives in one JSON object, keyed by the path. A
+// QSettings key can't hold the "/" a folder path has.
+const char kProfilesKey[] = "Settings/mountProfiles";
+
+QJsonObject readProfiles(const QSettings &settings) {
+  return QJsonDocument::fromJson(
+             settings.value(kProfilesKey).toString().toUtf8())
+      .object();
+}
+
+MountProfile fromJson(const QJsonObject &object) {
+  MountProfile profile;
+  profile.saved = true;
+  profile.mountPoint = object.value("mountPoint").toString();
+  profile.presetId = object.value("preset").toString();
+  profile.expertOptions = object.value("options").toString();
+  profile.readOnly = object.value("readOnly").toBool();
+  profile.driveShared = object.value("driveShared").toBool();
+  profile.savedAt =
+      QDateTime::fromString(object.value("savedAt").toString(), Qt::ISODate);
+  if (!findPreset(profile.presetId)) {
+    profile.presetId = kBalanced;
+  }
+  return profile;
+}
+
+QString remoteOf(const QString &target) {
+  const qsizetype colon = target.indexOf(':');
+  return colon < 0 ? target : target.left(colon);
+}
+
+QString normalizedMountPoint(QString point) {
+  point = QDir::fromNativeSeparators(point.trimmed());
+  while (point.size() > 1 && point.endsWith('/')) {
+    point.chop(1);
+  }
+#if defined(Q_OS_WIN)
+  point = point.toCaseFolded();
+#endif
+  return point;
+}
+
+} // namespace
+
+bool SameMountPoint(const QString &a, const QString &b) {
+  return normalizedMountPoint(a) == normalizedMountPoint(b);
+}
+
+MountProfile LoadMountProfile(const QSettings &settings,
+                              const QString &target) {
+  const QJsonObject profiles = readProfiles(settings);
+  if (profiles.value(target).isObject()) {
+    return fromJson(profiles.value(target).toObject());
+  }
+  MountProfile profile;
+  const MountOptionState state = LoadMountOptionState(settings);
+  profile.presetId = state.presetId;
+  profile.expertOptions = state.expertOptions;
+  profile.readOnly = settings.value("Settings/mountReadOnly", false).toBool();
+  // The pre-preset dialog stored --read-only directly in Settings/mount.
+  // Keep that legacy command intact instead of reporting a duplicate
+  // managed flag.
+  if (!settings.contains("Settings/mountPreset") &&
+      SplitRcloneOptions(state.expertOptions)
+          .contains(QStringLiteral("--read-only"))) {
+    profile.readOnly = false;
+  }
+  profile.driveShared = settings.value("Settings/driveShared", false).toBool();
+  profile.mountPoint = settings.value("Settings/lastMountPoint").toString();
+  return profile;
+}
+
+void SaveMountProfile(QSettings &settings, const QString &target,
+                      MountProfile profile) {
+  if (!profile.savedAt.isValid()) {
+    profile.savedAt = QDateTime::currentDateTimeUtc();
+  }
+  QJsonObject object;
+  object.insert("mountPoint", profile.mountPoint);
+  object.insert("preset", profile.presetId);
+  object.insert("options", profile.expertOptions.trimmed());
+  object.insert("readOnly", profile.readOnly);
+  object.insert("driveShared", profile.driveShared);
+  object.insert("savedAt",
+                profile.savedAt.toUTC().toString(Qt::ISODateWithMs));
+  QJsonObject profiles = readProfiles(settings);
+  profiles.insert(target, object);
+  settings.setValue(kProfilesKey, QString::fromUtf8(QJsonDocument(profiles)
+                                                        .toJson(
+                                                            QJsonDocument::
+                                                                Compact)));
+}
+
+AutoMountPlan PlanAutoMounts(const QSettings &settings,
+                             const QStringList &autoMountRemotes,
+                             const QStringList &availableRemotes) {
+  AutoMountPlan plan;
+  const QJsonObject profiles = readProfiles(settings);
+  QVector<QPair<QString, QString>> taken;
+  for (const QString &name : autoMountRemotes) {
+    if (!availableRemotes.contains(name)) {
+      continue;
+    }
+    QString target = name + ':';
+    if (!profiles.value(target).isObject()) {
+      // Nothing saved for the root: bring back the folder of this remote
+      // that was mounted last.
+      QDateTime latest;
+      for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+        if (remoteOf(it.key()) != name || !it.value().isObject()) {
+          continue;
+        }
+        const MountProfile candidate = fromJson(it.value().toObject());
+        if (!latest.isValid() || candidate.savedAt > latest) {
+          latest = candidate.savedAt;
+          target = it.key();
+        }
+      }
+    }
+    const MountProfile profile = LoadMountProfile(settings, target);
+    if (profile.mountPoint.isEmpty()) {
+      continue;
+    }
+    bool clash = false;
+    for (const auto &mount : taken) {
+      if (SameMountPoint(mount.second, profile.mountPoint)) {
+        plan.problems << QStringLiteral("%1 and %2 are both set to mount at "
+                                        "%3, so %2 wasn't mounted.")
+                             .arg(mount.first, target, profile.mountPoint);
+        clash = true;
+        break;
+      }
+    }
+    if (clash) {
+      continue;
+    }
+    taken.append({target, profile.mountPoint});
+    plan.mounts.append({target, profile.mountPoint});
+  }
+  return plan;
+}

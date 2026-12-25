@@ -1,4 +1,5 @@
 #include "rclone_security_floor.h"
+#include "utils.h"
 
 #include <QDate>
 #include <QTest>
@@ -145,6 +146,15 @@ private slots:
     // A dev build is a different binary from the release.
     QVERIFY(RcloneSecurityFloor::WarnedKey("1.75.1-DEV") !=
             RcloneSecurityFloor::WarnedKey("1.75.1"));
+  }
+
+  // GitHub names the app's releases "v2.3.0". Read as 0, the "v" made every
+  // release older than the installed app, so the update check never fired.
+  void aReleaseTagWithAVIsReadAsItsVersion() {
+    QCOMPARE(compareVersion("v2.3.0", "2.2.1"), 1u);
+    QCOMPARE(compareVersion("v2.2.1", "2.2.1"), 0u);
+    QCOMPARE(compareVersion("V2.2.0", "2.2.1"), 2u);
+    QCOMPARE(compareVersion("2.2.1", "v10.0.0"), 2u);
   }
 };
 

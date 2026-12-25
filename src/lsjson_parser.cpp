@@ -77,7 +77,12 @@ Entry DecodeEntry(const QJsonObject &object, const QString &parentPath) {
   entry.name = object.value("Name").toString();
   entry.path = ChildRemotePathFromLsjson(parentPath, object);
   if (!entry.isFolder) {
-    entry.size = static_cast<quint64>(object.value("Size").toDouble());
+    const double size = object.value("Size").toDouble();
+    if (size < 0) {
+      entry.sizeKnown = false;
+    } else {
+      entry.size = static_cast<quint64>(size);
+    }
   }
   entry.modified = FormatModTime(object.value("ModTime").toString());
   return entry;

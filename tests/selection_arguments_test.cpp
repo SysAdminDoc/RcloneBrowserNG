@@ -1,6 +1,7 @@
 #include "selection_arguments.h"
 
 #include <QDir>
+#include <QFile>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -9,6 +10,7 @@
 using SelectionArguments::BuildSelectionFilter;
 using SelectionArguments::EscapeFilterPattern;
 using SelectionArguments::SelectionEntry;
+using SelectionArguments::SplitLocalSelection;
 
 // Verified against rclone v1.75.0 before this test was written:
 //   --include "a.txt"     also matched sub/a.txt
@@ -165,6 +167,65 @@ private slots:
                             "folder/deep/f2.txt", "folder/f1.txt"};
     expected.sort();
     QCOMPARE(copied, expected);
+  }
+
+  // Dropping ten files opened ten dialogs (kapitainsky#42): files and folders
+  // picked in one folder go up as one copy of that folder, filtered.
+  void filesPickedInOneFolderUploadAsOneTransfer() {
+    QString rclone = qEnvironmentVariable("RCLONE_BROWSER_TEST_RCLONE");
+    if (rclone.isEmpty()) {
+      rclone = QStandardPaths::findExecutable("rclone");
+    }
+    if (rclone.isEmpty()) {
+      QSKIP("rclone is not on PATH");
+    }
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const QDir root(fixture.path());
+    QVERIFY(root.mkpath("pick/photos"));
+    QVERIFY(root.mkpath("elsewhere"));
+    for (const QString &relative :
+         {QStringLiteral("pick/one.txt"), QStringLiteral("pick/two [2].txt"),
+          QStringLiteral("pick/left.txt"), QStringLiteral("pick/photos/p.jpg"),
+          QStringLiteral("elsewhere/x.txt")}) {
+      QFile file(root.filePath(relative));
+      QVERIFY2(file.open(QIODevice::WriteOnly), qPrintable(relative));
+      file.write("x");
+    }
+
+    QString parent;
+    QVector<SelectionEntry> entries;
+    QVERIFY(SplitLocalSelection(
+        {QDir::toNativeSeparators(root.filePath("pick/one.txt")),
+         root.filePath("pick/two [2].txt"), root.filePath("pick/photos/")},
+        &parent, &entries));
+    QCOMPARE(QDir(parent), QDir(root.filePath("pick")));
+    QCOMPARE(entries.size(), 3);
+    QVERIFY(!entries.at(0).isDirectory && entries.at(2).isDirectory);
+    QCOMPARE(entries.at(2).name, QString("photos"));
+    QVERIFY(!SplitLocalSelection(
+        {root.filePath("pick/one.txt"), root.filePath("elsewhere/x.txt")},
+        nullptr, nullptr));
+
+    const auto rules = BuildSelectionFilter(entries);
+    QVERIFY2(rules.valid, qPrintable(rules.error));
+    QProcess copy;
+    copy.start(rclone, rules.arguments + QStringList{"copy", parent,
+                                                     root.filePath("dst")});
+    QVERIFY(copy.waitForFinished(60000));
+    QCOMPARE(copy.exitCode(), 0);
+    QProcess list;
+    list.start(rclone, {"lsf", "-R", root.filePath("dst")});
+    QVERIFY(list.waitForFinished(60000));
+    QStringList copied = QString::fromUtf8(list.readAllStandardOutput())
+                             .split('\n', Qt::SkipEmptyParts);
+    for (QString &entry : copied) {
+      entry = entry.trimmed();
+    }
+    copied.removeAll(QString());
+    copied.sort();
+    QCOMPARE(copied, QStringList({"one.txt", "photos/", "photos/p.jpg",
+                                  "two [2].txt"}));
   }
 
   void refusesSelectionsTooLargeForOneCommandLine() {

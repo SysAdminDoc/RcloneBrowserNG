@@ -51,6 +51,25 @@ private slots:
     QVERIFY(loaded.first().success);
   }
 
+  void uploadsAndDownloadsAreToldApart() {
+    QCOMPARE(DirectionOf("/home/me/a", "drive:backup"),
+             TransferDirection::Upload);
+    QCOMPARE(DirectionOf(":local:C:/Users/me", "s3:bucket/x"),
+             TransferDirection::Upload);
+    QCOMPARE(DirectionOf("drive:photos", "/srv/a:b/photos"),
+             TransferDirection::Download);
+    QCOMPARE(DirectionOf("drive:a", ":s3,provider=AWS:bucket"),
+             TransferDirection::RemoteToRemote);
+    QCOMPARE(DirectionOf("relative/folder", "/tmp/x"),
+             TransferDirection::Local);
+#ifdef Q_OS_WIN
+    QCOMPARE(DirectionOf("C:\\Users\\me", "drive:x"),
+             TransferDirection::Upload);
+    QCOMPARE(DirectionOf("drive:x", "D:/restore"),
+             TransferDirection::Download);
+#endif
+  }
+
   void malformedJsonFails() {
     QBuffer bad;
     bad.setData("{");

@@ -15,10 +15,15 @@ public:
 
   void expand();
   void allowToClose();
+  // Cancel and Escape end a running rclone and leave the window open,
+  // reading "Cancelled". Once rclone has stopped they close it.
+  void reject() override;
 
 signals:
   void outputAvailable(const QString &output) const;
 
 private:
   Ui::ProgressDialog ui;
+  QProcess *mProcess = nullptr;
+  bool mCancelled = false;
 };

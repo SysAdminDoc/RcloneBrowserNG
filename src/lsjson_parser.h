@@ -13,6 +13,9 @@ struct Entry {
   QString name;
   QString path;
   quint64 size = 0;
+  // False when rclone reported the size as -1, as Google Drive does for a
+  // Google Doc. `size` is 0 then.
+  bool sizeKnown = true;
   // Already formatted for display, empty when rclone sent nothing usable.
   QString modified;
 };

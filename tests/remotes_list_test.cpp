@@ -331,6 +331,58 @@ private slots:
     setHideCryptBackends(false);
   }
 
+  // Remotes that only feed a crypt, union or alias cluttered the list, and
+  // only crypt backends could be hidden (kapitainsky#178).
+  void aRemoteHiddenFromTheListStaysHiddenUntilShown() {
+    setHideCryptBackends(false);
+    {
+      std::unique_ptr<MainWindow> window(new MainWindow(true));
+      auto *remotes = window->findChild<QListWidget *>("remotes");
+      QVERIFY(remotes != nullptr);
+      QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 2, 120000);
+      QVERIFY(QMetaObject::invokeMethod(window.get(), "hideRemoteFromList",
+                                        Qt::DirectConnection,
+                                        Q_ARG(QString, "localdisk")));
+      QCOMPARE(visibleRemoteCount(remotes), 1);
+      auto *notice = window->findChild<QLabel *>("remotesHiddenNotice");
+      QVERIFY(notice);
+      QVERIFY2(notice->text().contains("1 remote is hidden from the list"),
+               qPrintable(notice->text()));
+      QVERIFY(notice->text().contains("Show hidden"));
+    }
+
+    // After a restart it's still hidden, and the crypt remote it feeds is
+    // still listed.
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    auto *remotes = window->findChild<QListWidget *>("remotes");
+    QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 2, 120000);
+    QTRY_COMPARE_WITH_TIMEOUT(visibleRemoteCount(remotes), 1, 120000);
+    for (int i = 0; i < remotes->count(); ++i) {
+      QCOMPARE(remotes->item(i)->isHidden(),
+               remotes->item(i)->text() == QLatin1String("localdisk"));
+    }
+
+    // Typing in the filter box doesn't bring it back, the link does.
+    auto *filter = window->findChild<QLineEdit *>();
+    for (QLineEdit *edit : window->findChildren<QLineEdit *>()) {
+      if (edit->placeholderText().startsWith("Filter remotes")) {
+        filter = edit;
+      }
+    }
+    QVERIFY(filter);
+    filter->setText("local");
+    QCOMPARE(visibleRemoteCount(remotes), 0);
+    filter->clear();
+    auto *notice = window->findChild<QLabel *>("remotesHiddenNotice");
+    emit notice->linkActivated("show-hidden");
+    QCOMPARE(visibleRemoteCount(remotes), 2);
+    QVERIFY(!notice->isVisibleTo(window.get()));
+    QSettings settings;
+    QVERIFY(!settings.value("Settings/hiddenRemotes")
+                 .toString()
+                 .contains("localdisk"));
+  }
+
   void reportersEightRemotesAreAllListed() {
     // Issue #16: drive, sftp, two alias, two crypt, OneDrive and pCloud
     // remotes. 2.0.2 dropped the sftp and pCloud remotes a moment after the

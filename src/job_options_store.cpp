@@ -605,6 +605,92 @@ bool WriteJobOptionsStoreJson(QIODevice *device,
   return true;
 }
 
+bool WriteTaskExport(QIODevice *device, const QList<JobOptions *> &tasks,
+                     QString *error) {
+  QJsonArray arr;
+  for (const JobOptions *jo : tasks) {
+    QJsonObject obj = jobOptionsToJson(*jo);
+    for (const char *key :
+         {"heartbeatUrl", "preCommand", "postCommand", "webhookUrl"}) {
+      obj.remove(QLatin1String(key));
+    }
+    obj["hooksTrusted"] = false;
+    arr.append(obj);
+  }
+  QJsonObject root;
+  root["version"] = 1;
+  root["tasks"] = arr;
+  const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Indented);
+  if (device->write(data) != data.size()) {
+    if (error)
+      *error = "failed to write the exported tasks";
+    return false;
+  }
+  return true;
+}
+
+JobOptionsStoreLoadResult ReadTaskExport(QIODevice *device) {
+  JobOptionsStoreLoadResult result = ReadJobOptionsStoreJson(device);
+  for (JobOptions *jo : result.tasks) {
+    jo->uniqueId = QUuid::createUuid();
+    jo->watchFolder = false;
+    jo->hooksTrusted = false;
+  }
+  return result;
+}
+
+QString TaskRemoteName(const QString &path) {
+  if (path.startsWith(':')) {
+    return QString();
+  }
+  const qsizetype colon = path.indexOf(':');
+  if (colon <= 0) {
+    return QString();
+  }
+  const QString name = path.left(colon);
+  if (name.contains('/') || name.contains('\\')) {
+    return QString();
+  }
+#ifdef Q_OS_WIN
+  if (name.size() == 1 && name.at(0).isLetter()) {
+    return QString(); // a drive letter
+  }
+#endif
+  return name;
+}
+
+QStringList UnknownTaskRemotes(const QList<JobOptions *> &tasks,
+                               const QStringList &known) {
+  QStringList unknown;
+  for (const JobOptions *jo : tasks) {
+    for (const QString &path : {jo->source, jo->dest}) {
+      const QString name = TaskRemoteName(path);
+      if (!name.isEmpty() && !known.contains(name) &&
+          !unknown.contains(name)) {
+        unknown.append(name);
+      }
+    }
+  }
+  unknown.sort(Qt::CaseInsensitive);
+  return unknown;
+}
+
+void RenameTaskRemotes(const QList<JobOptions *> &tasks,
+                       const QHash<QString, QString> &renames) {
+  const auto renamed = [&renames](const QString &path) {
+    const QString name = TaskRemoteName(path);
+    const auto it = renames.constFind(name);
+    if (name.isEmpty() || it == renames.constEnd()) {
+      return path;
+    }
+    return it.value() + path.mid(name.size());
+  };
+  for (JobOptions *jo : tasks) {
+    jo->source = renamed(jo->source);
+    jo->dest = renamed(jo->dest);
+  }
+}
+
 namespace {
 // Keeps a copy of a task file NG could not read, next to it, before NG saves
 // over it. Starting again with the same broken file reuses the copy instead

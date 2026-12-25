@@ -11,6 +11,7 @@ private slots:
   void extractsEmptyListing();
   void extractsNestedMetadata();
   void preservesLargeSizes();
+  void aGoogleDocHasNoSize();
   void preservesUnicodeNames();
   void preservesSpecialPaths();
   void parsesModTimeVariants();

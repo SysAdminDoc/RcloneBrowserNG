@@ -1,6 +1,7 @@
 #include "mount_widget.h"
 #include "interface_polish.h"
 #include "rclone_capabilities.h"
+#include "shell_quote.h"
 #include "utils.h"
 #include "vfs_upload_state.h"
 
@@ -62,20 +63,17 @@ MountWidget::MountWidget(QProcess *process, const QString &remote,
 
   ui.copy->setIcon(
       QApplication::style()->standardIcon(QStyle::SP_FileLinkIcon));
-  UiPolish::SetCompactToolButton(ui.copy, "Copy mount command",
-                                 "Copy the rclone mount command to the clipboard.");
+  UiPolish::SetCompactToolButton(
+      ui.copy, "Copy mount command",
+      QString("Copy the rclone mount command to the clipboard, quoted for %1.")
+          .arg(ShellQuote::Name(ShellQuote::Native())));
 
   QObject::connect(ui.copy, &QToolButton::clicked, this, [=]() {
-    QStringList args;
-    args << QDir::toNativeSeparators(mProcess->program());
-    for (const auto &arg : mProcess->arguments()) {
-      if (arg.contains(' ') || arg.contains('"')) {
-        args << '"' + QString(arg).replace('"', "\\\"") + '"';
-      } else {
-        args << arg;
-      }
-    }
-    QGuiApplication::clipboard()->setText(args.join(" "));
+    QStringList command;
+    command << QDir::toNativeSeparators(mProcess->program());
+    command << mProcess->arguments();
+    QGuiApplication::clipboard()->setText(
+        ShellQuote::CommandLine(command, ShellQuote::Native()));
   });
 
   ui.cancel->setIcon(

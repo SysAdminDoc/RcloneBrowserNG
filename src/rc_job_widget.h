@@ -34,6 +34,10 @@ public:
   // went to core/command instead, which the output pane then explains.
   void setStartedJob(const RcloneRcEngine::StartedJob &job);
   bool wasSuccessful() const { return mSuccess; }
+  bool isRunning() const { return mRunning; }
+  bool wasCancelled() const { return mUserCancelled; }
+  // What the card's Close button does, for "Clear finished".
+  void dismiss() { emit closed(); }
   // Stricter than wasSuccessful(): false for a run that stopped at
   // --max-transfer, --max-duration or --error-on-no-transfer.
   bool completedFully() const { return mSuccess && mExitCode == 0; }

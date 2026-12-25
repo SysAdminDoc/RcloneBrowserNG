@@ -139,8 +139,15 @@ static unsigned int parseVersionSegment(const std::string &s) {
 }
 
 unsigned int compareVersion(const std::string &version1, const std::string &version2) {
-  auto v1 = split(version1, '.');
-  auto v2 = split(version2, '.');
+  // A release tag starts with "v". Read as a number it was 0, so the daily
+  // check called GitHub's "v2.3.0" older than 2.2.1 and never offered it.
+  const auto withoutV = [](const std::string &version) {
+    return !version.empty() && (version[0] == 'v' || version[0] == 'V')
+               ? version.substr(1)
+               : version;
+  };
+  auto v1 = split(withoutV(version1), '.');
+  auto v2 = split(withoutV(version2), '.');
   const size_t max = v1.size() > v2.size() ? v1.size() : v2.size();
   // pad the shorter version string
   if (v1.size() != max) {
@@ -378,6 +385,30 @@ void WriteSettings(QSettings *settings, QObject *widget) {
   }
 }
 
+namespace {
+
+// Takes `--password-command X` or `--password-command=X` out of `args` and
+// returns it, in the form it was written.
+QStringList takePasswordCommand(QStringList *args) {
+  QStringList taken;
+  for (qsizetype i = 0; i < args->size();) {
+    const QString &arg = args->at(i);
+    if (arg.startsWith(QLatin1String("--password-command="))) {
+      taken << arg;
+      args->removeAt(i);
+    } else if (arg == QLatin1String("--password-command") &&
+               i + 1 < args->size()) {
+      taken << arg << args->at(i + 1);
+      args->remove(i, 2);
+    } else {
+      ++i;
+    }
+  }
+  return taken;
+}
+
+} // namespace
+
 QStringList GetRcloneConf() {
   QStringList args;
 
@@ -389,6 +420,12 @@ QStringList GetRcloneConf() {
 
   if (IsRclonePasswordCommandEnabled()) {
     args << "--password-command" << passwordCommandValue();
+  } else {
+    // Some calls (listing the remotes, for one) don't pass the default
+    // options, so someone's own password command there was never used and
+    // rclone asked for the password at every start (kapitainsky#79).
+    QStringList defaults = GetDefaultRcloneOptionsList();
+    args << takePasswordCommand(&defaults);
   }
   return args;
 }
@@ -669,7 +706,13 @@ QStringList GetDefaultRcloneOptionsList() {
   auto settings = GetSettings();
   QString defaultRcloneOptions =
       settings->value("Settings/defaultRcloneOptions").toString();
-  return SplitRcloneOptions(defaultRcloneOptions);
+  QStringList options = SplitRcloneOptions(defaultRcloneOptions);
+  if (IsRclonePasswordCommandEnabled()) {
+    // The credential manager's command (from GetRcloneConf) is the one that
+    // unlocks the config. A second one later on the line would win.
+    takePasswordCommand(&options);
+  }
+  return options;
 }
 
 QStringList GetDefaultExcludeList() {

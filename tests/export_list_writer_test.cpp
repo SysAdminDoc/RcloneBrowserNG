@@ -23,6 +23,22 @@ private slots:
     QVERIFY(!output.contains("subdir"));
   }
 
+  void aGoogleDocExportsWithABlankSize() {
+    const QByteArray json =
+        R"([{"Path":"Plan.docx","Name":"Plan.docx","Size":-1,"ModTime":"2026-01-02T03:04:05.000","IsDir":false},)"
+        R"({"Path":"empty.txt","Name":"empty.txt","Size":0,"ModTime":"2026-01-02T03:04:05.000","IsDir":false}])";
+    QByteArray output;
+    QBuffer buffer(&output);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY(WriteExportListFromLsjson(&buffer, json, ExportListFormat::Csv,
+                                       &error));
+    QVERIFY2(output.contains("\"Plan.docx\",\"2026-01-02 03:04:05\",\n"),
+             output.constData());
+    QVERIFY2(output.contains("\"empty.txt\",\"2026-01-02 03:04:05\",0\n"),
+             output.constData());
+  }
+
   void textEscapesNewlines() {
     QByteArray output;
     QBuffer buffer(&output);

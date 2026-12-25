@@ -28,7 +28,16 @@ public:
   ~JobWidget() override;
 
   void showDetails();
+  // Appends every line rclone prints to path, which rclone would have
+  // written itself with --log-file. Call before the process starts.
+  void setLogFile(const QString &path);
   bool wasSuccessful() const { return mSuccess; }
+  bool isRunning() const { return mRunning; }
+  bool wasCancelled() const { return mUserCancelled; }
+  // What the card's own Retry and Close buttons do, for the Jobs tab's
+  // "Retry failed" and "Clear finished".
+  void requestRetry() { emit retryRequested(); }
+  void dismiss() { emit closed(); }
   // Stricter than wasSuccessful(): a run stopped at --max-transfer or
   // --max-duration is a success but is NOT a complete copy, so nothing
   // destructive and nothing that assumes completeness may use the
@@ -80,8 +89,11 @@ private:
   int mExitCode = 0;
   QStringList mTransferDetail;
   QHash<QString, QLabel *> mActive;
+  // Rows whose file finished, kept for the next file until the job ends.
+  QList<QLabel *> mIdleRows;
   QLabel *mOverflowLabel = nullptr;
   SparklineWidget *mSparkline = nullptr;
+  QFile *mLogFile = nullptr;
 
   void setProgressOverflow(int hiddenCount);
   void clearFileProgress();

@@ -123,6 +123,19 @@ if(BUILD_TESTING)
   target_link_libraries(selection_arguments_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME selection_arguments_test COMMAND selection_arguments_test)
 
+  add_executable(shell_quote_test
+    tests/shell_quote_test.cpp
+    src/shell_quote.cpp
+  )
+  target_include_directories(shell_quote_test PRIVATE src)
+  target_link_libraries(shell_quote_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME shell_quote_test COMMAND shell_quote_test)
+
+  add_executable(instance_message_test tests/instance_message_test.cpp)
+  target_include_directories(instance_message_test PRIVATE src)
+  target_link_libraries(instance_message_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME instance_message_test COMMAND instance_message_test)
+
   add_executable(exit_code_test
     tests/exit_code_test.cpp
     src/rclone_exit_code.cpp
@@ -345,6 +358,7 @@ if(BUILD_TESTING)
   add_executable(rc_job_widget_test
     tests/rc_job_widget_test.cpp
     src/rc_job_widget.cpp
+    src/shell_quote.cpp
     src/job_widget.ui
     src/adaptive_bandwidth.cpp
     src/adaptive_bandwidth_driver.cpp
@@ -566,6 +580,7 @@ if(BUILD_TESTING)
     tests/preferences_layout_test.cpp
     src/preferences_dialog.cpp
     src/app_log.cpp
+    src/filter_pattern.cpp
     src/rclone_capabilities.cpp
     src/preferences_dialog.ui
     src/interface_polish.cpp
@@ -630,7 +645,9 @@ if(BUILD_TESTING)
     src/progress_dialog.cpp
     src/job_widget.cpp
     src/mount_widget.cpp
+    src/shell_quote.cpp
     src/stream_widget.cpp
+    src/queue_finished_action.cpp
     src/preferences_dialog.cpp
     src/icon_cache.cpp
     src/job_history.cpp
@@ -666,10 +683,29 @@ if(BUILD_TESTING)
   if(APPLE)
     list(APPEND ACCESSIBILITY_SMOKE_SOURCES src/osx_helper.mm)
   endif()
+  # The app's sources compiled once for the four targets below, which used to
+  # compile every one of them again each. The resources stay with the targets
+  # that run AUTORCC.
+  set(RB_UI_OBJECT_SOURCES ${ACCESSIBILITY_SMOKE_SOURCES})
+  list(REMOVE_ITEM RB_UI_OBJECT_SOURCES src/resources.qrc)
+  add_library(rb_ui_objects OBJECT ${RB_UI_OBJECT_SOURCES})
+  set_target_properties(rb_ui_objects PROPERTIES AUTOUIC ON
+    AUTOGEN_BUILD_DIR ${CMAKE_CURRENT_BINARY_DIR}/rb_ui_objects_autogen)
+  get_property(RB_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(RB_MULTI_CONFIG)
+    set(RB_UI_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/rb_ui_objects_autogen/include_$<CONFIG>)
+  else()
+    set(RB_UI_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/rb_ui_objects_autogen/include)
+  endif()
+  # The ui_*.h headers the app's own headers include come from here.
+  target_include_directories(rb_ui_objects PUBLIC src INTERFACE ${RB_UI_HEADERS})
+  target_compile_definitions(rb_ui_objects PUBLIC RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
+  target_link_libraries(rb_ui_objects PUBLIC Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
+
   add_executable(accessibility_smoke_test
     tests/accessibility_smoke_test.cpp
-    ${ACCESSIBILITY_SMOKE_SOURCES}
   )
+  target_link_libraries(accessibility_smoke_test rb_ui_objects)
   set_target_properties(accessibility_smoke_test PROPERTIES AUTOUIC ON)
   target_include_directories(accessibility_smoke_test PRIVATE src)
   target_compile_definitions(accessibility_smoke_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
@@ -688,8 +724,9 @@ if(BUILD_TESTING)
   # screenshots. A tool, so it has no add_test.
   add_executable(ui_gallery
     tests/ui_gallery.cpp
-    ${ACCESSIBILITY_SMOKE_SOURCES}
+    src/resources.qrc
   )
+  target_link_libraries(ui_gallery rb_ui_objects)
   # AUTORCC so the remote icons in resources.qrc show up in the captures
   set_target_properties(ui_gallery PROPERTIES AUTOUIC ON AUTORCC ON)
   target_include_directories(ui_gallery PRIVATE src tests)
@@ -703,8 +740,8 @@ if(BUILD_TESTING)
 
   add_executable(layout_regression_test
     tests/layout_regression_test.cpp
-    ${ACCESSIBILITY_SMOKE_SOURCES}
   )
+  target_link_libraries(layout_regression_test rb_ui_objects)
   set_target_properties(layout_regression_test PROPERTIES AUTOUIC ON)
   target_include_directories(layout_regression_test PRIVATE src tests)
   target_compile_definitions(layout_regression_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
@@ -718,11 +755,14 @@ if(BUILD_TESTING)
   add_test(NAME layout_regression_test COMMAND layout_regression_test)
   set_tests_properties(layout_regression_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  # The progress window's Cancel test runs it from the same folder.
+  add_dependencies(layout_regression_test sleepy_stub)
 
   add_executable(remotes_list_test
     tests/remotes_list_test.cpp
-    ${ACCESSIBILITY_SMOKE_SOURCES}
+    src/resources.qrc
   )
+  target_link_libraries(remotes_list_test rb_ui_objects)
   # AUTORCC so the remote icons in resources.qrc exist under test
   set_target_properties(remotes_list_test PROPERTIES AUTOUIC ON AUTORCC ON)
   target_include_directories(remotes_list_test PRIVATE src tests)

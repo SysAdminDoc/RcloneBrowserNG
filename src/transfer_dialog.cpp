@@ -9,6 +9,7 @@
 #include "interface_polish.h"
 #include "rclone_capabilities.h"
 #include "remote_daemon.h"
+#include "selection_arguments.h"
 #include "utils.h"
 #include "vss_snapshot.h"
 
@@ -332,6 +333,19 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     quickLayout->addWidget(btn);
   }
   quickLayout->addStretch();
+  // Shown while a line is wrapped in quotes (kapitainsky#179).
+  mRemoveQuotes = new QPushButton("Remove quotes", excludeQuickBar);
+  mRemoveQuotes->setObjectName("removeExcludeQuotes");
+  mRemoveQuotes->setMaximumHeight(24);
+  mRemoveQuotes->setToolTip(
+      "Take the quotes off quoted lines. rclone gets these patterns without "
+      "a shell, so quotes would be matched as part of the name.");
+  mRemoveQuotes->setVisible(false);
+  QObject::connect(mRemoveQuotes, &QPushButton::clicked, this, [this]() {
+    ui.textExclude->setPlainText(
+        FilterPattern::WithoutQuotes(ui.textExclude->toPlainText()));
+  });
+  quickLayout->addWidget(mRemoveQuotes);
   mExcludeExplanation = new QLabel(this);
   mExcludeExplanation->setObjectName("excludeExplanation");
   mExcludeExplanation->setWordWrap(true);
@@ -683,6 +697,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
 
   QPushButton *saveTask = ui.buttonBox->addButton(
       "Save Task", QDialogButtonBox::ButtonRole::ActionRole);
+  mSaveTask = saveTask;
   saveTask->setToolTip("Save these settings as a reusable task.");
   saveTask->setAccessibleName("Save transfer as task");
   if (auto restore = ui.buttonBox->button(QDialogButtonBox::RestoreDefaults)) {
@@ -874,9 +889,15 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                    &QDialog::reject);
 
   QObject::connect(ui.buttonSourceFile, &QToolButton::clicked, this, [=]() {
-    QString file = QFileDialog::getOpenFileName(this, "Choose file to upload");
-    if (!file.isEmpty()) {
-      ui.textSource->setText(QDir::toNativeSeparators(file));
+    const QStringList files =
+        QFileDialog::getOpenFileNames(this, "Choose files to upload");
+    if (files.size() == 1) {
+      clearSourceSelection();
+      ui.textSource->setText(QDir::toNativeSeparators(files.first()));
+    } else if (files.size() > 1 && !setSourceSelection(files)) {
+      return;
+    }
+    if (!files.isEmpty()) {
       ui.textDest->setText(remote + ":" + path.path());
     }
   });
@@ -891,9 +912,12 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     if (!folder.isEmpty()) {
       // store new folder in lastUsedSourceFolder
       settings->setValue("Settings/lastUsedSourceFolder", folder);
+      clearSourceSelection();
       ui.textSource->setText(QDir::toNativeSeparators(folder));
-      ui.textDest->setText(remote + ":" +
-                           path.filePath(QFileInfo(folder).fileName()));
+      if (!mIsEditMode) {
+        ui.textDest->setText(remote + ":" +
+                             path.filePath(QFileInfo(folder).fileName()));
+      }
     }
   });
 
@@ -903,6 +927,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
         (settings->value("Settings/defaultUploadDir").toString());
     // store default folder in lastUsedSourceFolder
     settings->setValue("Settings/lastUsedSourceFolder", default_folder);
+    clearSourceSelection();
     ui.textSource->setText(QDir::toNativeSeparators(default_folder));
     if (!default_folder.isEmpty()) {
       ui.textDest->setText(remote + ":" +
@@ -922,7 +947,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
     if (!folder.isEmpty()) {
       // store new folder in lastUsedDestFolder
       settings->setValue("Settings/lastUsedDestFolder", folder);
-      if (isFolder) {
+      if (isFolder && !mIsEditMode) {
         ui.textDest->setText(
             QDir::toNativeSeparators(folder + "/" + path.dirName()));
       } else {
@@ -998,21 +1023,20 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
   ui.textDescription->clear();
 
   if (mIsEditMode && mJobOptions != nullptr) {
-    // it's not really valid for only one of these things to be true.
-    // when operating on an existing instance i.e. a saved task,
-    // changing the dest or src seems to have problems so we
-    // will not allow it.  simple enough, and better, to make a
-    // new task for different pairings anyway.  that will make
-    // a lot more sense when/if scheduling and history are added...
+    // Both paths can be typed over, remote name included, and the folder
+    // button on the local side picks that side only. The task keeps its id,
+    // and its schedule runs it by name, so the schedule, the folder watch
+    // and the history stay with it (kapitainsky#87, #143). The file and
+    // default buttons are hidden: they build the other side from the
+    // remote and folder a new transfer starts from, which an edit doesn't
+    // have.
     ui.buttonSourceFile->setVisible(false);
-    ui.buttonSourceFolder->setVisible(false);
     ui.buttonDefaultSource->setVisible(false);
-
-    ui.buttonDest->setVisible(false);
     ui.buttonDefaultDest->setVisible(false);
-
-    ui.textDest->setDisabled(true);
-    ui.textSource->setDisabled(true);
+    if (RemoteDaemon::IsEnabled()) {
+      ui.buttonSourceFolder->setVisible(false);
+      ui.buttonDest->setVisible(false);
+    }
     putJobOptions();
     // A task saved before rclone 1.76.0 can hold a time it now refuses.
     checkBandwidth(false);
@@ -1108,6 +1132,70 @@ void TransferDialog::setSource(const QString &path) {
   ui.textSource->setText(QDir::toNativeSeparators(path));
 }
 
+bool TransferDialog::setSourceSelection(const QStringList &localPaths) {
+  QString parent;
+  QVector<SelectionArguments::SelectionEntry> entries;
+  if (!SelectionArguments::SplitLocalSelection(localPaths, &parent,
+                                               &entries)) {
+    showValidation(ui.textSource,
+                   "Pick files and folders from one folder to upload them "
+                   "together.");
+    return false;
+  }
+  const SelectionArguments::FilterRules rules =
+      SelectionArguments::BuildSelectionFilter(entries);
+  if (!rules.valid) {
+    showValidation(ui.textSource, rules.error);
+    return false;
+  }
+  mSelectionArguments = rules.arguments;
+  ui.textSource->setText(QDir::toNativeSeparators(parent));
+  ui.textSource->setReadOnly(true);
+
+  QStringList names;
+  for (const auto &entry : entries) {
+    names << (entry.isDirectory ? entry.name + "/" : entry.name);
+  }
+  if (!mSelectionLabel) {
+    mSelectionLabel = new QLabel(ui.pathGroup);
+    mSelectionLabel->setObjectName("sourceSelection");
+    mSelectionLabel->setWordWrap(true);
+    mSelectionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    UiPolish::SetMuted(mSelectionLabel);
+    ui.gridLayout_3->addWidget(mSelectionLabel, ui.gridLayout_3->rowCount(), 0,
+                               1, ui.gridLayout_3->columnCount());
+  }
+  mSelectionLabel->setText(
+      QString("%1 items from this folder: %2. Choose a folder to upload a "
+              "whole folder instead.")
+          .arg(entries.size())
+          .arg(names.join(", ")));
+  mSelectionLabel->setToolTip(names.join('\n'));
+  mSelectionLabel->show();
+  // A saved task would hold the folder without the picked items.
+  if (mSaveTask) {
+    mSaveTask->setEnabled(false);
+    mSaveTask->setToolTip("A task saves a whole folder. Choose a folder to "
+                          "save this as a task.");
+  }
+  return true;
+}
+
+void TransferDialog::clearSourceSelection() {
+  if (mSelectionArguments.isEmpty()) {
+    return;
+  }
+  mSelectionArguments.clear();
+  ui.textSource->setReadOnly(false);
+  if (mSelectionLabel) {
+    mSelectionLabel->hide();
+  }
+  if (mSaveTask) {
+    mSaveTask->setEnabled(true);
+    mSaveTask->setToolTip("Save these settings as a reusable task.");
+  }
+}
+
 bool TransferDialog::wouldDeleteAtDestination() const {
   // rclone sync removes destination files the source no longer has, and
   // --delete-excluded removes whatever a filter skipped. Everything else
@@ -1141,11 +1229,17 @@ void TransferDialog::acceptWithDeletionPreview() {
                                  : SyncPreview::Command::Sync;
   // rclone also reads options from its environment and from global.
   // options in a path. A remote rclone's environment isn't known here.
+  // Files picked from one folder: the preview reads the same filter.
+  const auto withSelection = [this](const QStringList &arguments) {
+    return mSelectionArguments.isEmpty() || arguments.isEmpty()
+               ? arguments
+               : arguments.mid(0, 1) + mSelectionArguments + arguments.mid(1);
+  };
   const QStringList planned = SyncPreview::EffectiveArguments(
-      getJobOptions()->getOptions(),
+      withSelection(getJobOptions()->getOptions()),
       remoteDaemon ? QProcessEnvironment()
                    : QProcessEnvironment::systemEnvironment());
-  QStringList command = getJobOptions()->getPreviewOptions();
+  QStringList command = withSelection(getJobOptions()->getPreviewOptions());
   if (!command.contains("--use-json-log")) {
     command << "--use-json-log";
   }
@@ -1486,8 +1580,11 @@ void TransferDialog::refreshExcludeExplanation() {
     return;
   }
 
-  const QStringList lines =
-      FilterPattern::DescribeAll(ui.textExclude->toPlainText());
+  const QString patterns = ui.textExclude->toPlainText();
+  if (mRemoveQuotes) {
+    mRemoveQuotes->setVisible(FilterPattern::AnyQuoted(patterns));
+  }
+  const QStringList lines = FilterPattern::DescribeAll(patterns);
   const bool deleting = ui.checkDeleteExcluded->isChecked();
 
   if (lines.isEmpty()) {

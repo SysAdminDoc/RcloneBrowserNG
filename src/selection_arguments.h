@@ -31,4 +31,10 @@ QString EscapeFilterPattern(const QString &name);
 // directory, and a closing `--filter "- *"` so nothing else is transferred.
 FilterRules BuildSelectionFilter(const QVector<SelectionEntry> &entries);
 
+// Files and folders picked together on this computer, for one upload
+// (kapitainsky#42): the folder they share and an entry for each. False when
+// they don't all sit in the same folder.
+bool SplitLocalSelection(const QStringList &paths, QString *parentFolder,
+                         QVector<SelectionEntry> *entries);
+
 } // namespace SelectionArguments
