@@ -16,6 +16,7 @@
 #include "preferences_dialog.h"
 #include "rc_job_widget.h"
 #include "rclone_rc_engine.h"
+#include "shared_bandwidth.h"
 #include "app_log.h"
 #include "rclone_exit_code.h"
 #include "rclone_installer.h"
@@ -1623,7 +1624,8 @@ MainWindow::MainWindow(bool initializeRuntime)
     QStringList cmd;
     cmd << QDir::toNativeSeparators(GetRclone());
     cmd << GetRcloneConf();
-    cmd << jo->getOptions();
+    // Run outside the app, so the status bar Limit is its own flag.
+    cmd << jo->getCommandLineOptions();
     QGuiApplication::clipboard()->setText(
         ShellQuote::CommandLine(cmd, ShellQuote::Native()));
   });
@@ -1664,7 +1666,7 @@ MainWindow::MainWindow(bool initializeRuntime)
         QStringList cmd;
         cmd << QDir::toNativeSeparators(GetRclone());
         cmd << GetRcloneConf();
-        cmd << jo->getOptions();
+        cmd << jo->getCommandLineOptions();
 
 #ifdef Q_OS_WIN
         QString filter = "PowerShell (*.ps1);;Batch (*.bat);;All (*)";
@@ -2130,9 +2132,9 @@ MainWindow::MainWindow(bool initializeRuntime)
   mBandwidthLimit->setMaximumWidth(90);
   mBandwidthLimit->setPlaceholderText("off");
   static const QString kLimitTip =
-      QStringLiteral("Global bandwidth limit (e.g. 10M, 1G, or off). Applied "
-                     "to new transfers when the per-job bandwidth field is "
-                     "empty.");
+      QStringLiteral("Bandwidth limit shared by every transfer without a "
+                     "limit of its own (e.g. 10M, 1G, or off). A change "
+                     "applies to running transfers too.");
   mBandwidthLimit->setToolTip(kLimitTip);
   mBandwidthLimit->setAccessibleName("Global bandwidth limit");
   // rclone 1.76.0 refuses a malformed limit when each job starts, so one is
@@ -2178,13 +2180,15 @@ MainWindow::MainWindow(bool initializeRuntime)
                      auto settings = GetSettings();
                      settings->setValue("Settings/globalBandwidthLimit",
                                         mBandwidthLimit->text().trimmed());
+                     sharedBandwidth()->setLimit(
+                         mBandwidthLimit->text().trimmed());
                    });
   auto *snailBtn = new QToolButton(this);
   snailBtn->setCheckable(true);
   snailBtn->setText("Slow");
   snailBtn->setToolTip(
-      "Snail mode: toggle between full speed and 128K throttle for all "
-      "new transfers. Click again to restore full speed.");
+      "Snail mode: toggle between full speed and a 128K limit shared by "
+      "all transfers. Click again to restore full speed.");
   snailBtn->setAccessibleName("Snail mode bandwidth throttle");
   QObject::connect(snailBtn, &QToolButton::toggled, this,
                    [this, snailBtn](bool checked) {
@@ -2198,6 +2202,8 @@ MainWindow::MainWindow(bool initializeRuntime)
                      auto settings = GetSettings();
                      settings->setValue("Settings/globalBandwidthLimit",
                                         mBandwidthLimit->text().trimmed());
+                     sharedBandwidth()->setLimit(
+                         mBandwidthLimit->text().trimmed());
                    });
 
   ui.statusBar->addPermanentWidget(bwLabel);
@@ -3317,8 +3323,19 @@ RcloneRcEngine *MainWindow::rcEngine() {
   if (!mRcEngine) {
     mRcEngine = new RcloneRcEngine(this);
     applyRemoteDaemonSettings();
+    sharedBandwidth()->setEngine(mRcEngine);
   }
   return mRcEngine;
+}
+
+SharedBandwidth *MainWindow::sharedBandwidth() {
+  if (!mSharedBandwidth) {
+    mSharedBandwidth = new SharedBandwidth(this);
+    mSharedBandwidth->setActive(JobOptions::IsGlobalLimitShared());
+    mSharedBandwidth->setLimit(
+        GetSettings()->value("Settings/globalBandwidthLimit").toString());
+  }
+  return mSharedBandwidth;
 }
 
 void MainWindow::applyRemoteDaemonSettings() {
@@ -3333,6 +3350,9 @@ void MainWindow::applyRemoteDaemonSettings() {
 
 void MainWindow::updateRemoteDaemonMode(bool closeBrowserTabs) {
   const bool remote = RemoteDaemon::IsEnabled();
+  // A remote rclone's jobs take the Limit as their own flag, as before.
+  JobOptions::SetGlobalLimitShared(!remote);
+  sharedBandwidth()->setActive(!remote);
   ui.config->setEnabled(!remote);
   ui.newRemote->setEnabled(!remote);
   ui.config->setToolTip(remote ? RemoteDaemon::LocalOnlyReason()
@@ -4971,8 +4991,11 @@ void MainWindow::addRcJobWidget(RcJobWidget *widget,
   line->setFrameShape(QFrame::HLine);
   line->setFrameShadow(QFrame::Sunken);
 
+  // Its job shares the daemon's part of the status bar Limit.
+  sharedBandwidth()->daemonJobStarted(widget);
   QObject::connect(widget, &RcJobWidget::finished, this,
                    [=](const QString &info) {
+                     sharedBandwidth()->daemonJobFinished(widget);
                      if (mNotifyFinishedTransfers) {
                        qApp->alert(this);
                        QApplication::beep();
@@ -5251,7 +5274,13 @@ void MainWindow::startTransferProcess(
   // The card writes the log file, so rclone keeps printing to the card.
   QStringList runArgs = args;
   const QString logFile = JobStats::TakeLogFile(runArgs);
-  QStringList processArgs = GetRcloneConf() + runArgs;
+  // Its share of the status bar Limit, moved while it runs. A dry run moves
+  // no file data, so it takes no share.
+  const QStringList shareArgs =
+      RcSyncRequest::IsDryRun(runArgs)
+          ? QStringList()
+          : sharedBandwidth()->joinProcess(transfer, runArgs);
+  QStringList processArgs = GetRcloneConf() + shareArgs + runArgs;
 
   AppLog::Write(AppLog::Level::Info, "job",
                 QString("started: %1 (%2 -> %3)").arg(message, source, dest));

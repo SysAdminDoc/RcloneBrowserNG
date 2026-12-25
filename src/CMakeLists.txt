@@ -92,6 +92,7 @@ set(SOURCE
   bwlimit_timetable.cpp
   job_stats.cpp
   rc_sync_request.cpp
+  shared_bandwidth.cpp
   lsjson_parser.cpp
   rclone_exit_code.cpp
   rclone_installer.cpp
@@ -155,6 +156,7 @@ set(OTHER
   mount_health.h
   mount_options.h
   rclone_rc_engine.h
+  shared_bandwidth.h
   rclone_capabilities.h
   rc_delete_batch.h
   rc_job_result.h

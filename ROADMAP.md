@@ -370,13 +370,6 @@ Added 2026-12-25 from a read of every open issue and pull request on the classic
 
 ### P2
 
-- [ ] P2 — Share the status bar Limit across all running transfers
-  Why: the Limit is handed to each job separately, so three uploads at a limit of 5M use 15M.
-  Evidence (Verified): kapitainsky#116 ("Global upload limit"). `GetGlobalBandwidthLimit()` is added to each job's own arguments (`src/job_options.cpp:341-346`). Goes with the existing P2 "Keep live progress for a job with its own speed limit".
-  Touches: `src/job_options.cpp`, `src/rc_sync_request.cpp`, `src/rclone_rc_engine.{h,cpp}`, `src/main_window.cpp`, `tests/rc_route_test.cpp`
-  Acceptance: with the Limit at 1M and no per-task limit, three local copies running together move 1 MiB/s in total, within 10 percent over 30 seconds. Changing the Limit applies to the running ones within 5 seconds. A task with its own limit keeps it.
-  Complexity: M
-
 - [ ] P2 — Delete only the selected Google Drive duplicate
   Why: two files can share a name on Google Drive, and deleting one row removes both while the other row stays on screen.
   Evidence (Code reading): kapitainsky#238 ("Duplicates on Google Drive are silently both deleted"). The app warns first, then deletes by path, and the object ID rclone lists isn't kept.

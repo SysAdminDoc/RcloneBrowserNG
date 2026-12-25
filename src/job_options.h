@@ -96,6 +96,14 @@ public:
     return "JobOptions"; // this->staticQtMetaObject.myName();
   }
   QStringList getOptions() const;
+  // In the app the status bar Limit is one limit shared by every running
+  // transfer (SharedBandwidth), so getOptions() leaves it out while this is
+  // on. A scheduled run started by the system is one rclone, and keeps it.
+  static void SetGlobalLimitShared(bool shared);
+  static bool IsGlobalLimitShared();
+  // getOptions() with the status bar Limit in it whatever the switch says,
+  // for a command that runs outside the app (Copy Command, script export).
+  QStringList getCommandLineOptions() const;
   // getOptions() for a preview: a dry run with no --max-delete. rclone counts
   // a dry run's deletes against the cap, so a capped preview stops partway
   // and lists only some of what the sync would do.
@@ -142,6 +150,9 @@ public:
    * based on the version for reading in the new field(s)
    */
   static const qint32 classVersion;
+
+private:
+  QStringList buildOptions(bool withGlobalLimit) const;
 };
 
 class JobOptionsListWidgetItem : public QListWidgetItem {

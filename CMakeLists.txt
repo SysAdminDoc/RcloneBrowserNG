@@ -359,6 +359,8 @@ if(BUILD_TESTING)
     tests/rc_route_test.cpp
     src/rclone_exit_code.cpp
     src/rclone_rc_engine.cpp
+    src/shared_bandwidth.cpp
+    src/bwlimit_timetable.cpp
     src/rc_certificate.cpp
     src/rc_sync_request.cpp
     src/rclone_number.cpp
@@ -678,6 +680,7 @@ if(BUILD_TESTING)
     src/mount_health.cpp
     src/mount_options.cpp
     src/rclone_rc_engine.cpp
+    src/shared_bandwidth.cpp
     src/rc_certificate.cpp
     src/app_log.cpp
     src/filter_pattern.cpp

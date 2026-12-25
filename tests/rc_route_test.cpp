@@ -2,6 +2,7 @@
 #include "test_app_data.h"
 #include "rclone_exit_code.h"
 #include "rclone_rc_engine.h"
+#include "shared_bandwidth.h"
 #include "test_rclone.h"
 #include "utils.h"
 
@@ -11,6 +12,10 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QTcpServer>
@@ -1059,6 +1064,154 @@ private slots:
                             cleared = true;
                           });
     QVERIFY(QTest::qWaitFor([&]() { return cleared; }, 30000));
+  }
+
+  // core/bwlimit takes one rate, so a timetable Limit is read the way
+  // rclone's LimitAt reads it and each side of a pair is split on its own.
+  void theStatusBarLimitIsSplitAndReadFromItsTimetable() {
+    QCOMPARE(SharedBandwidth::Share("1M", 3), QString("349525B"));
+    QCOMPARE(SharedBandwidth::Share("10M:1M", 2),
+             QString("5242880B:524288B"));
+    QCOMPARE(SharedBandwidth::Share("off:1M", 2), QString("off:524288B"));
+    QCOMPARE(SharedBandwidth::Share("off", 4), QString("off"));
+    // rclone reads a zero limit as none.
+    QCOMPARE(SharedBandwidth::Share("0", 2), QString("off"));
+
+    // 2026-12-25 is a Friday.
+    const QDateTime friday(QDate(2026, 12, 25), QTime(10, 30));
+    const QString daily = "08:00,512k 12:00,10M";
+    QCOMPARE(SharedBandwidth::RateAt(daily, friday), QString("512k"));
+    // Before the day's first entry, the day before's last one holds.
+    QCOMPARE(SharedBandwidth::RateAt(daily, friday.addSecs(-3 * 3600)),
+             QString("10M"));
+    QCOMPARE(SharedBandwidth::RateAt("Mon-00:00,1M Fri-09:00,2M:off", friday),
+             QString("2M:off"));
+    // Nothing yet this week, so last week's last entry holds.
+    QCOMPARE(SharedBandwidth::RateAt("Sat-09:00,3M Fri-11:00,1M", friday),
+             QString("3M"));
+    QCOMPARE(SharedBandwidth::RateAt("1M:512k", friday), QString("1M:512k"));
+    QCOMPARE(SharedBandwidth::RateAt(QString(), friday), QString("off"));
+    // rclone 1.76 refuses a time without its colon, and runs leave it out.
+    QCOMPARE(SharedBandwidth::RateAt("0800,1M", friday), QString("off"));
+
+    QVERIFY(SharedBandwidth::HasOwnLimit({"copy", "--bwlimit=1M", "a", "b"}));
+    QVERIFY(!SharedBandwidth::HasOwnLimit(
+        {"copy", "--bwlimit-file", "1M", "a", "b"}));
+  }
+
+  // Classic tracker 116: three uploads at a Limit of 5M moved 15M. The
+  // daemon's jobs share its bucket and an own-process job gets an even
+  // share, and both move while they run when a job starts or ends or the
+  // Limit changes.
+  void theStatusBarLimitIsSharedLiveByTheDaemonAndItsOwnProcesses() {
+    RcloneRcEngine engine;
+    SharedBandwidth shared;
+    shared.setActive(true);
+    shared.setLimit("1M");
+    shared.setEngine(&engine);
+    QCOMPARE(engine.sharedLimit(), QString("1048576B"));
+
+    const auto daemonRate = [&]() {
+      double rate = -1;
+      bool got = false;
+      engine.bandwidthLimit(QString(), this,
+                            [&](const QJsonObject &response, const QString &) {
+                              rate = response.value("bytesPerSecond").toDouble(-1);
+                              got = true;
+                            });
+      QTest::qWaitFor([&]() { return got; }, 10000);
+      return rate;
+    };
+    bool up = false;
+    engine.ensureStartedAsync(this, [&](bool ok, const QString &error) {
+      QVERIFY2(ok, qPrintable(error));
+      up = true;
+    });
+    QVERIFY(QTest::qWaitFor([&]() { return up; }, 60000));
+    // The daemon starts with it, before any job is posted.
+    QCOMPARE(daemonRate(), 1048576.0);
+
+    // A copy as its own rclone, of a file big enough to outlast the test.
+    const QString source = QDir(mDir.path()).filePath("shared-src");
+    QDir().mkpath(source);
+    QFile big(source + "/big.bin");
+    QVERIFY(big.open(QIODevice::WriteOnly));
+    QVERIFY(big.resize(64 * 1024 * 1024));
+    big.close();
+    const QStringList args{"copy", source,
+                           QDir(mDir.path()).filePath("shared-dst")};
+    QProcess copy;
+    const QStringList flags = shared.joinProcess(&copy, args);
+    QVERIFY2(flags.contains("--rc"), qPrintable(flags.join(' ')));
+    // Alone, it starts with the whole Limit, and the daemon keeps its part.
+    QCOMPARE(flags.value(flags.indexOf("--bwlimit") + 1), QString("1048576B"));
+    QCOMPARE(engine.sharedLimit(), QString("524288B"));
+    copy.start(mRclone, GetRcloneConf() + flags + args);
+    QVERIFY(copy.waitForStarted(10000));
+    const auto stopCopy = qScopeGuard([&copy]() {
+      copy.kill();
+      copy.waitForFinished(5000);
+    });
+
+    const QString address = flags.value(flags.indexOf("--rc-addr") + 1);
+    const QProcessEnvironment env = copy.processEnvironment();
+    QNetworkAccessManager network;
+    const auto processRate = [&]() {
+      QNetworkRequest request(
+          QUrl(QString("http://%1/core/bwlimit").arg(address)));
+      request.setHeader(QNetworkRequest::ContentTypeHeader,
+                        "application/json");
+      request.setRawHeader(
+          "Authorization",
+          "Basic " + (env.value("RCLONE_RC_USER") + ":" +
+                      env.value("RCLONE_RC_PASS"))
+                         .toUtf8()
+                         .toBase64());
+      QNetworkReply *reply = network.post(request, QByteArray("{}"));
+      QTest::qWaitFor([reply]() { return reply->isFinished(); }, 5000);
+      const double rate =
+          reply->error() == QNetworkReply::NoError
+              ? QJsonDocument::fromJson(reply->readAll())
+                    .object()
+                    .value("bytesPerSecond")
+                    .toDouble(-1)
+              : -1;
+      reply->deleteLater();
+      return rate;
+    };
+    QVERIFY2(QTest::qWaitFor([&]() { return processRate() == 1048576.0; },
+                             10000),
+             "the own-process job didn't start with its share");
+
+    // A job starts on the daemon: two ways now, moved on the running copy.
+    QObject card;
+    shared.daemonJobStarted(&card);
+    QVERIFY2(QTest::qWaitFor([&]() { return processRate() == 524288.0; },
+                             5000),
+             "the running copy kept the whole Limit");
+    QCOMPARE(daemonRate(), 524288.0);
+
+    // A new Limit reaches both within seconds.
+    shared.setLimit("2M");
+    QVERIFY(QTest::qWaitFor([&]() { return processRate() == 1048576.0; },
+                            5000));
+    QCOMPARE(daemonRate(), 1048576.0);
+
+    // The daemon's job ends, then the copy: each time the rest gets more.
+    shared.daemonJobFinished(&card);
+    QVERIFY(QTest::qWaitFor([&]() { return processRate() == 2097152.0; },
+                            5000));
+    copy.kill();
+    QVERIFY(copy.waitForFinished(10000));
+    QVERIFY(QTest::qWaitFor([&]() { return shared.processCount() == 0; },
+                            5000));
+    QCOMPARE(engine.sharedLimit(), QString("2097152B"));
+    QCOMPARE(daemonRate(), 2097152.0);
+
+    // A job with its own limit is left alone.
+    QProcess own;
+    QVERIFY(shared.joinProcess(&own, {"copy", "--bwlimit", "64k", "a", "b"})
+                .isEmpty());
   }
 
   // Deleting is not a sync operation at all, and there is no sync/delete.

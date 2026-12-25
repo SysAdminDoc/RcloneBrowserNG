@@ -18,6 +18,7 @@
 class JobWidget;
 class RcJobWidget;
 class RcloneRcEngine;
+class SharedBandwidth;
 class RemoteWidget;
 class StreamWidget;
 class VssSession;
@@ -118,6 +119,7 @@ private:
   QMenu *mWatchMenu = nullptr;
   JobWidget *mLastFinished = nullptr;
   RcloneRcEngine *mRcEngine = nullptr;
+  SharedBandwidth *mSharedBandwidth = nullptr;
 
   bool mAlwaysShowInTray;
   bool mCloseToTray;
@@ -219,6 +221,8 @@ private:
   // The engine, made on first use and pointed at the remote rclone when one
   // is set in Preferences.
   RcloneRcEngine *rcEngine();
+  // Shares the status bar Limit across every running transfer.
+  SharedBandwidth *sharedBandwidth();
   void applyRemoteDaemonSettings();
   // Puts the window in or out of remote rclone mode: the config buttons and
   // the browser tabs belong to whichever rclone was in use before.

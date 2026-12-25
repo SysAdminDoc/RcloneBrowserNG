@@ -265,6 +265,12 @@ void RcloneRcEngine::spawnDaemon() {
   args << "rcd" << GetRcloneConf() << "--rc-addr"
        << QString("localhost:%1").arg(port) << "--rc-job-expire-duration"
        << "1h";
+  // The shared Limit holds from the first job on (SharedBandwidth).
+  if (!mSharedLimit.isEmpty()) {
+    args << "--bwlimit" << mSharedLimit;
+  }
+  mAppliedSharedLimit = mSharedLimit;
+  mSharedLimitStale = false;
   UseRclonePassword(mProcess);
   UseRcCredentials(mProcess, mUser, mPass);
 
@@ -394,6 +400,11 @@ void RcloneRcEngine::finishStart(bool ok, const QString &error) {
     return;
   }
   mStarting = false;
+  // The Limit changed while the daemon was coming up.
+  if (ok && !isRemote() &&
+      (mSharedLimit != mAppliedSharedLimit || mSharedLimitStale)) {
+    applySharedLimit();
+  }
   QVector<StartCallback> waiting;
   waiting.swap(mPendingStarts);
 
@@ -972,6 +983,44 @@ void RcloneRcEngine::bandwidthLimit(const QString &rate, QObject *context,
     payload.insert("rate", rate);
   }
   postAsync("core/bwlimit", payload, context, callback);
+}
+
+void RcloneRcEngine::setSharedLimit(const QString &rate) {
+  const QString trimmed = rate.trimmed();
+  mSharedLimit = trimmed.compare(QLatin1String("off"), Qt::CaseInsensitive) == 0
+                     ? QString()
+                     : trimmed;
+  // A daemon that isn't running takes it on its command line, and one
+  // that's starting gets it when the start ends.
+  if (isRemote() || mStarting || !mProcess ||
+      mProcess->state() != QProcess::Running ||
+      (mSharedLimit == mAppliedSharedLimit && !mSharedLimitStale)) {
+    return;
+  }
+  applySharedLimit();
+}
+
+void RcloneRcEngine::applySharedLimit() {
+  const QString rate = mSharedLimit;
+  const int generation = mCapabilityGeneration;
+  mAppliedSharedLimit = rate;
+  mSharedLimitStale = false;
+  QJsonObject payload;
+  payload.insert("rate", rate.isEmpty() ? QStringLiteral("off") : rate);
+  postAsync("core/bwlimit", payload, this,
+            [this, rate, generation](const QJsonObject &,
+                                     const QString &error) {
+              if (error.isEmpty() || generation != mCapabilityGeneration ||
+                  mAppliedSharedLimit != rate) {
+                return;
+              }
+              // Sent again the next time a job starts or ends.
+              mSharedLimitStale = true;
+              Diagnostics::appendLog(
+                  "rc-engine",
+                  QString("the shared bandwidth limit %1 wasn't applied: %2")
+                      .arg(rate, error));
+            });
 }
 
 void RcloneRcEngine::stopJob(

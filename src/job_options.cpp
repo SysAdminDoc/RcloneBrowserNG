@@ -253,7 +253,25 @@ qint64 JobOptions::SizeSuffixBytes(const QString &text) {
  * This needs to change whenever e.g. new options are
  * added to the dialog.
  */
+namespace {
+bool gGlobalLimitShared = false;
+} // namespace
+
+void JobOptions::SetGlobalLimitShared(bool shared) {
+  gGlobalLimitShared = shared;
+}
+
+bool JobOptions::IsGlobalLimitShared() { return gGlobalLimitShared; }
+
 QStringList JobOptions::getOptions() const {
+  return buildOptions(!gGlobalLimitShared);
+}
+
+QStringList JobOptions::getCommandLineOptions() const {
+  return buildOptions(true);
+}
+
+QStringList JobOptions::buildOptions(bool withGlobalLimit) const {
   QStringList list;
 
   if (operation == Copy) {
@@ -345,7 +363,7 @@ QStringList JobOptions::getOptions() const {
 
   if (!bandwidth.isEmpty()) {
     list << "--bwlimit" << bandwidth;
-  } else {
+  } else if (withGlobalLimit) {
     // A global limit saved before rclone 1.76.0 can hold a time it now
     // refuses (0800), and rclone would stop every run at the start over
     // it. The status bar marks that one, and runs go without it.

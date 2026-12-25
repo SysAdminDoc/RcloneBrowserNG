@@ -126,6 +126,12 @@ public:
   // they sent.
   void bandwidthLimit(const QString &rate, QObject *context,
                       const RcCallback &callback);
+  // The status bar Limit's share for this daemon's jobs (SharedBandwidth):
+  // one rate, or empty or "off" for none. A local daemon starts with it and
+  // is moved to a new one while it runs. A remote daemon's own limit is left
+  // alone.
+  void setSharedLimit(const QString &rate);
+  QString sharedLimit() const { return mSharedLimit; }
   void stopJob(int jobId, QObject *context,
                const std::function<void(bool ok, const QString &error)> &callback);
 
@@ -158,6 +164,12 @@ private:
   // --rc-enable-command, which refuses every core/command.
   bool mCommandDisabled = false;
   bool mReportChanges = false;
+  // The shared limit wanted, and the one the local daemon last took (on
+  // its command line or over core/bwlimit). Stale after a refused post.
+  QString mSharedLimit;
+  QString mAppliedSharedLimit;
+  bool mSharedLimitStale = false;
+  void applySharedLimit();
   // rclone keeps a stats group for as long as the daemon runs, and a daemon
   // can outlive this engine or serve two copies of the app. A tag of this
   // engine's own keeps its group names from meeting another's.
