@@ -787,12 +787,22 @@ if(BUILD_TESTING)
   target_include_directories(rb_ui_objects PUBLIC src INTERFACE ${RB_UI_HEADERS})
   target_compile_definitions(rb_ui_objects PUBLIC RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(rb_ui_objects PUBLIC Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
+  # The targets that link rb_ui_objects take its ui_*.h and run no uic of their
+  # own. A build tree from before they did still holds their old AUTOUIC copies,
+  # which sit ahead of rb_ui_objects' on the include path, so a test compiled
+  # against an older dialog than the one constructed (a stack overrun).
+  foreach(rb_ui_user accessibility_smoke_test ui_gallery layout_regression_test remotes_list_test)
+    file(GLOB rb_stale_ui "${CMAKE_CURRENT_BINARY_DIR}/${rb_ui_user}_autogen/include*/ui_*.h")
+    if(rb_stale_ui)
+      file(REMOVE ${rb_stale_ui})
+    endif()
+  endforeach()
 
   add_executable(accessibility_smoke_test
     tests/accessibility_smoke_test.cpp
   )
   target_link_libraries(accessibility_smoke_test rb_ui_objects)
-  set_target_properties(accessibility_smoke_test PROPERTIES AUTOUIC ON)
+  set_target_properties(accessibility_smoke_test PROPERTIES AUTOUIC OFF)
   target_include_directories(accessibility_smoke_test PRIVATE src)
   add_executable(rclone_stub tests/rclone_stub.cpp)
   set_target_properties(rclone_stub PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -819,7 +829,7 @@ if(BUILD_TESTING)
   )
   target_link_libraries(ui_gallery rb_ui_objects)
   # AUTORCC so the remote icons in resources.qrc show up in the captures
-  set_target_properties(ui_gallery PROPERTIES AUTOUIC ON AUTORCC ON)
+  set_target_properties(ui_gallery PROPERTIES AUTOUIC OFF AUTORCC ON)
   target_include_directories(ui_gallery PRIVATE src tests)
   target_compile_definitions(ui_gallery PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(ui_gallery Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
@@ -833,7 +843,7 @@ if(BUILD_TESTING)
     tests/layout_regression_test.cpp
   )
   target_link_libraries(layout_regression_test rb_ui_objects)
-  set_target_properties(layout_regression_test PROPERTIES AUTOUIC ON)
+  set_target_properties(layout_regression_test PROPERTIES AUTOUIC OFF)
   target_include_directories(layout_regression_test PRIVATE src tests)
   target_compile_definitions(layout_regression_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(layout_regression_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
@@ -855,7 +865,7 @@ if(BUILD_TESTING)
   )
   target_link_libraries(remotes_list_test rb_ui_objects)
   # AUTORCC so the remote icons in resources.qrc exist under test
-  set_target_properties(remotes_list_test PROPERTIES AUTOUIC ON AUTORCC ON)
+  set_target_properties(remotes_list_test PROPERTIES AUTOUIC OFF AUTORCC ON)
   target_include_directories(remotes_list_test PRIVATE src tests)
   target_compile_definitions(remotes_list_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(remotes_list_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
