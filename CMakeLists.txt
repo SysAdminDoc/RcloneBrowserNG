@@ -20,7 +20,17 @@ endif()
 # scripts/validate_qt_version.py; see SECURITY.md.
 set(RCLONE_BROWSER_QT_MINIMUM 6.4)
 find_package(QT ${RCLONE_BROWSER_QT_MINIMUM} NAMES Qt6 REQUIRED COMPONENTS Core Widgets)
-find_package(Qt${QT_VERSION_MAJOR} ${RCLONE_BROWSER_QT_MINIMUM} REQUIRED COMPONENTS Core Widgets Network Test)
+find_package(Qt${QT_VERSION_MAJOR} ${RCLONE_BROWSER_QT_MINIMUM} REQUIRED COMPONENTS Core Widgets Network)
+# Only the tests use Qt Test, so a Qt without it still builds the app.
+if(BUILD_TESTING)
+  find_package(Qt${QT_VERSION_MAJOR} ${RCLONE_BROWSER_QT_MINIMUM} QUIET COMPONENTS Test)
+  if(NOT TARGET Qt${QT_VERSION_MAJOR}::Test)
+    message(FATAL_ERROR
+      "The tests need the Qt Test component (Qt${QT_VERSION_MAJOR}Test), and "
+      "this Qt doesn't have it. Install it, or configure with "
+      "-DBUILD_TESTING=OFF to build only the app.")
+  endif()
+endif()
 if(Qt${QT_VERSION_MAJOR}_VERSION VERSION_LESS RCLONE_BROWSER_QT_MINIMUM)
   message(FATAL_ERROR
     "Qt ${Qt${QT_VERSION_MAJOR}_VERSION} is too old. Rclone Browser NG needs "
