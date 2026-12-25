@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QScopeGuard>
@@ -22,6 +23,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 
 #include <memory>
@@ -36,6 +38,21 @@
 // is accepted with HTTP 200 and silently ignored, and _filter in the nested
 // shape rclone's own options/info reports is likewise accepted and filters
 // nothing. Neither shows up without actually copying files and looking.
+
+// A system proxy lookup that takes 35 seconds. Qt makes the lookup on the
+// thread that sends a request, so the event loop waits with it. On Windows
+// with "Automatically detect settings" on, the first one in a process is a
+// WPAD search, which only the network's DHCP and DNS answers bound.
+class SlowProxyFactory : public QNetworkProxyFactory {
+public:
+  static inline int asked = 0;
+  QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &) override {
+    asked++;
+    QThread::msleep(35000);
+    return {QNetworkProxy(QNetworkProxy::NoProxy)};
+  }
+};
+
 // A web server for rclone's http backend, which reads a folder as a page of
 // links and a file as its bytes. Each path can be given its own status and
 // a wait before it answers, to stand in for a remote that's slow or failing
@@ -324,6 +341,32 @@ private slots:
 
     SetRclone(mRclone);
     SetRcloneConf(mConfigPath);
+  }
+
+  // The engine's own rclone never sits behind a proxy, so a slow system proxy
+  // lookup can't hold up its start. Before, the start's first request waited
+  // on the lookup, and a 35 second one ran the start past its 30 seconds.
+  void aSlowProxyLookupDoesNotHoldUpTheFirstStart() {
+    const bool system = QNetworkProxyFactory::usesSystemConfiguration();
+    SlowProxyFactory::asked = 0;
+    QNetworkProxyFactory::setApplicationProxyFactory(new SlowProxyFactory);
+    const auto restore = qScopeGuard([system]() {
+      QNetworkProxyFactory::setApplicationProxyFactory(nullptr);
+      QNetworkProxyFactory::setUseSystemConfiguration(system);
+    });
+
+    RcloneRcEngine engine;
+    bool done = false;
+    bool ok = false;
+    QString error;
+    engine.ensureStartedAsync(this, [&](bool started, const QString &why) {
+      ok = started;
+      error = why;
+      done = true;
+    });
+    QVERIFY(QTest::qWaitFor([&]() { return done; }, 90000));
+    QVERIFY2(ok, qPrintable(error));
+    QCOMPARE(SlowProxyFactory::asked, 0);
   }
 
   // A copy whose every flag maps onto an rclone option goes native, and the

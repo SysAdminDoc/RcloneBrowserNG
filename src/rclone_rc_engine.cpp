@@ -33,8 +33,24 @@ guardedSetupCallback(QObject *context,
   };
 }
 
+// The daemon this app starts listens on 127.0.0.1 by number. Asked for
+// "localhost", rclone v1.76.1 bound 127.0.0.1 anyway, and the first request
+// to a new daemon took 0.4 to 0.6 seconds by name against 30 ms by number.
 QString makeRcUrl(quint16 port) {
-  return QString("http://localhost:%1/").arg(port);
+  return QString("http://127.0.0.1:%1/").arg(port);
+}
+
+// No proxy for an rclone on this computer. Qt asks Windows for the system
+// proxy on the thread that sends a request, so the event loop waits for as
+// long as the lookup takes: with "Automatically detect settings" on, the
+// first one in a process is a WPAD search that only the network's DHCP and
+// DNS answers bound. A daemon on another computer keeps the system proxy.
+QNetworkProxy rcProxy(const QString &url) {
+  const QString host = QUrl(url).host();
+  const bool local = host == QLatin1String("localhost") ||
+                     QHostAddress(host).isLoopback();
+  return QNetworkProxy(local ? QNetworkProxy::NoProxy
+                             : QNetworkProxy::DefaultProxy);
 }
 
 // The command and arg array for core/command, which runs them as a second
@@ -235,6 +251,7 @@ void RcloneRcEngine::useRemoteDaemon(const QString &url, const QString &user,
 
 void RcloneRcEngine::connectRemote() {
   mUrl = mRemoteUrl;
+  mNetwork.setProxy(rcProxy(mUrl));
   mUser = mRemoteUser;
   mPass = mRemotePass;
   const int generation = mCapabilityGeneration;
@@ -314,6 +331,7 @@ void RcloneRcEngine::spawnDaemon() {
   const quint16 port = static_cast<quint16>(
       29000 + (QRandomGenerator::system()->bounded(20000)));
   mUrl = makeRcUrl(port);
+  mNetwork.setProxy(rcProxy(mUrl));
   mUser = "rclonebrowser";
   mPass = MakeRcPassword();
 
@@ -321,7 +339,7 @@ void RcloneRcEngine::spawnDaemon() {
   mProcess->setProcessChannelMode(QProcess::MergedChannels);
   QStringList args;
   args << "rcd" << GetRcloneConf() << "--rc-addr"
-       << QString("localhost:%1").arg(port) << "--rc-job-expire-duration"
+       << QString("127.0.0.1:%1").arg(port) << "--rc-job-expire-duration"
        << "1h";
   // The shared Limit holds from the first job on (SharedBandwidth).
   if (!mSharedLimit.isEmpty()) {

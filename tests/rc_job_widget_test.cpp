@@ -846,9 +846,7 @@ private slots:
   // A run on core/command (--one-file-system) sends no combined report
   // back, so the child on this PC writes it to a file (--combined, measured
   // through core/command on v1.76.1) and the card keeps that file as the
-  // run's list of changes, as it does a sync/* job's. It comes after a
-  // quick test: the first rcd a test process starts can miss the 30
-  // second start, and a run of this test alone failed that way twice.
+  // run's list of changes, as it does a sync/* job's.
   void aSeparateRunKeepsItsListOfChanges() {
     const QString source = makeDir("report-src");
     const QString dest = makeDir("report-dst");
