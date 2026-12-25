@@ -564,6 +564,10 @@ Summary Parse(const QByteArray &jsonLog, int maxDeletionsListed,
       if (size > 0) {
         summary.transferBytes += size;
       }
+    } else if (skipped == QLatin1String("rename")) {
+      // A bisync logs one for each copy of a conflict it renames, two by
+      // default (measured on v1.76.1).
+      summary.renamed++;
     } else if (skipped == QLatin1String("update modification time")) {
       // Not "update directory metadata", which -M logs for a folder.
       summary.toUpdate++;
@@ -754,8 +758,10 @@ QString NoDeleteDetail(const Summary &summary) {
              "(--backup-dir or --suffix).";
   }
   if (summary.renamed > 0) {
-    lines << "A rename at the destination counts on a remote that can't "
-             "move files.";
+    lines << (summary.command == Command::Bisync
+                  ? "A rename counts on a remote that can't move files."
+                  : "A rename at the destination counts on a remote that "
+                    "can't move files.");
   }
   if (summary.moved > 0) {
     lines << "A moved file counts when it replaces one at the destination, "

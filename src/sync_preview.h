@@ -107,7 +107,8 @@ struct Summary {
   int replacedIntoBackup = 0;
   // Files --track-renames or --fix-case renames at the destination ("move
   // to <new name>" with no copy beside it, or under --fix-case to the same
-  // name in another case or Unicode form).
+  // name in another case or Unicode form), and the copies of a conflict a
+  // bisync renames ("rename").
   int renamed = 0;
   // Under `rclone move`, the files it moves. Also in toTransfer.
   int moved = 0;

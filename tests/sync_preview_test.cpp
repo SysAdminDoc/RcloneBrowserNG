@@ -1354,6 +1354,24 @@ private slots:
     QVERIFY(!SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty());
   }
 
+  // Captured from `rclone bisync --dry-run` on v1.76.1 after c.txt changed on
+  // both sides. The real run kept both, as c.txt.conflict1 and
+  // c.txt.conflict2, and the summary said there was nothing to do.
+  void aBisyncsConflictRenamesAreCounted() {
+    const char *line =
+        R"JSON({"time":"2026-12-25T01:05:45.8945031-05:00","level":"notice","msg":"Skipped rename as --dry-run is set","skipped":"rename","object":"c.txt","objectType":"string","source":"operations/operations.go:2738"})JSON";
+    const Summary summary =
+        Parse(QByteArray(line) + "\n" + line + "\n", 20,
+              SyncPreview::Command::Bisync);
+    QCOMPARE(summary.renamed, 2);
+    QCOMPARE(SyncPreview::Headline(summary), QStringLiteral("2 to rename."));
+    QCOMPARE(SyncPreview::DeletionTitle(summary),
+             QStringLiteral("Bisync will rename 2 files"));
+    QVERIFY2(!SyncPreview::NoDeleteDetail(summary).contains(
+                 "A rename at the destination"),
+             qPrintable(SyncPreview::NoDeleteDetail(summary)));
+  }
+
   void titleSaysWhatHappensToTheFiles() {
     Summary deleted;
     deleted.toDelete = 1;
