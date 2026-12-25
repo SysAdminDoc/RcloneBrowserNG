@@ -29,6 +29,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
@@ -104,6 +105,67 @@ private:
     QVERIFY2(!root->size().isEmpty(), "surface must have a non-zero size");
     verifyAccessibleControls(root, controls);
     verifyFocusChain(root);
+  }
+
+  struct PreviewOutcome {
+    bool atOnce = false; // accepted before any check could run
+    bool accepted = false;
+    QString title;
+    QStringList labels;
+  };
+
+  // Accepts a transfer dialog from src to dest, and cancels the deletion
+  // summary if the check opens one.
+  static void acceptTransfer(const QString &src, const QString &dest,
+                             const QString &mode, const QString &extra,
+                             bool deleteExcluded, PreviewOutcome &outcome) {
+    TransferDialog dialog(false, false, "remote", QDir(), true);
+    dialog.findChild<QLineEdit *>("textSource")->setText(src);
+    dialog.findChild<QLineEdit *>("textDest")->setText(dest);
+    dialog.findChild<QRadioButton *>(mode)->setChecked(true);
+    dialog.findChild<QLineEdit *>("textExtra")->setText(extra);
+    dialog.findChild<QPlainTextEdit *>("textExclude")->setPlainText("*.log");
+    dialog.findChild<QCheckBox *>("checkDeleteExcluded")
+        ->setChecked(deleteExcluded);
+    // Only a sync deletes what the patterns leave out, and the text under
+    // them says so.
+    QCOMPARE(dialog.findChild<QLabel *>("excludeExplanation")
+                 ->text()
+                 .contains("REMOVED"),
+             deleteExcluded && mode == "rbSync");
+
+    QTimer poll;
+    poll.setInterval(20);
+    connect(&poll, &QTimer::timeout, &poll, [&]() {
+      auto *summary =
+          qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (summary == nullptr || summary == &dialog) {
+        return;
+      }
+      poll.stop();
+      outcome.title = summary->windowTitle();
+      for (QLabel *label : summary->findChildren<QLabel *>()) {
+        outcome.labels << label->text();
+      }
+      for (QAbstractButton *button :
+           summary->findChild<QDialogButtonBox *>()->buttons()) {
+        if (button->text() == "Cancel") {
+          button->click();
+        }
+      }
+    });
+    poll.start();
+    connect(&dialog, &QDialog::accepted, &dialog,
+            [&outcome]() { outcome.accepted = true; });
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "acceptWithDeletionPreview"));
+    outcome.atOnce = outcome.accepted;
+    QTRY_VERIFY_WITH_TIMEOUT(outcome.accepted || !outcome.title.isEmpty(),
+                             30000);
+  }
+
+  static bool writeFile(const QString &path, const QByteArray &data) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
   }
 
 private slots:
@@ -806,6 +868,38 @@ private slots:
                  "could stop at the delete cap of 0"),
              qPrintable(caseOnly.labels.join('\n')));
     QVERIFY(QFileInfo::exists(caseDir.filePath("dst/a.txt")));
+  }
+
+  // rclone takes --delete-excluded with copy and move and deletes nothing
+  // at the destination for it (measured on v1.76.1), so there is nothing to
+  // preview. A sync does delete what the filters leave out.
+  void deleteExcludedPreviewsOnlyASync() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("Set RCLONE_BROWSER_TEST_RCLONE to run the preview.");
+    }
+    const QString previous = GetRclone();
+    SetRclone(rclone);
+    auto restore = qScopeGuard([previous] { SetRclone(previous); });
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir dir(root.path());
+    QVERIFY(dir.mkpath("src") && dir.mkpath("dst"));
+    QVERIFY(writeFile(dir.filePath("dst/x.log"), "x"));
+
+    for (const QString &mode : {QString("rbCopy"), QString("rbMove"),
+                                QString("rbSync")}) {
+      PreviewOutcome outcome;
+      acceptTransfer(dir.filePath("src"), dir.filePath("dst"), mode, QString(),
+                     true, outcome);
+      if (QTest::currentTestFailed()) {
+        return;
+      }
+      QVERIFY2(outcome.atOnce == (mode != "rbSync"), qPrintable(mode));
+      QCOMPARE(outcome.title, mode == "rbSync"
+                                  ? QString("Sync will delete 1 file")
+                                  : QString());
+    }
   }
 };
 

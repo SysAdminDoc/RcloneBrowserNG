@@ -425,6 +425,10 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                    &TransferDialog::refreshExcludeExplanation);
   QObject::connect(ui.checkDeleteExcluded, &QCheckBox::toggled, this,
                    &TransferDialog::refreshExcludeExplanation);
+  for (QRadioButton *mode : {ui.rbSync, ui.rbBisync}) {
+    QObject::connect(mode, &QRadioButton::toggled, this,
+                     &TransferDialog::refreshExcludeExplanation);
+  }
   refreshExcludeExplanation();
 
   // Everything past the basics lives on two more tabs. These rows used to be
@@ -1356,9 +1360,11 @@ void TransferDialog::clearSourceSelection() {
 
 bool TransferDialog::wouldDeleteAtDestination() const {
   // rclone sync removes destination files the source no longer has, and
-  // --delete-excluded removes whatever a filter skipped. Everything else
-  // only adds or overwrites.
-  return ui.rbSync->isChecked() || ui.checkDeleteExcluded->isChecked();
+  // with --delete-excluded whatever a filter skipped. Copy and Move take
+  // that flag and delete nothing at the destination for it (measured on
+  // v1.76.1).
+  return ui.rbSync->isChecked() ||
+         (ui.rbBisync->isChecked() && ui.checkDeleteExcluded->isChecked());
 }
 
 void TransferDialog::acceptWithDeletionPreview() {
@@ -1826,7 +1832,8 @@ void TransferDialog::refreshExcludeExplanation() {
     mRemoveQuotes->setVisible(FilterPattern::AnyQuoted(patterns));
   }
   const QStringList lines = FilterPattern::DescribeAll(patterns);
-  const bool deleting = ui.checkDeleteExcluded->isChecked();
+  const bool deleting =
+      ui.checkDeleteExcluded->isChecked() && wouldDeleteAtDestination();
 
   if (lines.isEmpty()) {
     mExcludeExplanation->setText(
