@@ -63,9 +63,10 @@ QStringList EffectiveArguments(const QStringList &arguments,
 // folder in one step, and its dry run lists only a "server-side directory
 // move". When the destination folder is already there, the real run falls
 // back to moving each file, and those moves count against the caps
-// (measured on v1.76.0). A filter rule that matches nothing makes the dry
-// run list each move. --files-from leaves no such step to take and refuses
-// any other filter, so it gets nothing.
+// (measured on v1.76.0). An --exclude-if-present for a file nobody has makes
+// the dry run list each move, and unlike a filter rule it outlasts a "!" in
+// the user's filters (measured on v1.76.1). --files-from leaves no such step
+// to take and refuses any other filter, so it gets nothing.
 QStringList DryRunExtras(Command command,
                          const QStringList &effectiveArguments);
 

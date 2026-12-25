@@ -419,11 +419,9 @@ QStringList DryRunExtras(Command command,
       return {};
     }
   }
-  // Rules from --filter come before the ones from --filter-from, and an
-  // --exclude next to an --include makes rclone log an error, so it's a
-  // --filter rule. No real file has this name.
-  return {QStringLiteral("--filter"),
-          QStringLiteral("- /.rclone-browser-ng-dry-run-matches-nothing")};
+  // No real file has this name.
+  return {QStringLiteral("--exclude-if-present"),
+          QStringLiteral(".rclone-browser-ng-dry-run-matches-nothing")};
 }
 
 QProcessEnvironment DryRunEnvironment(QProcessEnvironment environment,

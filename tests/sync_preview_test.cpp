@@ -1148,8 +1148,8 @@ private slots:
     const QStringList extras = SyncPreview::DryRunExtras(
         SyncPreview::Command::Move, QStringList{"move", "src", "dst"});
     QCOMPARE(extras.size(), 2);
-    QCOMPARE(extras[0], QStringLiteral("--filter"));
-    QVERIFY(extras[1].startsWith("- /"));
+    QCOMPARE(extras[0], QStringLiteral("--exclude-if-present"));
+    QVERIFY(extras[1].startsWith(".rclone-browser-ng-"));
     QCOMPARE(SyncPreview::DryRunExtras(SyncPreview::Command::Sync,
                                        QStringList{"sync", "src", "dst"}),
              QStringList());
@@ -1169,7 +1169,34 @@ private slots:
   // to do". With the destination folder already there, the real run moved
   // each file instead, deleted the old a.txt to replace it, and stopped at
   // --max-delete 0 (measured on v1.76.0).
+  //
+  // A "!" in a filter file clears every rule before it, the one the check
+  // used to add too, and then it listed only the folder again (v1.76.1). A
+  // size limit still picks the files. rclone doesn't read one from a path.
+  void aMoveDryRunListsEachFile_data() {
+    QTest::addColumn<QString>("dest");
+    QTest::addColumn<QStringList>("options");
+    QTest::addColumn<QString>("maxSize"); // RCLONE_MAX_SIZE
+    QTest::addColumn<int>("moved");
+    const QStringList clear{"--filter-from", "@F"};
+    QTest::newRow("an existing folder")
+        << "dst" << QStringList() << QString() << 2;
+    QTest::newRow("! into an existing folder")
+        << "dst" << clear << QString() << 2;
+    QTest::newRow("! into a missing folder")
+        << "new" << clear << QString() << 2;
+    QTest::newRow("! and --max-size")
+        << "dst" << clear + QStringList{"--max-size", "10b"} << QString() << 1;
+    QTest::newRow("! and RCLONE_MAX_SIZE") << "dst" << clear << "10b" << 1;
+    QTest::newRow("! and global.max_size in the path")
+        << "dst" << clear + QStringList{"@max_size"} << QString() << 2;
+  }
+
   void aMoveDryRunListsEachFile() {
+    QFETCH(QString, dest);
+    QFETCH(QStringList, options);
+    QFETCH(QString, maxSize);
+    QFETCH(int, moved);
     const QString rclone = FindRcloneForTests();
     if (rclone.isEmpty()) {
       QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
@@ -1181,28 +1208,38 @@ private slots:
     QVERIFY(root.mkpath("dst"));
     // a.txt replaces an older, shorter copy, and b.txt is new.
     const QStringList files{"rclone.conf", "src/a.txt", "src/b.txt",
-                            "dst/a.txt"};
-    const QStringList contents{"", "new a, longer", "new b", "old a"};
+                            "dst/a.txt", "filters"};
+    const QStringList contents{"", "new a, longer", "new b", "old a", "!\n"};
     for (qsizetype i = 0; i < files.size(); i++) {
       QFile file(root.filePath(files[i]));
       QVERIFY(file.open(QIODevice::WriteOnly));
       file.write(contents[i].toUtf8());
     }
-    const QStringList run{"move", root.filePath("src"), root.filePath("dst")};
+    QString source = root.filePath("src");
+    if (options.removeAll("@max_size") > 0) {
+      source.prepend(":local,global.max_size=10b:");
+    }
+    options.replaceInStrings("@F", root.filePath("filters"));
+    const QStringList run =
+        QStringList{"move"} + options + QStringList{source, root.filePath(dest)};
     const QStringList args =
         QStringList{"--config", root.filePath("rclone.conf"), "move"} +
         SyncPreview::DryRunExtras(SyncPreview::Command::Move, run) +
-        QStringList{"--dry-run", "--use-json-log", root.filePath("src"),
-                    root.filePath("dst")};
+        QStringList{"--dry-run", "--use-json-log"} + run.mid(1);
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
+    if (!maxSize.isEmpty()) {
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert("RCLONE_MAX_SIZE", maxSize);
+      proc.setProcessEnvironment(env);
+    }
     proc.start(rclone, args);
     QVERIFY(proc.waitForFinished(60000));
     const QByteArray log = proc.readAll();
     QVERIFY2(proc.exitCode() == 0, log.constData());
     const Summary summary =
         Parse(log, 20, SyncPreview::Command::Move, SyncPreview::FlagsIn(run));
-    QVERIFY2(summary.moved == 2, log.constData());
+    QVERIFY2(summary.moved == moved, log.constData());
     QVERIFY(!SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty());
   }
 
