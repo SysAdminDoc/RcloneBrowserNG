@@ -2,7 +2,9 @@
 #include "rclone_capabilities.h"
 
 #include <QBuffer>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QStandardPaths>
 #include <QTest>
 #include <QThread>
@@ -146,6 +148,45 @@ private slots:
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QCOMPARE(entries.size(), kWriters * kRowsEach);
     QFile::remove(path);
+  }
+
+  void removeDropsOneRowAndClearDropsAll() {
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("rclone-browser-job-history-test");
+    QCoreApplication::setApplicationName("rclone-browser-job-history-test");
+    const QString path = JobHistoryStore::GetPersistenceFilePath();
+    QFile::remove(path);
+    for (const QString &name :
+         {QString("one"), QString("two"), QString("three")}) {
+      JobHistoryEntry entry = makeEntry();
+      entry.name = name;
+      // Saved redacted, so the row read back isn't the one handed in.
+      entry.args = {"copy", "--header", "Authorization: Bearer secret-value"};
+      QVERIFY(JobHistoryStore::Append(entry));
+    }
+    const QVector<JobHistoryEntry> rows = JobHistoryStore::Load();
+    QCOMPARE(rows.size(), 3);
+    // Another Rclone Browser adds a row while this one's list is open.
+    JobHistoryEntry late = makeEntry();
+    late.name = "four";
+    QVERIFY(JobHistoryStore::Append(late));
+
+    const auto names = []() {
+      QStringList out;
+      for (const JobHistoryEntry &entry : JobHistoryStore::Load()) {
+        out << entry.name;
+      }
+      return out;
+    };
+    QString error;
+    QVERIFY2(JobHistoryStore::Remove(rows.at(1), &error), qPrintable(error));
+    QCOMPARE(names(), (QStringList{"one", "three", "four"}));
+    QVERIFY2(JobHistoryStore::Clear(&error), qPrintable(error));
+    QVERIFY(names().isEmpty());
+
+    const QDir folder = QFileInfo(path).absoluteDir();
+    QDir(folder.absolutePath()).removeRecursively();
+    QDir().rmdir(QFileInfo(folder.absolutePath()).absolutePath());
   }
 };
 

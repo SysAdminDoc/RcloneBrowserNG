@@ -48,4 +48,8 @@ public:
   static QVector<JobHistoryEntry> Load(QString *error = nullptr);
   static bool Append(const JobHistoryEntry &entry, QString *error = nullptr,
                      int maxEntries = 200);
+  // Drops the row that was read as `entry`. Rows another Rclone Browser
+  // added since stay.
+  static bool Remove(const JobHistoryEntry &entry, QString *error = nullptr);
+  static bool Clear(QString *error = nullptr);
 };

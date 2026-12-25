@@ -4,6 +4,9 @@
 
 #include <QLockFile>
 
+#include <algorithm>
+#include <functional>
+
 namespace {
 const QString kHistoryFileName = "job-history.json";
 
@@ -84,6 +87,48 @@ QDir historyDir() {
 
   return QDir(
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+}
+
+// Loads the history, hands it to `change` and saves what's left.
+bool changeHistory(
+    const std::function<void(QVector<JobHistoryEntry> *entries)> &change,
+    QString *error) {
+  // The app and a scheduled --run-task can finish at the same moment, and
+  // each loads, changes and saves the whole file, so without the lock one of
+  // the two changes is lost. A holder that died leaves a stale lock, which
+  // QLockFile takes over.
+  QLockFile lock(JobHistoryStore::GetPersistenceFilePath() +
+                 QStringLiteral(".lock"));
+  if (!lock.tryLock(10000)) {
+    if (error) {
+      *error = "Job history is busy in another Rclone Browser.";
+    }
+    return false;
+  }
+  QVector<JobHistoryEntry> entries = JobHistoryStore::Load(error);
+  if (error && !error->isEmpty()) {
+    return false;
+  }
+
+  change(&entries);
+
+  QSaveFile file(JobHistoryStore::GetPersistenceFilePath());
+  if (!file.open(QIODevice::WriteOnly)) {
+    if (error) {
+      *error = "Could not open job history for writing.";
+    }
+    return false;
+  }
+  if (!WriteJobHistory(&file, entries, error)) {
+    return false;
+  }
+  if (!file.commit()) {
+    if (error) {
+      *error = "Could not commit job history.";
+    }
+    return false;
+  }
+  return true;
 }
 } // namespace
 
@@ -213,44 +258,36 @@ QVector<JobHistoryEntry> JobHistoryStore::Load(QString *error) {
 
 bool JobHistoryStore::Append(const JobHistoryEntry &entry, QString *error,
                              int maxEntries) {
-  // The app and a scheduled --run-task can finish at the same moment, and
-  // each loads, appends and saves the whole file, so without the lock one
-  // of the two rows is lost. A holder that died leaves a stale lock, which
-  // QLockFile takes over.
-  QLockFile lock(GetPersistenceFilePath() + QStringLiteral(".lock"));
-  if (!lock.tryLock(10000)) {
-    if (error) {
-      *error = "Job history is busy in another Rclone Browser.";
-    }
-    return false;
-  }
-  QVector<JobHistoryEntry> entries = Load(error);
-  if (error && !error->isEmpty()) {
-    return false;
-  }
+  return changeHistory(
+      [&entry, maxEntries](QVector<JobHistoryEntry> *entries) {
+        entries->append(entry);
+        while (entries->size() > maxEntries) {
+          entries->removeFirst();
+        }
+      },
+      error);
+}
 
-  entries.append(entry);
-  while (entries.size() > maxEntries) {
-    entries.removeFirst();
-  }
+bool JobHistoryStore::Remove(const JobHistoryEntry &entry, QString *error) {
+  const QJsonObject wanted = toObject(entry);
+  return changeHistory(
+      [&wanted](QVector<JobHistoryEntry> *entries) {
+        const auto row = std::find_if(
+            entries->begin(), entries->end(),
+            [&wanted](const JobHistoryEntry &saved) {
+              return toObject(saved) == wanted;
+            });
+        // Gone already when another Rclone Browser removed it first.
+        if (row != entries->end()) {
+          entries->erase(row);
+        }
+      },
+      error);
+}
 
-  QSaveFile file(GetPersistenceFilePath());
-  if (!file.open(QIODevice::WriteOnly)) {
-    if (error) {
-      *error = "Could not open job history for writing.";
-    }
-    return false;
-  }
-  if (!WriteJobHistory(&file, entries, error)) {
-    return false;
-  }
-  if (!file.commit()) {
-    if (error) {
-      *error = "Could not commit job history.";
-    }
-    return false;
-  }
-  return true;
+bool JobHistoryStore::Clear(QString *error) {
+  return changeHistory(
+      [](QVector<JobHistoryEntry> *entries) { entries->clear(); }, error);
 }
 
 bool CanRerun(const JobHistoryEntry &entry) {

@@ -4,6 +4,7 @@
 #include "folder_compare.h"
 #include "interface_polish.h"
 #include "job_widget.h"
+#include "job_history.h"
 #include "list_of_job_options.h"
 #include "main_window.h"
 #include "preferences_dialog.h"
@@ -507,6 +508,66 @@ private slots:
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), QByteArray("from Preferences"));
     dialog.close();
+  }
+
+  void jobHistoryRemovesARowAndClearsTheRest() {
+    QFile::remove(JobHistoryStore::GetPersistenceFilePath());
+    for (const QString &name : {QString("first"), QString("second"),
+                                QString("third")}) {
+      JobHistoryEntry entry;
+      entry.startedAt = entry.finishedAt = QDateTime::currentDateTimeUtc();
+      entry.name = name;
+      QVERIFY(JobHistoryStore::Append(entry));
+    }
+    MainWindow window(false);
+    QAction *history = nullptr;
+    for (QAction *action : window.findChildren<QAction *>()) {
+      if (action->text() == "Job &History") {
+        history = action;
+      }
+    }
+    QVERIFY(history != nullptr);
+
+    QStringList names;
+    QStringList said;
+    const auto note = [&]() {
+      QStringList left;
+      for (const JobHistoryEntry &entry : JobHistoryStore::Load()) {
+        left << entry.name;
+      }
+      names << left.join(',');
+      for (QLabel *label : window.findChildren<QLabel *>()) {
+        if (label->text().contains("job history")) {
+          said << label->text();
+          break;
+        }
+      }
+    };
+    QTimer::singleShot(0, this, [&]() {
+      QWidget *dialog = QApplication::activeModalWidget();
+      const auto press = [dialog](const QString &text) {
+        for (QPushButton *button : dialog->findChildren<QPushButton *>()) {
+          if (button->text() == text && button->isEnabled()) {
+            button->click();
+            return;
+          }
+        }
+      };
+      auto *table = dialog->findChild<QTableWidget *>();
+      // Newest first, so row 1 is "second".
+      table->selectRow(1);
+      press("Remove");
+      note();
+      press("Clear History");
+      note();
+      dialog->close();
+    });
+    history->trigger();
+    QCOMPARE(names, (QStringList{"first,third", ""}));
+    QCOMPARE(said.size(), 2);
+    QVERIFY2(said.at(0).contains("second"), qPrintable(said.at(0)));
+    QFile::remove(JobHistoryStore::GetPersistenceFilePath());
+    window.close();
   }
 
   void scheduleDialogControls() {

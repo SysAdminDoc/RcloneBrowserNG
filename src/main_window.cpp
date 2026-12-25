@@ -5454,15 +5454,14 @@ void MainWindow::showJobHistory() {
     }
   }
 
-  if (entries.isEmpty()) {
-    QLabel *empty = new QLabel(&dialog);
-    UiPolish::SetEmptyState(
-        empty, "No completed jobs yet",
-        "Finished transfers will appear here with duration, size, and status.");
-    layout->addWidget(empty);
-  } else {
-    layout->addWidget(table);
-  }
+  auto *empty = new QLabel(&dialog);
+  UiPolish::SetEmptyState(
+      empty, "No completed jobs yet",
+      "Finished transfers will appear here with duration, size, and status.");
+  empty->setVisible(entries.isEmpty());
+  table->setVisible(!entries.isEmpty());
+  layout->addWidget(empty);
+  layout->addWidget(table);
   auto *actionRow = new QHBoxLayout();
   auto *viewDetail = new QPushButton("View Detail", &dialog);
   viewDetail->setToolTip("View per-file transfer detail for the selected job.");
@@ -5479,11 +5478,19 @@ void MainWindow::showJobHistory() {
   dryRunBtn->setToolTip(
       "Preview this transfer without making changes.");
   dryRunBtn->setEnabled(false);
+  auto *removeBtn = new QPushButton("Remove", &dialog);
+  removeBtn->setToolTip("Take the selected job out of the history.");
+  removeBtn->setEnabled(false);
+  auto *clearBtn = new QPushButton("Clear History", &dialog);
+  clearBtn->setToolTip("Take every job out of the history.");
+  clearBtn->setEnabled(!entries.isEmpty());
   actionRow->addWidget(viewDetail);
   actionRow->addWidget(exportDetail);
   actionRow->addWidget(restartBtn);
   actionRow->addWidget(dryRunBtn);
   actionRow->addStretch();
+  actionRow->addWidget(removeBtn);
+  actionRow->addWidget(clearBtn);
   layout->addLayout(actionRow);
 
   auto getSelectedEntry = [&]() -> const JobHistoryEntry * {
@@ -5506,7 +5513,42 @@ void MainWindow::showJobHistory() {
                      bool hasArgs = e && CanRerun(*e);
                      restartBtn->setEnabled(hasArgs);
                      dryRunBtn->setEnabled(hasArgs);
+                     removeBtn->setEnabled(hasSel);
                    });
+
+  auto dropRows = [&](int row, int count) {
+    // Newest first in the table, oldest first in the list.
+    entries.remove(entries.size() - row - count, count);
+    table->model()->removeRows(row, count);
+    table->clearSelection();
+    table->setVisible(!entries.isEmpty());
+    empty->setVisible(entries.isEmpty());
+    clearBtn->setEnabled(!entries.isEmpty());
+  };
+
+  QObject::connect(removeBtn, &QPushButton::clicked, &dialog, [&]() {
+    const JobHistoryEntry *entry = getSelectedEntry();
+    if (!entry)
+      return;
+    const QString name = entry->name;
+    QString problem;
+    if (!JobHistoryStore::Remove(*entry, &problem)) {
+      QMessageBox::warning(&dialog, "Job History", problem);
+      return;
+    }
+    dropRows(table->selectedItems().first()->row(), 1);
+    setStatusMessage(QString("Removed \"%1\" from the job history").arg(name));
+  });
+
+  QObject::connect(clearBtn, &QPushButton::clicked, &dialog, [&]() {
+    QString problem;
+    if (!JobHistoryStore::Clear(&problem)) {
+      QMessageBox::warning(&dialog, "Job History", problem);
+      return;
+    }
+    dropRows(0, table->rowCount());
+    setStatusMessage("Cleared the job history");
+  });
 
   QObject::connect(viewDetail, &QPushButton::clicked, &dialog, [&]() {
     const JobHistoryEntry *entry = getSelectedEntry();
