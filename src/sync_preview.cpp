@@ -700,6 +700,18 @@ Summary Parse(const QByteArray &jsonLog, int maxDeletionsListed,
   return summary;
 }
 
+namespace {
+
+// `rclone move` deletes nothing at the destination by itself. What its dry
+// run logs as a delete is a source file that needs no transfer, which the
+// real run removes from the source (measured on v1.76.1).
+QString FromSource(const Summary &summary) {
+  return summary.command == Command::Move ? QStringLiteral(" from the source")
+                                          : QString();
+}
+
+} // namespace
+
 QString Headline(const Summary &summary) {
   QStringList parts;
   if (summary.toTransfer > 0) {
@@ -715,7 +727,7 @@ QString Headline(const Summary &summary) {
   }
   const int deleted = summary.toDelete - summary.toBackup;
   if (deleted > 0) {
-    parts << QString("%1 to delete").arg(deleted);
+    parts << QString("%1 to delete%2").arg(deleted).arg(FromSource(summary));
   }
   if (summary.toBackup > 0) {
     parts << QString("%1 to move into the backup").arg(summary.toBackup);
@@ -785,7 +797,7 @@ QString DeletionTitle(const Summary &summary) {
     return run + " will " + JoinWithAnd(parts);
   }
   if (moved == 0) {
-    return run + " will delete " + Files(deleted);
+    return run + " will delete " + Files(deleted) + FromSource(summary);
   }
   if (deleted == 0) {
     return run + " will move " + Files(moved) + " into the backup";
@@ -828,6 +840,13 @@ QString RemovalDetail(const Summary &summary, const QString &size) {
   // side, or for reasons of its own (with --delete-excluded it lists files
   // that are on both sides).
   QString why;
+  if (summary.command == Command::Move) {
+    return "These files don't need copying, since the destination already "
+           "has them or an option like --update or --compare-dest skips "
+           "them, so Move deletes them from the source. Recovering them "
+           "depends on whether the source keeps a trash or versions. Freed: " +
+           size + ".";
+  }
   if (summary.command != Command::Sync) {
     why = "rclone's dry run lists these files, and this " +
           CommandName(summary.command).toLower() + " ";
@@ -861,7 +880,7 @@ QString RemovalDetail(const Summary &summary, const QString &size) {
 QString RemovalListTitle(const Summary &summary) {
   const QString run = CommandName(summary.command).toLower();
   if (summary.toBackup == 0) {
-    return "Files this " + run + " will delete";
+    return "Files this " + run + " will delete" + FromSource(summary);
   }
   if (summary.toDelete == summary.toBackup) {
     return "Files this " + run + " will move into the backup";

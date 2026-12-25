@@ -82,7 +82,8 @@ struct Summary {
   int toUpdate = 0;
   // Every file the sync removes from the destination, including the ones
   // --backup-dir or --suffix moves aside instead: rclone counts those against
-  // --max-delete and --max-delete-size as deletes.
+  // --max-delete and --max-delete-size as deletes. Under `rclone move`, the
+  // files it removes from the source without a transfer.
   int toDelete = 0;
   // How many of toDelete are moved aside rather than deleted.
   int toBackup = 0;

@@ -1057,6 +1057,30 @@ private slots:
              QStringLiteral("Copy"));
   }
 
+  // Captured from `rclone move --dry-run` on v1.76.1 with same.txt in both
+  // folders. The real run logged "same.txt: Deleted", and the source's copy
+  // was gone while the destination kept its own. The summary said Move would
+  // remove it from the destination.
+  void aMovesDeletesAreAtTheSource() {
+    const Summary summary = Parse(
+        R"JSON({"time":"2026-12-25T01:05:45.5716651-05:00","level":"notice","msg":"Skipped delete as --dry-run is set (size 4)","skipped":"delete","size":4,"object":"same.txt","objectType":"*local.Object","source":"operations/operations.go:2736"})JSON"
+        "\n"
+        R"JSON({"time":"2026-12-25T01:05:45.5716651-05:00","level":"notice","msg":"Skipped move as --dry-run is set (size 19)","skipped":"move","size":19,"object":"new.txt","objectType":"*local.Object","source":"operations/operations.go:2736"})JSON",
+        20, SyncPreview::Command::Move);
+    QCOMPARE(SyncPreview::DeletionTitle(summary),
+             QStringLiteral("Move will delete 1 file from the source"));
+    QCOMPARE(SyncPreview::Headline(summary),
+             QStringLiteral("1 to transfer, 1 to delete from the source."));
+    QCOMPARE(SyncPreview::RemovalListTitle(summary),
+             QStringLiteral("Files this move will delete from the source"));
+    const QString detail = SyncPreview::RemovalDetail(summary, "4 B");
+    QVERIFY2(detail.contains("from the source") &&
+                 !detail.contains("exist at the destination and not"),
+             qPrintable(detail));
+    // `move --max-delete 0` stopped at it and 1 let it through (measured).
+    QVERIFY(!SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty());
+  }
+
   void titleSaysWhatHappensToTheFiles() {
     Summary deleted;
     deleted.toDelete = 1;
