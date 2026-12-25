@@ -15,6 +15,8 @@ namespace RcloneExitCode {
 //   copy --max-transfer 100k over 800k ........ 8
 //   copy --error-on-no-transfer, nothing to do  9
 //   copy --max-duration 1ms --cutoff-mode hard  10
+//   copy --max-errors 2, six files failing .... 11  (v1.77.0-beta, which
+//                                                    adds the flag)
 // So 1 is a general operation failure in practice, and 2 is the usage
 // error; the docs have those the other way round.
 Meaning Describe(int exitCode) {
@@ -61,6 +63,10 @@ Meaning Describe(int exitCode) {
     return {Outcome::CompletedWithLimit, "Time limit reached",
             "Stopped at the --max-duration limit. What transferred before "
             "the limit is complete; run again to continue."};
+  case 11:
+    return {Outcome::Failed, "Error limit reached",
+            "Stopped at the --max-errors limit. The job output lists what "
+            "failed. Files that transferred before that are complete."};
   default:
     break;
   }

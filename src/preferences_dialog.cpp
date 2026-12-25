@@ -500,7 +500,10 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
   ui.remoteDaemonInfo->setText(
       "Start it on that computer with rclone rcd --rc-addr :5572 "
       "--rc-cert cert.pem --rc-key key.pem --rc-user NAME --rc-pass "
-      "PASSWORD and use an https address here. For a self-signed "
+      "PASSWORD and use an https address here. With rclone 1.77 or later "
+      "add --rc-enable-command too, or deleting a single item and other "
+      "runs that need a separate rclone there won't start. Older versions "
+      "don't know that flag and won't start with it. For a self-signed "
       "certificate, Test Connection shows its fingerprint so you can trust "
       "it. Its remotes, its disks and its config file are what you browse "
       "and transfer with, so a local path you type means a folder on that "

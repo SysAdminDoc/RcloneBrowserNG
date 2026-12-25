@@ -228,6 +228,35 @@ private slots:
              0);
   }
 
+  // rclone 1.77 marks these in options/info and answers a _config that
+  // carries one with a 500, so the whole job would fail.
+  void keepsDaemonWideAndProgramOptionsOutOfAJob() {
+    const auto option = [](const char *name, const char *field,
+                           const char *type, const char *mark) {
+      return QJsonObject{{"Name", name},
+                         {"FieldName", field},
+                         {"Type", type},
+                         {"NoPrefix", true},
+                         {mark, true}};
+    };
+    const auto index = IndexOptions(QJsonObject{
+        {"main", QJsonArray{option("use_mmap", "UseMmap", "bool", "Global"),
+                            option("metadata_mapper", "MetadataMapper",
+                                   "SpaceSepList", "Exec"),
+                            option("checksum", "CheckSum", "bool",
+                                   "Advanced")}}});
+    const auto shared = Build({"copy", "--use-mmap", "a", "b"}, "g", index);
+    QVERIFY(!shared.usable);
+    QVERIFY2(shared.reason.startsWith("--use-mmap is one setting"),
+             qPrintable(shared.reason));
+    const auto program =
+        Build({"copy", "--metadata-mapper", "x", "a", "b"}, "g", index);
+    QVERIFY(!program.usable);
+    QVERIFY2(program.reason.startsWith("--metadata-mapper runs a program"),
+             qPrintable(program.reason));
+    QVERIFY(Build({"copy", "--checksum", "a", "b"}, "g", index).usable);
+  }
+
   void refusesANonSyncCommand() {
     const QStringList args{"delete", "--drive-use-trash", "remote:path"};
     const Request request = Build(args, "g", realIndex());

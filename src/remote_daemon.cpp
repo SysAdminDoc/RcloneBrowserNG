@@ -1,5 +1,6 @@
 #include "remote_daemon.h"
 #include "http1_request.h"
+#include "rc_sync_request.h"
 #include "job_options_store.h"
 #include "utils.h"
 
@@ -285,6 +286,11 @@ void RunCommand(const QStringList &args, QObject *context,
               // output in "result". A string error is the daemon refusing.
               const QByteArray output =
                   result.value("result").toString().toUtf8();
+              if (error.contains(QLatin1String("--rc-enable-command"))) {
+                callback(1,
+                         RcSyncRequest::CommandDisabledMessage().toUtf8());
+                return;
+              }
               if (!error.isEmpty()) {
                 callback(1, output.isEmpty() ? error.toUtf8() : output);
                 return;

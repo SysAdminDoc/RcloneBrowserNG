@@ -34,6 +34,10 @@ public:
                        const QString &certificateSha256 = QString());
   bool isRemote() const { return !mRemoteUrl.isEmpty(); }
 
+  // Has every sync/* call but a bisync name the files it changes in its
+  // job's output ("combined"). core/transferred stops at the last 100.
+  void setReportChanges(bool on) { mReportChanges = on; }
+
   struct StartedJob {
     int jobId = -1;
     // The stats group to poll. The two routes name their groups differently:
@@ -64,7 +68,8 @@ public:
     // job card asks again before each retry (daemonSettings).
     QJsonObject daemonMain;
     // The engine kept the job from starting on purpose (a dry run the CLI
-    // would run for real), so the caller must not run it another way.
+    // would run for real, or a daemon with core/command turned off), so the
+    // caller must not run it another way.
     bool refused = false;
     // Nothing was started: the run can't take sync/* and the caller asked
     // for such a run back (Fallback::OwnProcess). routeNote says why.
@@ -84,6 +89,8 @@ public:
     // it can watch as it goes. A remote daemon's runs can't come back to
     // this PC, so they take core/command either way.
     OwnProcess,
+    // Back to the caller unstarted, whichever daemon it is.
+    Caller,
   };
 
   void runCommand(const QStringList &args, QObject *context,
@@ -147,6 +154,10 @@ private:
   QSet<QString> mEndpoints;
   RcSyncRequest::OptionIndex mOptionIndex;
   QJsonObject mDaemonMain;
+  // options/get said rc.EnableCommand is false: rclone 1.77 or later without
+  // --rc-enable-command, which refuses every core/command.
+  bool mCommandDisabled = false;
+  bool mReportChanges = false;
   // rclone keeps a stats group for as long as the daemon runs, and a daemon
   // can outlive this engine or serve two copies of the app. A tag of this
   // engine's own keeps its group names from meeting another's.
@@ -164,6 +175,9 @@ private:
   void startCommandRoute(const QStringList &args, const QString &routeNote,
                          QObject *context, const JobCallback &callback,
                          Fallback fallback);
+  // Hands back a run that must not start, with why.
+  void refuse(const QStringList &args, const QString &routeNote,
+              const QString &refusal, const JobCallback &callback);
   void startTransfer(const QStringList &args, QObject *context,
                      JobCallback callback, Fallback fallback);
   void startSync(const QStringList &args,

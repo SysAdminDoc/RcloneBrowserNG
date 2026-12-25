@@ -107,6 +107,7 @@ set(SOURCE
   vfs_upload_state.cpp
   vss_snapshot.cpp
   remote_daemon.cpp
+  remote_preview.cpp
   rc_certificate.cpp
   progress_dialog.cpp
   job_widget.cpp
@@ -167,6 +168,7 @@ set(OTHER
   pgp_clearsign.h
   winfsp_floor.h
   remote_daemon.h
+  remote_preview.h
   rc_certificate.h
   shell_quote.h
   instance_message.h

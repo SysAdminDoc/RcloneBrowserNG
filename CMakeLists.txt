@@ -520,6 +520,8 @@ if(BUILD_TESTING)
   add_executable(remote_daemon_test
     tests/remote_daemon_test.cpp
     src/remote_daemon.cpp
+    src/remote_preview.cpp
+    src/sync_preview.cpp
     src/dry_run_check.cpp
     src/rc_certificate.cpp
     src/remote_list_parser.cpp
@@ -691,6 +693,7 @@ if(BUILD_TESTING)
     src/big_uint.cpp
     src/pgp_clearsign.cpp
     src/remote_daemon.cpp
+    src/remote_preview.cpp
     src/cross_remote_search.cpp
     src/combine_remote.cpp
     src/combine_remote_dialog.cpp

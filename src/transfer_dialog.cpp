@@ -10,6 +10,7 @@
 #include "rclone_capabilities.h"
 #include "remote_daemon.h"
 #include "selection_arguments.h"
+#include "remote_preview.h"
 #include "utils.h"
 #include "vss_snapshot.h"
 
@@ -851,18 +852,19 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
             }
           };
 
+      if (RemoteDaemon::IsEnabled()) {
+        RemotePreview::Run(command, this, showOutput);
+        return;
+      }
+
       // The preview is a separate rclone, where a section's global.dry_run
       // would turn it into a real run.
       DryRunCheck::Run(
           command, QProcessEnvironment(), this,
-          [this, command, args, showOutput](const QString &refusal) {
+          [this, args, showOutput](const QString &refusal) {
             if (!refusal.isEmpty()) {
               mPreviewButton->setEnabled(true);
               mPreview->setPlainText(refusal);
-              return;
-            }
-            if (RemoteDaemon::IsEnabled()) {
-              RemoteDaemon::RunCommand(command, this, showOutput);
               return;
             }
 
@@ -1323,15 +1325,13 @@ void TransferDialog::acceptWithDeletionPreview() {
     }
   };
 
-  const auto runPreview = [this, remoteDaemon, previewed, command, args,
-                           finish, unlock]() {
-    if (remoteDaemon) {
-      // The paths are on the remote rclone's machine, so it runs the dry
-      // run.
-      RemoteDaemon::RunCommand(command, this, finish);
-      return;
-    }
+  if (remoteDaemon) {
+    // The paths are on the remote rclone's machine, so it runs the dry run.
+    RemotePreview::Run(command, this, finish);
+    return;
+  }
 
+  const auto runPreview = [this, previewed, args, finish, unlock]() {
     auto *proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
     UseRclonePassword(proc);
@@ -1372,9 +1372,8 @@ void TransferDialog::acceptWithDeletionPreview() {
   // would turn it into the real run with its delete caps taken off.
   DryRunCheck::Run(
       command,
-      remoteDaemon ? QProcessEnvironment()
-                   : SyncPreview::DryRunEnvironment(
-                         QProcessEnvironment::systemEnvironment(), previewed),
+      SyncPreview::DryRunEnvironment(QProcessEnvironment::systemEnvironment(),
+                                     previewed),
       this, [this, unlock, runPreview](const QString &refusal) {
         if (refusal.isEmpty()) {
           runPreview();

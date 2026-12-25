@@ -162,6 +162,7 @@ void RcloneRcEngine::useRemoteDaemon(const QString &url, const QString &user,
   mEndpoints.clear();
   mOptionIndex = RcSyncRequest::OptionIndex();
   mDaemonMain = QJsonObject();
+  mCommandDisabled = false;
   mCapabilityGeneration++;
   mUrl.clear();
   if (mProcess) {
@@ -219,7 +220,9 @@ void RcloneRcEngine::finishRemoteConnect() {
   if (!mStarting) {
     return;
   }
-  if (mEndpoints.isEmpty() || mOptionIndex.isEmpty()) {
+  // A daemon without --rc-enable-command is asked again each time, so one
+  // restarted with it is noticed.
+  if (mEndpoints.isEmpty() || mOptionIndex.isEmpty() || mCommandDisabled) {
     loadCapabilities();
     return;
   }
@@ -242,6 +245,7 @@ void RcloneRcEngine::spawnDaemon() {
   mEndpoints.clear();
   mOptionIndex = RcSyncRequest::OptionIndex();
   mDaemonMain = QJsonObject();
+  mCommandDisabled = false;
   mCapabilityGeneration++;
 
   if (mProcess) {
@@ -371,6 +375,13 @@ void RcloneRcEngine::loadCapabilities() {
                                             &mOptionIndex, values);
                                         mDaemonMain =
                                             values.value("main").toObject();
+                                        // Older rclones have no such key and
+                                        // always run core/command.
+                                        mCommandDisabled =
+                                            !values.value("rc")
+                                                 .toObject()
+                                                 .value("EnableCommand")
+                                                 .toBool(true);
                                       }
                                       finishStart(true, QString());
                                     });
@@ -651,11 +662,15 @@ void RcloneRcEngine::startSync(const QStringList &args,
   Q_UNUSED(args);
   const QString group = request.payload.value("_group").toString();
   const QString endpoint = request.endpoint;
+  QJsonObject payload = request.payload;
+  if (mReportChanges && endpoint != QLatin1String("sync/bisync")) {
+    payload.insert("combined", true);
+  }
   // What's posted is the sync/* call, so that's what the card shows.
-  const QStringList display = rcCallForDisplay(endpoint, request.payload);
+  const QStringList display = rcCallForDisplay(endpoint, payload);
   const QJsonObject daemonMain = mDaemonMain;
 
-  postAsync(endpoint, request.payload, context,
+  postAsync(endpoint, payload, context,
             [callback, group, request, display,
              daemonMain](const QJsonObject &response, const QString &error) {
               if (!callback) {
@@ -693,7 +708,13 @@ void RcloneRcEngine::startCommandRoute(const QStringList &args,
                                        QObject *context,
                                        const JobCallback &callback,
                                        Fallback fallback) {
-  if (fallback == Fallback::OwnProcess && !isRemote()) {
+  if (mCommandDisabled && isRemote()) {
+    refuse(args, routeNote, RcSyncRequest::CommandDisabledMessage(routeNote),
+           callback);
+    return;
+  }
+  if (fallback == Fallback::Caller ||
+      (fallback == Fallback::OwnProcess && !isRemote())) {
     // The caller runs it as a process of its own and checks a dry run for
     // global.dry_run there (DryRunCheck).
     Diagnostics::appendLog("rc-engine",
@@ -765,17 +786,23 @@ void RcloneRcEngine::startCommandRoute(const QStringList &args,
           startCommand(args, routeNote, contextGuard, callback);
           return;
         }
-        Diagnostics::appendLog("rc-engine", refusal);
-        if (!callback) {
-          return;
-        }
-        StartedJob refused;
-        refused.error = refusal;
-        refused.routeNote = routeNote;
-        refused.displayCommand = rcCommandForDisplay(args);
-        refused.refused = true;
-        callback(refused);
+        refuse(args, routeNote, refusal, callback);
       });
+}
+
+void RcloneRcEngine::refuse(const QStringList &args, const QString &routeNote,
+                            const QString &refusal,
+                            const JobCallback &callback) {
+  Diagnostics::appendLog("rc-engine", refusal);
+  if (!callback) {
+    return;
+  }
+  StartedJob refused;
+  refused.error = refusal;
+  refused.routeNote = routeNote;
+  refused.displayCommand = rcCommandForDisplay(args);
+  refused.refused = true;
+  callback(refused);
 }
 
 void RcloneRcEngine::startCommand(const QStringList &args,

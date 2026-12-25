@@ -30,6 +30,10 @@ struct OptionSpec {
   QString key;
   // rclone's own type name, which decides the JSON shape of the value.
   QString type;
+  // Why one job can't set it, empty when it can. rclone 1.77 marks these
+  // Global (one value for the whole daemon) or Exec (it runs a program) in
+  // options/info and refuses a _config that carries one.
+  QString refusal;
 };
 
 // Flag ("--dry-run") to spec, built from an options/info response.
@@ -85,6 +89,18 @@ struct Request {
 
 Request Build(const QStringList &args, const QString &group,
               const OptionIndex &index);
+
+// What a run on a remote daemon gets when it needs core/command, which
+// rclone 1.77 turns off unless the daemon started with --rc-enable-command.
+// reason is why sync/* can't take the run, when that's known. One line,
+// since the transfer dialog shows an error's last line.
+inline QString CommandDisabledMessage(const QString &reason = QString()) {
+  return QString("This needs a separate rclone on the remote computer%1, and "
+                 "rclone 1.77 and later only start one when the daemon runs "
+                 "with --rc-enable-command. Add that to the rclone rcd "
+                 "command there and restart it.")
+      .arg(reason.isEmpty() ? QString() : QString(" (%1)").arg(reason));
+}
 
 // Why a request Build allows still has to run as a separate rclone, given
 // the daemon's config/dump answer and the NAME=value environment the daemon

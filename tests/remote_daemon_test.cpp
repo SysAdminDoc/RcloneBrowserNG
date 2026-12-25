@@ -3,6 +3,8 @@
 #include "rc_sync_request.h"
 #include "rclone_rc_engine.h"
 #include "remote_daemon.h"
+#include "remote_preview.h"
+#include "sync_preview.h"
 #include "test_rclone.h"
 #include "utils.h"
 
@@ -295,6 +297,46 @@ private slots:
 
   // A null context means the reply isn't tied to any object. Qt refuses a
   // connection whose receiver is null, so the answer was never delivered.
+  // rclone 1.77 without --rc-enable-command takes an async core/command and
+  // only fails it later, so the run would show up as a failed job.
+  void aRunTheDaemonWontTakeNamesTheFlagToAdd() {
+    bool enabled = false;
+    FakeRcServer daemon([&enabled](const QString &path, const QJsonObject &,
+                                   const FakeRcServer::Reply &reply) {
+      if (path == "options/get") {
+        reply(QJsonObject{
+            {"rc", QJsonObject{{"EnableCommand", enabled}}}});
+        return;
+      }
+      reply(startAnswer(path, "/nas.conf"));
+    });
+    QVERIFY(daemon.isListening());
+    RcloneRcEngine engine;
+    engine.useRemoteDaemon(daemon.url(), "user", "pass");
+
+    RcloneRcEngine::StartedJob job;
+    bool answered = false;
+    const auto deleteFolder = [&]() {
+      answered = false;
+      engine.runCommand({"purge", "nas:old"}, this,
+                        [&](const RcloneRcEngine::StartedJob &started) {
+                          job = started;
+                          answered = true;
+                        });
+      return QTest::qWaitFor([&]() { return answered; }, 30000);
+    };
+    QVERIFY(deleteFolder());
+    QVERIFY(job.refused);
+    QVERIFY2(job.error.contains("--rc-enable-command"), qPrintable(job.error));
+    QVERIFY(!daemon.paths().contains("core/command"));
+
+    // Restarted with the flag, the same daemon takes the run.
+    enabled = true;
+    QVERIFY(deleteFolder());
+    QVERIFY(!job.refused);
+    QCOMPARE(job.jobId, 7);
+  }
+
   void aNullContextStillGetsItsAnswer() {
     FakeRcServer daemon([](const QString &path, const QJsonObject &,
                            const FakeRcServer::Reply &reply) {
@@ -711,12 +753,14 @@ private slots:
     mRemote.user = "nasuser";
     mRemote.password = "nas pass";
     QString error = "not up";
+    // Every test after this one needs the daemon, and a loaded PC has taken
+    // 45 seconds to bring it up.
     QVERIFY2(QTest::qWaitFor(
                  [&]() {
                    call("core/version", QJsonObject(), &error);
                    return error.isEmpty();
                  },
-                 30000),
+                 90000),
              qPrintable(error + " / " +
                         QString::fromUtf8(mDaemon->readAll())));
   }
@@ -950,6 +994,50 @@ private slots:
 
     runEngineJob(engine, {"copy", "rbtestnas:src", "rbtestnas:dst-native"});
     QVERIFY(served("dst-native/sub/two.txt"));
+  }
+
+  // The deletion check adds up what a sync would remove. core/transferred
+  // names only the last 100 files, so the rest have to come from elsewhere,
+  // and none of it through core/command.
+  void aPreviewOnTheRemoteDaemonCountsEveryDelete() {
+    if (mDaemon == nullptr) {
+      QSKIP("no daemon");
+    }
+    writeFile("check-src/new.txt", "12345");
+    for (int i = 0; i < 130; i++) {
+      writeFile(QString("check-dst/sub/old%1.txt").arg(i), "abc");
+    }
+    RemoteDaemon::Save(mRemote);
+    int exitCode = -1;
+    QByteArray log;
+    bool done = false;
+    RemotePreview::Run({"sync", "--dry-run", "--use-json-log", "--verbose",
+                        "rbtestnas:check-src", "rbtestnas:check-dst"},
+                       this, [&](int code, const QByteArray &output) {
+                         exitCode = code;
+                         log = output;
+                         done = true;
+                       });
+    QVERIFY(QTest::qWaitFor([&]() { return done; }, 60000));
+    RemoteDaemon::Save(RemoteDaemon::Settings());
+    QVERIFY2(exitCode == 0, log.constData());
+    // The line only a sync/* preview ends with.
+    QVERIFY2(log.contains("new timestamp"), log.constData());
+
+    const SyncPreview::Summary summary = SyncPreview::Parse(log);
+    QCOMPARE(summary.toDelete, 130);
+    QCOMPARE(summary.deleteBytes, qint64(390));
+    QCOMPARE(summary.toTransfer, 1);
+    QVERIFY2(log.contains("new.txt: copy"), log.constData());
+    QVERIFY2(served("check-dst/sub/old0.txt"), "the preview deleted a file");
+    QVERIFY(!served("check-dst/new.txt"));
+
+    RcloneRcEngine engine;
+    engine.useRemoteDaemon(mRemote.url, mRemote.user, mRemote.password);
+    runEngineJob(engine, {"sync", "rbtestnas:check-src",
+                          "rbtestnas:check-dst"});
+    QVERIFY(served("check-dst/new.txt"));
+    QVERIFY(!served("check-dst/sub/old0.txt"));
   }
 
   // bisync --resilient retries a failed copy itself, as many times as

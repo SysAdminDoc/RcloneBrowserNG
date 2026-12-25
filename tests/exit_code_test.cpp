@@ -9,7 +9,8 @@ using RcloneExitCode::Outcome;
 // Every code below was provoked against rclone v1.75.0 on 2026-09-05 rather
 // than copied from the docs table, which the v1.69.0 changelog warned had
 // moved. Two entries in that table are wrong: an unknown flag exits 2, not
-// 1, and a bisync abort exits 7, not 2.
+// 1, and a bisync abort exits 7, not 2. 11 came with v1.77.0 and was provoked
+// on its beta.
 class ExitCodeTest : public QObject {
   Q_OBJECT
 
@@ -53,6 +54,8 @@ private slots:
     QTest::newRow("2 bad command") << 2;       // copy with an unknown flag
     QTest::newRow("6 finished with errors") << 6;
     QTest::newRow("7 fatal") << 7;             // bisync without --resync
+    // copy --max-errors 2 with six files failing
+    QTest::newRow("11 max-errors") << 11;
   }
 
   void realFailuresStayFailures() {
@@ -71,7 +74,7 @@ private slots:
   void everyDocumentedCodeHasItsOwnMessage() {
     QSet<QString> names;
     QSet<QString> explanations;
-    for (int code = 0; code <= 10; ++code) {
+    for (int code = 0; code <= 11; ++code) {
       const auto meaning = Describe(code);
       QVERIFY2(!meaning.name.isEmpty(), qPrintable(QString::number(code)));
       QVERIFY2(!meaning.explanation.isEmpty(),
@@ -80,8 +83,8 @@ private slots:
       explanations.insert(meaning.explanation);
     }
     // "Failed" for everything is what this replaces.
-    QCOMPARE(names.size(), 11);
-    QCOMPARE(explanations.size(), 11);
+    QCOMPARE(names.size(), 12);
+    QCOMPARE(explanations.size(), 12);
   }
 
   // Cancelling a transfer never produces an rclone exit code. On Windows

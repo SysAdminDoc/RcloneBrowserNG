@@ -133,6 +133,13 @@ OptionIndex IndexOptions(const QJsonObject &optionsInfo) {
       spec.section = section;
       spec.key = fieldName.section(QChar('.'), -1);
       spec.type = option.value("Type").toString();
+      if (option.value("Global").toBool()) {
+        spec.refusal =
+            QStringLiteral("is one setting for the whole rclone daemon");
+      } else if (option.value("Exec").toBool()) {
+        spec.refusal = QStringLiteral(
+            "runs a program, which rclone doesn't let one job set");
+      }
       index.insert("--" + QString(name).replace(QChar('_'), QChar('-')), spec);
     }
   }
@@ -260,6 +267,10 @@ Options MapOptions(const QStringList &tokens, const OptionIndex &index) {
       return options;
     }
     const OptionSpec &spec = found.value();
+    if (!spec.refusal.isEmpty()) {
+      options.reason = QString("%1 %2").arg(token, spec.refusal);
+      return options;
+    }
 
     const int deleteMode =
         spec.type == QLatin1String("DeleteMode") ? deleteModeFor(token) : 0;

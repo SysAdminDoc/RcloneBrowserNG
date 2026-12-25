@@ -4817,6 +4817,14 @@ void MainWindow::addTransferViaProcess(
                                        bool verifyAfterTransfer,
                                        bool vssSnapshot,
                                        const std::function<void()> &insteadOfRefusing) {
+  if (RemoteDaemon::IsEnabled()) {
+    // The engine checks a dry run itself when it needs a separate rclone.
+    startRemoteDaemonTransfer(message, source, dest, args, heartbeatUrl,
+                              postCommand, webhookUrl, taskName,
+                              backupDirTemplate, backupRetainCount,
+                              verifyAfterTransfer, vssSnapshot);
+    return;
+  }
   // A separate rclone applies a section's global.dry_run over --dry-run,
   // so a dry run it would turn into a real run doesn't start. Anything
   // else goes straight through.
@@ -4856,13 +4864,6 @@ void MainWindow::launchTransferViaProcess(
     const QString &postCommand, const QString &webhookUrl,
     const QString &taskName, const QString &backupDirTemplate,
     int backupRetainCount, bool verifyAfterTransfer, bool vssSnapshot) {
-  if (RemoteDaemon::IsEnabled()) {
-    startRemoteDaemonTransfer(message, source, dest, args, heartbeatUrl,
-                              postCommand, webhookUrl, taskName,
-                              backupDirTemplate, backupRetainCount,
-                              verifyAfterTransfer, vssSnapshot);
-    return;
-  }
   auto settings = GetSettings();
   int maxConcurrent =
       settings->value("Settings/maxConcurrentTransfers", 0).toInt();
