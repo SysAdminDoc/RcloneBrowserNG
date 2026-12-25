@@ -104,6 +104,10 @@ MountWidget::MountWidget(QProcess *process, const QString &remote,
                      mHealthTimer->stop();
                      mProcess->deleteLater();
                      mRunning = false;
+                     if (mVfsTimer) {
+                       mVfsTimer->stop();
+                       mRefreshListing->setEnabled(false);
+                     }
                      ui.cancel->setEnabled(true);
                      UiPolish::SetCompactToolButton(
                          ui.cancel, "Close mount card",
@@ -131,6 +135,48 @@ MountWidget::MountWidget(QProcess *process, const QString &remote,
   // The mount needs time to establish its filesystem before the first probe.
   QTimer::singleShot(15000, this, &MountWidget::startHealthProbe);
   mHealthTimer->start();
+
+  // The mount's rc (Windows has one) tells what's still waiting to upload
+  // and how big the cache is, and can re-read the remote's folders.
+  if (!mRcAddr.isEmpty()) {
+    auto *cacheLabel = new QLabel("Cache:", ui.details);
+    mVfsStatus = new QLabel("Open the details to read the cache.", ui.details);
+    mVfsStatus->setTextFormat(Qt::PlainText);
+    mVfsStatus->setWordWrap(true);
+    mVfsStatus->setAccessibleName("VFS cache status");
+    mRefreshListing = new QToolButton(ui.details);
+    mRefreshListing->setText("Refresh listing");
+    mRefreshListing->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    mRefreshListing->setAccessibleName("Refresh listing");
+    mRefreshListing->setToolTip(
+        "Re-read every folder of the remote now (rclone vfs/refresh), so "
+        "the first look at a big folder isn't slow and changes made "
+        "elsewhere show up.");
+    // The output toggle and view move down a row to make room.
+    ui.gridLayout_2->removeWidget(ui.showOutput);
+    ui.gridLayout_2->removeWidget(ui.output);
+    ui.gridLayout_2->addWidget(cacheLabel, 2, 0);
+    ui.gridLayout_2->addWidget(mVfsStatus, 2, 1);
+    ui.gridLayout_2->addWidget(mRefreshListing, 2, 2);
+    ui.gridLayout_2->addWidget(ui.showOutput, 3, 0, 1, 2);
+    ui.gridLayout_2->addWidget(ui.output, 4, 0, 1, 3);
+    QObject::connect(mRefreshListing, &QToolButton::clicked, this,
+                     &MountWidget::refreshListing);
+    mVfsTimer = new QTimer(this);
+    mVfsTimer->setInterval(10000);
+    QObject::connect(mVfsTimer, &QTimer::timeout, this,
+                     &MountWidget::showVfsCache);
+    // Read only while the line can be seen: each read is two rclone calls.
+    QObject::connect(ui.showDetails, &QToolButton::toggled, this,
+                     [this](bool open) {
+                       if (open && mRunning) {
+                         showVfsCache();
+                         mVfsTimer->start();
+                       } else {
+                         mVfsTimer->stop();
+                       }
+                     });
+  }
 
   UiPolish::SetStatus(ui.showDetails, "success", "Mounted");
 }
@@ -233,12 +279,13 @@ QString MountWidget::rcAddr() const {
 }
 
 void MountWidget::runRcCommandAsync(const QString &command,
-                                    RcCommandCallback callback) {
+                                    RcCommandCallback callback,
+                                    const QStringList &params, int timeoutMs) {
   auto *process = new QProcess(this);
   process->setProperty("rcCommandFinished", false);
 
   QStringList args;
-  args << "rc" << command << "--rc-addr" << rcAddr();
+  args << "rc" << command << params << "--rc-addr" << rcAddr();
 
   auto complete = [process, callback = std::move(callback)](
                       bool success, const QByteArray &output,
@@ -278,7 +325,7 @@ void MountWidget::runRcCommandAsync(const QString &command,
                                 QStringLiteral("failed to start rclone rc"));
                      }
                    });
-  QTimer::singleShot(5000, process, [process, complete]() mutable {
+  QTimer::singleShot(timeoutMs, process, [process, complete]() mutable {
     if (process->state() != QProcess::NotRunning) {
       process->kill();
       complete(false, QByteArray(), QStringLiteral("rclone rc timed out"));
@@ -292,11 +339,147 @@ void MountWidget::runRcCommandAsync(const QString &command,
   process->start(GetRclone(), args, QIODevice::ReadOnly);
 }
 
+void MountWidget::readVfsCache(VfsReadCallback callback) {
+  const QPointer<MountWidget> self(this);
+  runRcCommandAsync(
+      "vfs/stats", [self, callback](bool statsOk, const QByteArray &stats,
+                                    const QString &statsError) {
+        if (!self) {
+          return;
+        }
+        VfsCacheReading reading;
+        VfsUploadState fromStats;
+        QString error = statsError;
+        if (statsOk) {
+          reading.cacheBytes = ParseVfsCacheBytes(stats);
+          fromStats = ParseVfsStatsUploadState(stats);
+          if (!fromStats.valid) {
+            error = fromStats.error;
+          }
+        }
+        self->runRcCommandAsync(
+            "vfs/queue",
+            [self, callback, reading, fromStats,
+             error](bool queueOk, const QByteArray &queue,
+                    const QString &queueError) mutable {
+              if (!self) {
+                return;
+              }
+              VfsUploadState fromQueue;
+              if (queueOk) {
+                fromQueue = ParseVfsQueueState(queue);
+              }
+              // The queue has each file's size, so it wins when it answers.
+              if (fromQueue.valid) {
+                reading.pending = fromQueue;
+                error.clear();
+              } else if (fromStats.valid) {
+                reading.pending = fromStats;
+                error.clear();
+              } else if (error.isEmpty()) {
+                error = queueOk ? fromQueue.error : queueError;
+              }
+              callback(reading, error);
+            });
+      });
+}
+
+void MountWidget::showVfsCache() {
+  if (!mVfsStatus || !mRunning || mVfsReadInFlight || mRefreshing) {
+    return;
+  }
+  mVfsReadInFlight = true;
+  readVfsCache([this](const VfsCacheReading &reading, const QString &error) {
+    mVfsReadInFlight = false;
+    if (mRefreshing) {
+      return;
+    }
+    mVfsStatus->setText(error.isEmpty()
+                            ? DescribeVfsCache(reading)
+                            : QString("Couldn't read the cache: %1").arg(error));
+  });
+}
+
+void MountWidget::refreshListing() {
+  if (!mRunning || mRefreshing) {
+    return;
+  }
+  mRefreshing = true;
+  mRefreshListing->setEnabled(false);
+  mVfsStatus->setText("Re-reading every folder of the remote…");
+  const QPointer<MountWidget> self(this);
+  runRcCommandAsync(
+      "vfs/refresh",
+      [self](bool ok, const QByteArray &output, const QString &error) {
+        if (!self) {
+          return;
+        }
+        const qint64 jobId = ok ? ParseRcJobId(output) : -1;
+        if (jobId < 0) {
+          self->finishRefresh(
+              QString("The listing wasn't refreshed: %1")
+                  .arg(ok ? QString("rclone didn't start it.") : error));
+          return;
+        }
+        self->pollRefresh(jobId);
+      },
+      VfsRefreshParams());
+}
+
+void MountWidget::pollRefresh(qint64 jobId) {
+  const QPointer<MountWidget> self(this);
+  QTimer::singleShot(1000, this, [self, jobId]() {
+    if (!self) {
+      return;
+    }
+    if (!self->mRunning) {
+      self->finishRefresh(QString());
+      return;
+    }
+    self->runRcCommandAsync(
+        "job/status",
+        [self, jobId](bool ok, const QByteArray &output,
+                      const QString &error) {
+          if (!self) {
+            return;
+          }
+          const RcJobStatus status =
+              ok ? ParseRcJobStatus(output) : RcJobStatus();
+          if (!status.valid) {
+            self->finishRefresh(
+                QString("Couldn't tell whether the refresh finished: %1")
+                    .arg(ok ? QString("rclone gave no job status.") : error));
+            return;
+          }
+          if (!status.finished) {
+            self->pollRefresh(jobId);
+            return;
+          }
+          self->finishRefresh(
+              status.success
+                  ? QString("Listing refreshed in %1 s.")
+                        .arg(qMax(1, qRound(status.seconds)))
+                  : QString("The listing wasn't refreshed: %1")
+                        .arg(status.error));
+        },
+        {QString("jobid=%1").arg(jobId)});
+  });
+}
+
+void MountWidget::finishRefresh(const QString &result) {
+  mRefreshing = false;
+  mRefreshListing->setEnabled(mRunning);
+  if (!result.isEmpty()) {
+    // It stays until the next read puts the cache line back.
+    mVfsStatus->setText(result);
+    ui.output->appendPlainText(result);
+  }
+}
+
 void MountWidget::confirmNoPendingVfsUploads(std::function<void(bool)> callback) {
-  auto showDecision = [this, callback = std::move(callback)](
-                          const VfsUploadState &state,
-                          const QString &error) mutable {
-    if (!state.valid) {
+  readVfsCache([this, callback = std::move(callback)](
+                   const VfsCacheReading &reading, const QString &error) {
+    if (!error.isEmpty() || !reading.pending.valid) {
       const int button = QMessageBox::warning(
           this, "Unmount",
           QString("Rclone Browser NG could not check whether the VFS cache has "
@@ -310,63 +493,33 @@ void MountWidget::confirmNoPendingVfsUploads(std::function<void(bool)> callback)
       return;
     }
 
-    if (!state.hasPendingUploads()) {
+    // The card's cache line and this question quote the same reading.
+    if (mVfsStatus) {
+      mVfsStatus->setText(DescribeVfsCache(reading));
+    }
+    if (!reading.pending.hasPendingUploads()) {
       if (callback) {
         callback(true);
       }
       return;
     }
 
-    const QString bytes =
-        state.bytesKnown ? FormatUploadByteSize(state.pendingBytes)
-                         : QString("unknown size");
+    const QString cache =
+        reading.cacheBytes < 0
+            ? QString()
+            : QString(" The cache holds %1 in all.")
+                  .arg(FormatUploadByteSize(
+                      static_cast<quint64>(reading.cacheBytes)));
     const int button = QMessageBox::warning(
         this, "Pending uploads",
-        QString("The VFS cache still has %1 file(s) / %2 not yet uploaded.\n\n"
+        QString("The VFS cache still has %1 waiting to upload.%2\n\n"
                 "Unmount anyway?")
-            .arg(state.pendingFiles)
-            .arg(bytes),
+            .arg(DescribePendingUploads(reading.pending), cache),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (callback) {
       callback(button == QMessageBox::Yes);
     }
-  };
-
-  runRcCommandAsync(
-      "vfs/queue",
-      [this, showDecision](bool success, const QByteArray &output,
-                           const QString &commandError) mutable {
-        VfsUploadState state;
-        QString error = commandError;
-        if (success) {
-          state = ParseVfsQueueState(output);
-          if (!state.valid) {
-            error = state.error;
-          }
-        }
-        if (state.valid) {
-          showDecision(state, error);
-          return;
-        }
-
-        runRcCommandAsync(
-            "vfs/stats",
-            [showDecision, error](bool statsSuccess,
-                                   const QByteArray &statsOutput,
-                                   const QString &statsError) mutable {
-              VfsUploadState statsState;
-              QString finalError = error;
-              if (statsSuccess) {
-                statsState = ParseVfsStatsUploadState(statsOutput);
-                if (!statsState.valid) {
-                  finalError = statsState.error;
-                }
-              } else if (finalError.isEmpty()) {
-                finalError = statsError;
-              }
-              showDecision(statsState, finalError);
-            });
-      });
+  });
 }
 
 void MountWidget::runUnmountHelper(const QString &program,

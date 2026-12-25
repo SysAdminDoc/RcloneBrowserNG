@@ -117,6 +117,62 @@ VfsUploadState ParseVfsStatsUploadState(const QByteArray &json) {
   return state;
 }
 
+qint64 ParseVfsCacheBytes(const QByteArray &statsJson) {
+  const QJsonObject diskCache =
+      QJsonDocument::fromJson(statsJson).object().value("diskCache").toObject();
+  if (!hasNumericValue(diskCache, "bytesUsed")) {
+    return -1;
+  }
+  return static_cast<qint64>(numericBytes(diskCache, "bytesUsed"));
+}
+
+QString DescribePendingUploads(const VfsUploadState &state) {
+  if (!state.hasPendingUploads()) {
+    return QStringLiteral("nothing");
+  }
+  const QString files = state.pendingFiles == 1
+                            ? QStringLiteral("1 file")
+                            : QString("%1 files").arg(state.pendingFiles);
+  return QString("%1 (%2)").arg(
+      files, state.bytesKnown ? FormatUploadByteSize(state.pendingBytes)
+                              : QStringLiteral("size unknown"));
+}
+
+QString DescribeVfsCache(const VfsCacheReading &reading) {
+  QString text = QStringLiteral("Waiting to upload: ") +
+                 DescribePendingUploads(reading.pending) + QLatin1Char('.');
+  text += reading.cacheBytes < 0
+              ? QStringLiteral(" No disk cache.")
+              : QStringLiteral(" Cache: ") +
+                    FormatUploadByteSize(
+                        static_cast<quint64>(reading.cacheBytes));
+  return text;
+}
+
+QStringList VfsRefreshParams() {
+  return {QStringLiteral("recursive=true"), QStringLiteral("_async=true")};
+}
+
+qint64 ParseRcJobId(const QByteArray &json) {
+  const QJsonValue id = QJsonDocument::fromJson(json).object().value("jobid");
+  return id.isDouble() ? static_cast<qint64>(id.toDouble()) : -1;
+}
+
+RcJobStatus ParseRcJobStatus(const QByteArray &json) {
+  RcJobStatus status;
+  const QJsonDocument doc = QJsonDocument::fromJson(json);
+  if (!doc.isObject() || !doc.object().contains("finished")) {
+    return status;
+  }
+  const QJsonObject root = doc.object();
+  status.valid = true;
+  status.finished = root.value("finished").toBool();
+  status.success = root.value("success").toBool();
+  status.error = root.value("error").toString();
+  status.seconds = root.value("duration").toDouble();
+  return status;
+}
+
 QString FormatUploadByteSize(quint64 size) {
   static const char prefix[] = "KMGTPE";
   for (int i = sizeof(prefix) - 2; i >= 0; i--) {

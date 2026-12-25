@@ -74,13 +74,12 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: all `QMessageBox` text, `setText`/`setToolTip`/`setAccessibleName` literals and status strings are wrapped in `tr()`; `qt_add_translations` (or `lupdate`/`lrelease` targets) regenerates `translations/rclonebrowser_en.ts`; the generated `.qm` is embedded via `resources.qrc` and loads at startup; a test asserts the `.ts` contains more than 400 source strings.
   Complexity: L
 
-- [ ] P2 — Warm and inspect the VFS cache on active mounts
-  Why: first access to a large mounted directory is slow because the listing is cold, and pending uploads are invisible until unmount warns about them; both are already solved by rc endpoints the app does not call.
-  Evidence: `src/mount_widget.cpp` and `src/vfs_upload_state.cpp` use no rc endpoints; rclone.org/rc documents `vfs/refresh`, `vfs/queue`, `vfs/stats` and `mount/listmounts`; `mmozeiko#132`.
-  Touches: `src/mount_widget.{ui,cpp}`, `src/rclone_rc_engine.{h,cpp}`, `src/vfs_upload_state.{h,cpp}`
-  Acceptance: a mounted remote's panel offers "Refresh listing" (posting `vfs/refresh` with `recursive`) and shows the pending-upload count and cache size from `vfs/queue` and `vfs/stats`, refreshed on a timer; the existing dirty-cache unmount warning quotes the same numbers.
-  Complexity: M
-  Note (2026-11-15): the author of Monti, another rclone GUI, wrote it after a "VFS cache that had grown to 40 GB" went unnoticed (forum.rclone.org topic 54504).
+- [ ] P3 — Give Linux and macOS mounts the rc endpoint Windows mounts have
+  Why: a mount card's cache line (uploads waiting, cache size) and its Refresh listing button read the mount's rc, and only a Windows mount is started with one, so on Linux and macOS the card has neither and unmounting can't warn about uploads still waiting.
+  Evidence: `MainWindow::launchMount` adds `--rc --rc-addr` and the per-mount rc login only under `Q_OS_WIN32`; `MountWidget` builds the cache line only when it has an rc address; `MountWidget::cancel` asks `confirmNoPendingVfsUploads` only on Windows.
+  Touches: `src/main_window.cpp`, `src/mount_widget.cpp`
+  Acceptance: a FUSE mount on Linux and an nfsmount or FUSE mount on macOS start with the same random rc login and port as Windows, their cards show the cache line and Refresh listing, and unmounting one with uploads waiting asks first; checked on a Linux and a macOS machine.
+  Complexity: S
 
 - [ ] P2 — Build the remote-creation form from `config/providers` instead of handing off to a terminal
   Why: the dialog already fetches the full provider schema and then throws it away, telling the user it will open rclone's interactive setup in a terminal — which is the single largest source of friction for anyone who came to a GUI to avoid the CLI, and it is the reason `rclone config` needs a working terminal emulator at all.
@@ -330,7 +329,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 - P2 "Show what a finished sync, copy or move changed": rclone's v1.76.1 rc docs say that when an operation fails, its reports are only available if it ran with `_async`, as part of the job output.
 - P2 "Keep the computer awake while jobs run": rclone#10519 (opened 2026-12-02) reports that on Linux, in-flight FUSE requests already block suspend.
 - P2 "Start RcloneBrowserNG at login": Rclone Manager v0.3.8 (2026-12-07) added "Start Early at Sign-In (Windows)" through Task Scheduler.
-- P2 "Warm and inspect the VFS cache on active mounts": its evidence line ("use no rc endpoints") is out of date. `MountWidget::confirmNoPendingVfsUploads` (`src/mount_widget.cpp:279`) already posts `vfs/queue` (:320) and `vfs/stats` (:337) before unmounting a Windows mount. What's still missing is the live display and `vfs/refresh`. RaiDrive 2026.10.49 lists files waiting to upload at the top of its monitor, and rclone#10445 asks rclone for upload progress on mounts.
 - P3 "Read a core/command child's exit code when the task logs to its own file" and the other `core/command` items: on rclone 1.77, `core/command` needs `--rc-enable-command` (see the P1 item above).
 
 ## Research-Driven Additions (2026-12-25)

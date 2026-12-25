@@ -3,6 +3,7 @@
 #include "pch.h"
 #include "mount_health.h"
 #include "ui_mount_widget.h"
+#include "vfs_upload_state.h"
 #include <functional>
 
 class MountWidget : public QWidget {
@@ -60,8 +61,28 @@ private:
   QString rcAddr() const;
   using RcCommandCallback =
       std::function<void(bool, const QByteArray &, const QString &)>;
-  void runRcCommandAsync(const QString &command, RcCommandCallback callback);
+  // params are rc's key=value arguments, like "recursive=true".
+  void runRcCommandAsync(const QString &command, RcCommandCallback callback,
+                         const QStringList &params = QStringList(),
+                         int timeoutMs = 5000);
   void confirmNoPendingVfsUploads(std::function<void(bool)> callback);
+
+  // The cache line in the details, where the mount has an rc (Windows):
+  // the uploads waiting and the cache's size, read again every few seconds
+  // while the details are open, and a button that re-reads the listing.
+  QLabel *mVfsStatus = nullptr;
+  QToolButton *mRefreshListing = nullptr;
+  QTimer *mVfsTimer = nullptr;
+  bool mVfsReadInFlight = false;
+  using VfsReadCallback =
+      std::function<void(const VfsCacheReading &, const QString &)>;
+  // vfs/stats, then vfs/queue. The error is empty when either answered.
+  void readVfsCache(VfsReadCallback callback);
+  void showVfsCache();
+  void refreshListing();
+  void pollRefresh(qint64 jobId);
+  void finishRefresh(const QString &result);
+  bool mRefreshing = false;
   void beginUnmount();
   void runUnmountHelper(const QString &program, const QStringList &arguments);
   void reportUnmountFailure(const QString &reason);
