@@ -13,6 +13,10 @@ namespace DryRunCheck {
 
 // Empty when the dry run stays dry, else why it doesn't start.
 using Callback = std::function<void(const QString &refusal)>;
+// The same, with the config the dump printed. It holds the remotes' secrets,
+// so it's never logged.
+using ConfigCallback =
+    std::function<void(const QString &refusal, const QJsonObject &config)>;
 
 // Runs `rclone config dump` the way args would run, through the remote
 // rclone when one is set up and on this PC otherwise, and calls back with
@@ -21,10 +25,14 @@ using Callback = std::function<void(const QString &refusal)>;
 // is what the rclone on this PC gets; empty means this PC's own.
 void Run(const QStringList &args, const QProcessEnvironment &environment,
          QObject *context, const Callback &callback);
+void RunWithConfig(const QStringList &args,
+                   const QProcessEnvironment &environment, QObject *context,
+                   const ConfigCallback &callback);
 
 // The refusal for `rclone config dump` output: exitCode and output from
-// the dump, environment as NAME=value.
+// the dump, environment as NAME=value. config gets what the dump holds.
 QString RefusalFor(int exitCode, const QByteArray &output,
-                   const QStringList &environment);
+                   const QStringList &environment,
+                   QJsonObject *config = nullptr);
 
 } // namespace DryRunCheck

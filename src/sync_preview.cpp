@@ -1,4 +1,5 @@
 #include "sync_preview.h"
+#include "connection_string.h"
 
 namespace SyncPreview {
 
@@ -83,238 +84,96 @@ const ReadOption kReadOptions[] = {
     {"copy-dest", "copy_dest", true},
 };
 
-// The fields of a list rclone reads with Go's encoding/csv: a SpaceSepList
-// like a union's upstreams (fs/config_list.go), a []string option such as
-// global.compare_dest (fs/config/configstruct), or a stringArray flag's
-// environment variable, split on commas (fs/config/flags). A field can be
-// quoted, with a doubled quote for one. Every one of those reads only the
-// first record, so an unquoted line feed ends the list, and Go skips blank
-// lines before it. Empty when Go would refuse it.
-QStringList ListFields(const QString &text, QChar separator) {
-  const auto at = [&text](qsizetype i, char c) {
-    return i < text.size() && text.at(i) == QLatin1Char(c);
-  };
-  // Go's csv ends a line at "\n" or "\r\n", and drops a "\r" at the end.
-  const auto lineEnd = [&](qsizetype i) {
-    return i >= text.size() || at(i, '\n') ||
-           (at(i, '\r') && (i + 1 == text.size() || at(i + 1, '\n')));
-  };
-  qsizetype i = 0;
-  while (i < text.size() && lineEnd(i)) {
-    i++; // a blank line
-  }
-  QStringList fields;
-  if (i >= text.size()) {
-    return fields;
-  }
-  for (;;) {
-    QString field;
-    if (at(i, '"')) {
-      for (i++;; i++) {
-        if (i >= text.size()) {
-          return QStringList(); // no closing quote
-        }
-        if (at(i, '"')) {
-          if (at(i + 1, '"')) {
-            i++;
-          } else {
-            break;
-          }
-        } else if (at(i, '\r') && at(i + 1, '\n')) {
-          continue; // Go reads a quoted "\r\n" as "\n"
-        }
-        field += text.at(i);
-      }
-      i++; // the closing quote
-      if (!lineEnd(i) && text.at(i) != separator) {
-        return QStringList();
-      }
-    } else {
-      for (; !lineEnd(i) && text.at(i) != separator; i++) {
-        if (at(i, '"')) {
-          return QStringList(); // a bare quote
-        }
-        field += text.at(i);
-      }
-    }
-    fields << field;
-    if (lineEnd(i)) {
-      return fields;
-    }
-    i++; // the separator, which leaves an empty field when the line ends
-  }
+using ConnectionString::ListFields;
+
+// The variable that sets a remote's option (ConfigToEnv in fs/config.go).
+QString SectionVariable(const QString &section, const QString &key) {
+  return "RCLONE_CONFIG_" +
+         (section + QLatin1Char('_') +
+          QString(key).replace(QLatin1Char('-'), QLatin1Char('_')))
+             .toUpper();
 }
 
-bool IsConfigParam(QChar c) {
-  const char16_t u = c.unicode();
-  return (u >= u'a' && u <= u'z') || (u >= u'A' && u <= u'Z') ||
-         (u >= u'0' && u <= u'9') || u == u'_' || u == u'.';
+// The text an alias or a crypt opens for path below its own remote
+// (fspath.JoinRootPath).
+QString JoinRootPath(const QString &remote, const QString &path) {
+  const QString from = QDir::fromNativeSeparators(remote);
+  if (path.isEmpty()) {
+    return from;
+  }
+  const QString root = ConnectionString::Parse(from).path;
+  return from.left(from.size() - root.size()) +
+         QDir::cleanPath(root.isEmpty() ? path : root + "/" + path);
 }
 
-// The key=value options in a connection string, read the way rclone's
-// fs/fspath.Parse reads them: "remote,a=1,b:path" or ":backend,a='x:y':path",
-// where a key with no value is "true" and a doubled quote inside quotes is
-// one quote. Empty for a local path, a plain "remote:path" and anything
-// rclone refuses.
-QList<QPair<QString, QString>> ConnectionOptions(const QString &path) {
-  using Options = QList<QPair<QString, QString>>;
-  Options options;
-  if (!path.contains(QLatin1Char(':'))) {
-    return options;
-  }
-  enum class State { Name, Param, Value, Quoted, AfterQuote };
-  State state = State::Name;
-  qsizetype prev = 0;
-  QString param;
-  QChar quote;
-  bool doubled = false;
-  for (qsizetype i = 0; i < path.size(); i++) {
-    const QChar c = path.at(i);
-    switch (state) {
-    case State::Name:
-      if (i == 0 && c == QLatin1Char(':')) {
-        break; // an on-the-fly backend
-      }
-      if (c == QLatin1Char('/') || c == QLatin1Char('\\') ||
-          c == QLatin1Char(':')) {
-        return Options(); // a local path, or a remote with no options
-      }
-      if (c == QLatin1Char(',')) {
-        if (i == 0 || (i == 1 && path.at(0) == QLatin1Char(':'))) {
-          return Options(); // no name
-        }
-        prev = i + 1;
-        state = State::Param;
-      }
-      break;
-    case State::Param:
-      if (c == QLatin1Char(':') || c == QLatin1Char(',') ||
-          c == QLatin1Char('=')) {
-        param = path.mid(prev, i - prev);
-        if (param.isEmpty()) {
-          return Options();
-        }
-        prev = i + 1;
-        if (c == QLatin1Char('=')) {
-          state = State::Value;
-        } else {
-          options.append({param, QStringLiteral("true")});
-          if (c == QLatin1Char(':')) {
-            return options;
-          }
-        }
-      } else if (!IsConfigParam(c)) {
-        return Options();
-      }
-      break;
-    case State::Value:
-      if ((c == QLatin1Char('\'') || c == QLatin1Char('"')) && i == prev) {
-        quote = c;
-        state = State::Quoted;
-        prev = i + 1;
-        doubled = false;
-      } else if (c == QLatin1Char(':') || c == QLatin1Char(',')) {
-        options.append({param, path.mid(prev, i - prev)});
-        prev = i + 1;
-        if (c == QLatin1Char(':')) {
-          return options;
-        }
-        state = State::Param;
-      }
-      break;
-    case State::Quoted:
-      if (c == quote) {
-        state = State::AfterQuote;
-      }
-      break;
-    case State::AfterQuote:
-      if (c == QLatin1Char(':') || c == QLatin1Char(',')) {
-        QString value = path.mid(prev, i - 1 - prev);
-        if (doubled) {
-          value.replace(QString(2, quote), QString(quote));
-        }
-        options.append({param, value});
-        prev = i + 1;
-        if (c == QLatin1Char(':')) {
-          return options;
-        }
-        state = State::Param;
-      } else if (c == quote) {
-        state = State::Quoted; // a doubled quote
-        doubled = true;
-      } else {
-        return Options();
-      }
-      break;
-    }
-  }
-  return Options(); // it ended before its path
-}
+// Reads the global. options rclone sets from the paths it opens: those in
+// the path's connection string, and those rclone.conf or the environment
+// gives its remote.
+class PathGlobals {
+public:
+  PathGlobals(const QProcessEnvironment &environment, const QJsonObject &config)
+      : mEnvironment(environment), mConfig(config) {}
 
-// Appends a --flag=value for each global. option rclone reads from path,
-// then those of a remote written inside one of its options (an alias's
-// remote=, say), which rclone opens after it. A nested value is shorter
-// than the path that holds it, and the depth is capped too.
-void AppendGlobals(const QString &path, QStringList &globals, int depth) {
-  const QList<QPair<QString, QString>> options = ConnectionOptions(path);
-  for (const QPair<QString, QString> &option : options) {
-    if (!option.first.startsWith(QLatin1String("global."))) {
-      continue;
+  // Appends a --flag=value for each global. option of path, then those of
+  // the remotes its options name (an alias's remote=, say), which rclone
+  // opens after it.
+  void open(const QString &path, QStringList &globals, int depth = 0) {
+    const ConnectionString::Parsed parsed = ConnectionString::Parse(path);
+    if (!parsed.valid || depth >= 16) {
+      return;
     }
-    const QString name = option.first.mid(7);
+    // The backend an on-the-fly path names (":combine,..."), or the type a
+    // configured remote has, which is empty when nothing here gives it.
+    QString type = QStringLiteral("local");
+    if (parsed.name.startsWith(QLatin1Char(':'))) {
+      type = parsed.name.mid(1);
+    } else if (!parsed.name.isEmpty()) {
+      type = read(parsed, QString(), QStringLiteral("type"));
+    }
     for (const ReadOption &known : kReadOptions) {
-      if (known.global != nullptr && name == QLatin1String(known.global)) {
-        globals << "--" + QString::fromLatin1(known.flag) + "=" +
-                       option.second;
+      if (known.global != nullptr) {
+        const QString value =
+            read(parsed, QString(),
+                 QStringLiteral("global.") + QLatin1String(known.global));
+        if (!value.isNull()) {
+          globals << "--" + QString::fromLatin1(known.flag) + "=" + value;
+        }
       }
     }
-  }
-  if (depth >= 16 || options.isEmpty()) {
-    return;
-  }
-  // The backend an on-the-fly path names (":combine,..."). A configured
-  // remote's type is in rclone.conf, so it stays empty for one.
-  const QString backend =
-      path.startsWith(QLatin1Char(':'))
-          ? path.mid(1, path.indexOf(QLatin1Char(',')) - 1)
-          : QString();
-  // A union reads its older remotes only when upstreams is empty
-  // (backend/union NewFs), and a combine has none. The last value given
-  // for an option is the one rclone keeps.
-  bool upstreamsSet = backend == QLatin1String("combine");
-  for (const QPair<QString, QString> &option : options) {
-    if (option.first == QLatin1String("upstreams")) {
-      upstreamsSet = !option.second.isEmpty();
+
+    // The backends that open another remote. No other option is opened, so a
+    // path in a description or a global.backup_dir isn't.
+    static const QStringList kOneRemote{
+        QStringLiteral("alias"),    QStringLiteral("archive"),
+        QStringLiteral("cache"),    QStringLiteral("chunker"),
+        QStringLiteral("compress"), QStringLiteral("crypt"),
+        QStringLiteral("hasher")};
+    if (type.isEmpty() || kOneRemote.contains(type)) {
+      const QString remote = read(parsed, type, QStringLiteral("remote"));
+      if (!remote.isEmpty()) {
+        open(JoinRootPath(remote, parsed.path), globals, depth + 1);
+      }
     }
-  }
-  for (const QPair<QString, QString> &option : options) {
-    // A global. or override. value is a setting, so a path in one (a
-    // global.backup_dir, say) isn't opened with the remote that holds it.
-    if (option.first.startsWith(QLatin1String("global.")) ||
-        option.first.startsWith(QLatin1String("override."))) {
-      continue;
+    const bool combine = type == QLatin1String("combine");
+    if (!type.isEmpty() && !combine && type != QLatin1String("union")) {
+      return;
     }
-    // A union's or a combine's upstreams (and a union's older remotes) is a
-    // list, and rclone opens every entry. A union's entries start with the
-    // remote.
-    if (option.first != QLatin1String("upstreams") &&
-        option.first != QLatin1String("remotes")) {
-      AppendGlobals(option.second, globals, depth + 1);
-      continue;
+    // A union's or a combine's upstreams is a list, and rclone opens every
+    // entry. A union reads its older remotes only when upstreams is empty
+    // (backend/union NewFs), and a combine has none.
+    QString upstreams = read(parsed, type, QStringLiteral("upstreams"));
+    if (upstreams.isEmpty() && !combine) {
+      upstreams = read(parsed, type, QStringLiteral("remotes"));
     }
-    if (option.first == QLatin1String("remotes") && upstreamsSet) {
-      continue;
-    }
-    for (QString upstream : ListFields(option.second, QLatin1Char(' '))) {
+    for (QString upstream : ListFields(upstreams, QLatin1Char(' '))) {
       const qsizetype equals = upstream.indexOf(QLatin1Char('='));
-      if (backend == QLatin1String("combine")) {
+      if (combine) {
         // backend/combine splits an entry at its first '=', so the dir
         // before it can hold a ',' or a ':'.
         upstream = upstream.mid(equals + 1);
-      } else if (backend.isEmpty() &&
-                 option.first == QLatin1String("upstreams")) {
-        // A configured remote may be a union or a combine. A dir= that
-        // comes before any ':' or ',' can only be a combine's.
+      } else if (type.isEmpty()) {
+        // It may be a union or a combine. A dir= that comes before any ':'
+        // or ',' can only be a combine's.
         qsizetype stop = 0;
         while (stop < upstream.size() &&
                upstream.at(stop) != QLatin1Char(':') &&
@@ -325,10 +184,44 @@ void AppendGlobals(const QString &path, QStringList &globals, int depth) {
           upstream = upstream.mid(equals + 1);
         }
       }
-      AppendGlobals(upstream, globals, depth + 1);
+      open(upstream, globals, depth + 1);
     }
   }
-}
+
+private:
+  // The value rclone takes for one of the remote's options, null when
+  // nothing sets it: the last one in the connection string, then
+  // RCLONE_<TYPE>_<KEY> for the backend's own options, then the remote's
+  // variable, then its section in rclone.conf, where an empty value counts
+  // as none (fs/configmap.go, measured on v1.76.1). A plain path reads
+  // [local].
+  QString read(const ConnectionString::Parsed &parsed, const QString &type,
+               const QString &key) const {
+    for (qsizetype i = parsed.options.size() - 1; i >= 0; i--) {
+      if (parsed.options.at(i).key == key) {
+        const QString value = parsed.options.at(i).value;
+        return value.isNull() ? QStringLiteral("") : value;
+      }
+    }
+    const QString name =
+        parsed.name.isEmpty() ? QStringLiteral("local") : parsed.name;
+    for (const QString &variable :
+         {type.isEmpty() ? QString()
+                         : "RCLONE_" + (type + QLatin1Char('_') + key).toUpper(),
+          SectionVariable(name, key)}) {
+      if (!variable.isEmpty() && mEnvironment.contains(variable)) {
+        const QString value = mEnvironment.value(variable);
+        return value.isNull() ? QStringLiteral("") : value;
+      }
+    }
+    const QString value =
+        mConfig.value(name).toObject().value(key).toString();
+    return value.isEmpty() ? QString() : value;
+  }
+
+  const QProcessEnvironment &mEnvironment;
+  const QJsonObject &mConfig;
+};
 
 // The flags that make a removed file go into a backup instead, as the
 // summary names them.
@@ -401,7 +294,8 @@ RunFlags FlagsIn(const QStringList &arguments) {
 }
 
 QStringList EffectiveArguments(const QStringList &arguments,
-                               const QProcessEnvironment &environment) {
+                               const QProcessEnvironment &environment,
+                               const QJsonObject &config) {
   QStringList defaults;
   for (const ReadOption &option : kReadOptions) {
     const QString flag = QString::fromLatin1(option.flag);
@@ -420,7 +314,8 @@ QStringList EffectiveArguments(const QStringList &arguments,
   // rclone sets a path's global. options when it opens the path, so one
   // from a later path wins. It opens the source and the destination first
   // (cmd.NewFsSrcDst), and the rest come below. Only these flags name a
-  // path, and a pattern is never opened, whatever it looks like.
+  // path, and a pattern is never opened, whatever it looks like. The first
+  // argument that isn't a flag is the command.
   static const QStringList kPatternFlags{QStringLiteral("--exclude"),
                                          QStringLiteral("--include"),
                                          QStringLiteral("--filter")};
@@ -470,9 +365,10 @@ QStringList EffectiveArguments(const QStringList &arguments,
     }
   }
 
+  PathGlobals opener(environment, config);
   QStringList globals;
-  for (const QString &path : positional) {
-    AppendGlobals(path, globals, 0);
+  for (const QString &path : positional.mid(1)) {
+    opener.open(path, globals);
   }
   if (arguments.value(0) == QLatin1String("bisync")) {
     // Bisync runs on a copy of the config made once both paths are open
@@ -511,11 +407,13 @@ QStringList EffectiveArguments(const QStringList &arguments,
   // sync builds the run a second time after its delete pass and reads more
   // of what those folders set then, which this doesn't follow yet.
   QStringList later;
-  AppendGlobals(backup, later, 0);
+  if (!backup.isEmpty()) {
+    opener.open(backup, later);
+  }
   replacePaths(later);
   for (const QString &path :
        compareDests.isEmpty() ? copyDests : compareDests) {
-    AppendGlobals(path, later, 0);
+    opener.open(path, later);
   }
   for (const QString &global : later) {
     const QString name = global.section(QLatin1Char('='), 0, 0);
@@ -549,10 +447,44 @@ QStringList DryRunExtras(Command command,
 }
 
 QProcessEnvironment DryRunEnvironment(QProcessEnvironment environment,
-                                      Command command) {
-  if (command != Command::Bisync) {
-    environment.remove(QStringLiteral("RCLONE_MAX_DELETE"));
-    environment.remove(QStringLiteral("RCLONE_MAX_DELETE_SIZE"));
+                                      Command command,
+                                      const QJsonObject &config) {
+  if (command == Command::Bisync) {
+    return environment;
+  }
+  environment.remove(QStringLiteral("RCLONE_MAX_DELETE"));
+  environment.remove(QStringLiteral("RCLONE_MAX_DELETE_SIZE"));
+  static const QStringList kCaps{QStringLiteral("global.max_delete"),
+                                 QStringLiteral("global.max_delete_size")};
+  // A remote's variable wins over its section, so a cap there is lifted
+  // with a value that means no cap, and one inside a path is renamed.
+  const auto uncapped = [](const QString &name, const QString &value) {
+    const QString upper = name.toUpper();
+    return upper.endsWith(QLatin1String("GLOBAL.MAX_DELETE"))
+               ? QStringLiteral("-1")
+           : upper.endsWith(QLatin1String("GLOBAL.MAX_DELETE_SIZE"))
+               ? QStringLiteral("off")
+               : ConnectionString::IgnoreOptionsInValue(name, value, kCaps);
+  };
+  for (const QString &name : environment.keys()) {
+    if (name.startsWith(QLatin1String("RCLONE_"), Qt::CaseInsensitive)) {
+      const QString value = environment.value(name);
+      const QString kept = uncapped(name, value);
+      if (kept != value) {
+        environment.insert(name, kept);
+      }
+    }
+  }
+  for (auto it = config.constBegin(); it != config.constEnd(); ++it) {
+    const QJsonObject section = it.value().toObject();
+    for (auto key = section.constBegin(); key != section.constEnd(); ++key) {
+      const QString variable = SectionVariable(it.key(), key.key());
+      const QString value = key.value().toString();
+      const QString kept = uncapped(key.key(), value);
+      if (kept != value && !environment.contains(variable)) {
+        environment.insert(variable, kept);
+      }
+    }
   }
   return environment;
 }

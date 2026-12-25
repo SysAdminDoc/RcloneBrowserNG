@@ -51,10 +51,12 @@ RunFlags FlagsIn(const QStringList &arguments);
 // run before it opens a backup or --compare-dest folder, so that folder's
 // options count only for the caps and --fix-case (and a backup folder's
 // for the --compare-dest and --copy-dest lists), and a bisync's backup
-// folders count for nothing. A remote's config section can carry global.
-// options as well, which this doesn't read.
+// folders count for nothing. config is what `rclone config dump` printed for
+// the run's own rclone.conf, since a remote's section and its RCLONE_CONFIG_
+// variables carry global. options too, and so does [local] for a plain path.
 QStringList EffectiveArguments(const QStringList &arguments,
-                               const QProcessEnvironment &environment);
+                               const QProcessEnvironment &environment,
+                               const QJsonObject &config = QJsonObject());
 
 // What the deletion check adds to its dry run, after the command. With no
 // filter active, a Move the remote can do server side moves the whole
@@ -69,9 +71,13 @@ QStringList DryRunExtras(Command command,
 
 // The dry run's environment. Its arguments leave the caps out, except a
 // bisync's (JobOptions::DryRunArguments), and so does this, or an
-// RCLONE_MAX_DELETE would stop the check partway.
-QProcessEnvironment DryRunEnvironment(QProcessEnvironment environment,
-                                      Command command);
+// RCLONE_MAX_DELETE would stop the check partway. A cap in a section of
+// config, in a remote's variable or in a path either one holds is lifted
+// the same way, through the variable that wins over it. The result can hold
+// config values, so it's never logged.
+QProcessEnvironment DryRunEnvironment(
+    QProcessEnvironment environment, Command command,
+    const QJsonObject &config = QJsonObject());
 
 struct Summary {
   Command command = Command::Sync;

@@ -1,6 +1,9 @@
 #include "sync_preview.h"
 #include "test_rclone.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -958,6 +961,140 @@ private slots:
              QStringLiteral("Nothing to do: the destination already "
                             "matches."));
     QCOMPARE(SyncPreview::CapWarnings(summary, 0, 0, Nice), QStringList());
+  }
+
+  // rclone reads a section's global. options when it opens the remote, the
+  // same as a connection string's, and [local] for a plain path. The
+  // connection string wins, then the remote's variable, then the section
+  // (all measured on v1.76.1 with fix_case and max_delete).
+  void readsGlobalsFromTheConfig_data() {
+    QTest::addColumn<QByteArray>("config");
+    QTest::addColumn<QStringList>("environment");
+    QTest::addColumn<QStringList>("arguments");
+    QTest::addColumn<QStringList>("globals");
+    const QStringList none;
+    QTest::newRow("the remote's section")
+        << QByteArray(R"({"bk":{"type":"alias","remote":"C:/d",)"
+                      R"("global.fix_case":"true"}})")
+        << none << QStringList{"sync", "C:/s", "bk:x"}
+        << QStringList{"--fix-case=true"};
+    QTest::newRow("a remote behind an alias")
+        << QByteArray(R"({"al":{"type":"alias","remote":"bk:"},)"
+                      R"("bk":{"type":"sftp","global.max_delete":"2"}})")
+        << none << QStringList{"sync", "C:/s", "al:x"}
+        << QStringList{"--max-delete=2"};
+    QTest::newRow("[local] for a plain path")
+        << QByteArray(R"({"local":{"type":"local","global.suffix":".old"}})")
+        << none << QStringList{"sync", "bk:s", "C:/d"}
+        << QStringList{"--suffix=.old"};
+    QTest::newRow("the variable, then the connection string")
+        << QByteArray(R"({"bk":{"type":"sftp","global.max_delete":"2",)"
+                      R"("global.max_delete_size":"5"}})")
+        << QStringList{"RCLONE_CONFIG_BK_GLOBAL.MAX_DELETE=3",
+                       "RCLONE_CONFIG_BK_GLOBAL.MAX_DELETE_SIZE=6"}
+        << QStringList{"sync", "C:/s", "bk,global.max_delete=4:x"}
+        << QStringList{"--max-delete=4", "--max-delete-size=6"};
+  }
+
+  void readsGlobalsFromTheConfig() {
+    QFETCH(QByteArray, config);
+    QFETCH(QStringList, environment);
+    QFETCH(QStringList, arguments);
+    QFETCH(QStringList, globals);
+    QProcessEnvironment env;
+    for (const QString &variable : environment) {
+      env.insert(variable.section('=', 0, 0), variable.section('=', 1));
+    }
+    const QStringList effective = SyncPreview::EffectiveArguments(
+        arguments, env, QJsonDocument::fromJson(config).object());
+    QCOMPARE(effective.mid(arguments.size()), globals);
+  }
+
+  // A cap outside the arguments stopped the check's own dry run at the
+  // first delete (exit 7, 1 of 3 listed, measured on v1.76.1). @S, @D and
+  // @C stand for the source, destination and compare folders.
+  void theCheckRunsPastACapInTheConfig_data() {
+    QTest::addColumn<QByteArray>("config");
+    QTest::addColumn<QString>("variable");
+    QTest::addColumn<QString>("dest");
+    QTest::addColumn<QString>("cap");
+    const QByteArray plain = "[bk]\ntype = alias\nremote = @D\n";
+    QTest::newRow("a section's global.max_delete")
+        << plain + "global.max_delete = 1\n" << QString() << "bk:"
+        << "--max-delete=1";
+    QTest::newRow("a section's global.max_delete_size")
+        << plain + "global.max_delete_size = 1b\n" << QString() << "bk:"
+        << "--max-delete-size=1b";
+    QTest::newRow("inside an alias's value")
+        << QByteArray("[bk]\ntype = alias\n"
+                      "remote = :local,global.max_delete=1:@D\n")
+        << QString() << "bk:" << "--max-delete=1";
+    QTest::newRow("[local] under a plain path")
+        << QByteArray("[local]\ntype = local\nglobal.max_delete = 1\n")
+        << QString() << "@D" << "--max-delete=1";
+    QTest::newRow("a path in RCLONE_COMPARE_DEST")
+        << plain
+        << "RCLONE_COMPARE_DEST=\":local,global.max_delete=1:@C\"" << "bk:"
+        << "--max-delete=1";
+    QTest::newRow("the remote's variable")
+        << plain << "RCLONE_CONFIG_BK_GLOBAL.MAX_DELETE=1" << "bk:"
+        << "--max-delete=1";
+  }
+
+  void theCheckRunsPastACapInTheConfig() {
+    QFETCH(QByteArray, config);
+    QFETCH(QString, variable);
+    QFETCH(QString, dest);
+    QFETCH(QString, cap);
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir root(dir.path());
+    QVERIFY(root.mkpath("src") && root.mkpath("dst") && root.mkpath("cmp"));
+    const auto fill = [&root](QString text) {
+      return text.replace("@S", root.filePath("src"))
+          .replace("@D", root.filePath("dst"))
+          .replace("@C", root.filePath("cmp"));
+    };
+    const QString conf = root.filePath("rclone.conf");
+    for (const QString &path : {root.filePath("dst/1.txt"),
+                                root.filePath("dst/2.txt"),
+                                root.filePath("dst/3.txt"), conf}) {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(path == conf ? fill(QString::fromUtf8(config)).toUtf8()
+                              : QByteArray("x"));
+    }
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (!variable.isEmpty()) {
+      env.insert(variable.section('=', 0, 0),
+                 fill(variable.section('=', 1)));
+    }
+    QProcess dump;
+    dump.start(rclone, {"--config", conf, "config", "dump"});
+    QVERIFY(dump.waitForFinished(60000));
+    const QJsonObject read =
+        QJsonDocument::fromJson(dump.readAllStandardOutput()).object();
+    QVERIFY(!read.isEmpty());
+
+    const QStringList run{"sync", fill("@S"), fill(dest)};
+    QVERIFY2(SyncPreview::EffectiveArguments(run, env, read).contains(cap),
+             qPrintable(
+                 SyncPreview::EffectiveArguments(run, env, read).join(' ')));
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.setProcessEnvironment(SyncPreview::DryRunEnvironment(
+        env, SyncPreview::Command::Sync, read));
+    proc.start(rclone, QStringList{"--config", conf, "--dry-run",
+                                   "--use-json-log"} +
+                           run);
+    QVERIFY(proc.waitForFinished(60000));
+    const QByteArray log = proc.readAll();
+    QVERIFY2(proc.exitCode() == 0, log.constData());
+    QCOMPARE(Parse(log).toDelete, 3);
   }
 
   void addsAFilterOnlyToAMove() {

@@ -1393,17 +1393,18 @@ void TransferDialog::acceptWithDeletionPreview() {
                ? arguments
                : arguments.mid(0, 1) + mSelectionArguments + arguments.mid(1);
   };
-  const QStringList planned = SyncPreview::EffectiveArguments(
-      withSelection(getJobOptions()->getOptions()),
+  const QStringList options = withSelection(getJobOptions()->getOptions());
+  const QProcessEnvironment around =
       remoteDaemon ? QProcessEnvironment()
-                   : QProcessEnvironment::systemEnvironment());
+                   : QProcessEnvironment::systemEnvironment();
+  const QStringList given = SyncPreview::EffectiveArguments(options, around);
   // Copy and Move get the check for a delete cap in the extra or default
   // options. A Move deletes a file it replaces and counts it, and either can
   // delete an older copy in the backup, so a cap can stop them partway
   // (measured on v1.76.1).
-  const JobOptions::DeleteCaps given = JobOptions::DeleteCapsIn(planned);
+  const JobOptions::DeleteCaps givenCaps = JobOptions::DeleteCapsIn(given);
   const bool capped = previewed != SyncPreview::Command::Bisync &&
-                      (given.count >= 0 || given.bytes >= 0);
+                      (givenCaps.count >= 0 || givenCaps.bytes >= 0);
   if (!wouldDeleteAtDestination() && !capped) {
     accept();
     return;
@@ -1418,7 +1419,7 @@ void TransferDialog::acceptWithDeletionPreview() {
   if (!command.contains("--use-json-log")) {
     command << "--use-json-log";
   }
-  command = command.mid(0, 1) + SyncPreview::DryRunExtras(previewed, planned) +
+  command = command.mid(0, 1) + SyncPreview::DryRunExtras(previewed, given) +
             command.mid(1);
   const QStringList args = GetRcloneConf() + command;
 
@@ -1448,8 +1449,9 @@ void TransferDialog::acceptWithDeletionPreview() {
     locked->clear();
   };
 
-  auto finish = [this, remoteDaemon, previewed, planned,
-                 unlock](int code, const QByteArray &raw) {
+  auto finish = [this, remoteDaemon, previewed, unlock](
+                    int code, const QByteArray &raw,
+                    const QStringList &planned) {
     unlock();
 
     const SyncPreview::Summary summary = SyncPreview::Parse(
@@ -1498,13 +1500,22 @@ void TransferDialog::acceptWithDeletionPreview() {
     }
   };
 
-  if (remoteDaemon) {
-    // The paths are on the remote rclone's machine, so it runs the dry run.
-    RemotePreview::Run(command, this, finish);
-    return;
-  }
+  const auto runPreview = [this, remoteDaemon, previewed, command, args,
+                           options, around, finish,
+                           unlock](const QJsonObject &config) {
+    // The remotes' sections in the run's own rclone.conf count too.
+    const QStringList planned =
+        SyncPreview::EffectiveArguments(options, around, config);
+    if (remoteDaemon) {
+      // The paths are on the remote rclone's machine, so it runs the dry
+      // run.
+      RemotePreview::Run(
+          command, this, [finish, planned](int code, const QByteArray &raw) {
+            finish(code, raw, planned);
+          });
+      return;
+    }
 
-  const auto runPreview = [this, previewed, args, finish, unlock]() {
     auto *proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
     UseRclonePassword(proc);
@@ -1513,7 +1524,7 @@ void TransferDialog::acceptWithDeletionPreview() {
       environment = QProcessEnvironment::systemEnvironment();
     }
     proc->setProcessEnvironment(
-        SyncPreview::DryRunEnvironment(environment, previewed));
+        SyncPreview::DryRunEnvironment(environment, previewed, config));
 
     QObject::connect(proc, &QProcess::errorOccurred, this,
                      [this, proc, unlock](QProcess::ProcessError error) {
@@ -1532,10 +1543,10 @@ void TransferDialog::acceptWithDeletionPreview() {
         proc,
         static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
             &QProcess::finished),
-        this, [proc, finish](int code, QProcess::ExitStatus) {
+        this, [proc, finish, planned](int code, QProcess::ExitStatus) {
           const QByteArray raw = proc->readAll();
           proc->deleteLater();
-          finish(code, raw);
+          finish(code, raw, planned);
         });
 
     proc->start(GetRclone(), args, QIODevice::ReadOnly);
@@ -1543,13 +1554,16 @@ void TransferDialog::acceptWithDeletionPreview() {
 
   // The check is a separate rclone too, where a section's global.dry_run
   // would turn it into the real run with its delete caps taken off.
-  DryRunCheck::Run(
+  DryRunCheck::RunWithConfig(
       command,
-      SyncPreview::DryRunEnvironment(QProcessEnvironment::systemEnvironment(),
-                                     previewed),
-      this, [this, unlock, runPreview](const QString &refusal) {
+      remoteDaemon ? QProcessEnvironment()
+                   : SyncPreview::DryRunEnvironment(
+                         QProcessEnvironment::systemEnvironment(), previewed),
+      this,
+      [this, unlock, runPreview](const QString &refusal,
+                                 const QJsonObject &config) {
         if (refusal.isEmpty()) {
-          runPreview();
+          runPreview(config);
           return;
         }
         unlock();

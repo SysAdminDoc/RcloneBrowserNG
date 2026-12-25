@@ -940,6 +940,40 @@ private slots:
     QVERIFY2(!tip.contains("Only Sync deletes") && tip.contains("Move"),
              qPrintable(tip));
   }
+
+  // A delete cap written in the remote's own section of rclone.conf. The
+  // check lists both deletes instead of stopping at the first, and the
+  // summary warns about the cap.
+  void aCapInTheRemotesSectionReachesTheSummary() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("Set RCLONE_BROWSER_TEST_RCLONE to run the preview.");
+    }
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir dir(root.path());
+    QVERIFY(dir.mkpath("src") && dir.mkpath("dst"));
+    QVERIFY(writeFile(dir.filePath("dst/a.txt"), "a") &&
+            writeFile(dir.filePath("dst/b.txt"), "b"));
+    QVERIFY(writeFile(dir.filePath("rclone.conf"),
+                      "[capped]\ntype = alias\nremote = " +
+                          dir.filePath("dst").toUtf8() +
+                          "\nglobal.max_delete = 1\n"));
+    const QString previous = GetRclone();
+    SetRclone(rclone);
+    auto restore = qScopeGuard([previous] { SetRclone(previous); });
+
+    PreviewOutcome outcome;
+    acceptTransfer(dir.filePath("src"), "capped:", "rbSync",
+                   "--config \"" + dir.filePath("rclone.conf") + "\"", false,
+                   outcome);
+    if (QTest::currentTestFailed()) {
+      return;
+    }
+    QCOMPARE(outcome.title, QString("Sync will delete 2 files"));
+    QVERIFY2(outcome.labels.join('\n').contains("The delete cap is 1"),
+             qPrintable(outcome.labels.join('\n')));
+  }
 };
 
 QTEST_MAIN(AccessibilitySmokeTest)

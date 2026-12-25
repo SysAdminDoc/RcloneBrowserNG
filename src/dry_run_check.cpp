@@ -14,7 +14,7 @@ constexpr int kDumpTimeoutMs = 60000;
 } // namespace
 
 QString RefusalFor(int exitCode, const QByteArray &output,
-                   const QStringList &environment) {
+                   const QStringList &environment, QJsonObject *config) {
   QJsonObject dump;
   if (exitCode != 0 || !RcSyncRequest::ParseConfigDump(output, &dump)) {
     QString why =
@@ -27,6 +27,9 @@ QString RefusalFor(int exitCode, const QByteArray &output,
                    "run. Nothing was run.")
         .arg(why);
   }
+  if (config != nullptr) {
+    *config = dump;
+  }
   const QString setter = RcSyncRequest::DryRunGlobalReason(dump, environment);
   if (setter.isEmpty()) {
     return QString();
@@ -38,21 +41,34 @@ QString RefusalFor(int exitCode, const QByteArray &output,
 
 void Run(const QStringList &args, const QProcessEnvironment &environment,
          QObject *context, const Callback &callback) {
+  RunWithConfig(args, environment, context,
+                [callback](const QString &refusal, const QJsonObject &) {
+                  if (callback) {
+                    callback(refusal);
+                  }
+                });
+}
+
+void RunWithConfig(const QStringList &args,
+                   const QProcessEnvironment &environment, QObject *context,
+                   const ConfigCallback &callback) {
   if (!RcSyncRequest::IsDryRun(args)) {
-    if (callback) {
-      callback(QString());
-    }
+    callback(QString(), QJsonObject());
     return;
   }
+  const auto answer = [callback](int code, const QByteArray &output,
+                                 const QStringList &checked) {
+    QJsonObject config;
+    const QString refusal = RefusalFor(code, output, checked, &config);
+    callback(refusal, config);
+  };
   const QStringList dumpArgs = RcSyncRequest::ConfigDumpArguments(args);
   if (RemoteDaemon::IsEnabled()) {
     // The remote rclone's environment isn't known here.
     RemoteDaemon::RunCommand(
         dumpArgs, context,
-        [callback](int code, const QByteArray &output) {
-          if (callback) {
-            callback(RefusalFor(code, output, QStringList()));
-          }
+        [answer](int code, const QByteArray &output) {
+          answer(code, output, QStringList());
         });
     return;
   }
@@ -67,37 +83,28 @@ void Run(const QStringList &args, const QProcessEnvironment &environment,
   timer->setSingleShot(true);
   QObject::connect(timer, &QTimer::timeout, dump, [dump]() { dump->kill(); });
   QObject::connect(dump, &QProcess::errorOccurred, context,
-                   [dump, callback](QProcess::ProcessError error) {
+                   [dump, answer](QProcess::ProcessError error) {
                      if (error != QProcess::FailedToStart) {
                        return;
                      }
                      dump->deleteLater();
-                     if (callback) {
-                       callback(RefusalFor(-1, dump->errorString().toUtf8(),
-                                           QStringList()));
-                     }
+                     answer(-1, dump->errorString().toUtf8(), QStringList());
                    });
   QObject::connect(
       dump,
       static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
           &QProcess::finished),
       context,
-      [dump, checked, callback](int code, QProcess::ExitStatus status) {
+      [dump, checked, answer](int code, QProcess::ExitStatus status) {
         const QByteArray out = dump->readAllStandardOutput();
         const QByteArray err = dump->readAllStandardError();
         dump->deleteLater();
-        if (!callback) {
-          return;
-        }
         if (status != QProcess::NormalExit) {
-          callback(RefusalFor(-1, "rclone config dump didn't finish",
-                              checked));
+          answer(-1, "rclone config dump didn't finish", checked);
           return;
         }
         // A failed dump says why on stderr.
-        callback(RefusalFor(code, code == 0 || err.trimmed().isEmpty() ? out
-                                                                       : err,
-                            checked));
+        answer(code, code == 0 || err.trimmed().isEmpty() ? out : err, checked);
       });
   timer->start(kDumpTimeoutMs);
   dump->start(GetRclone(), GetRcloneConf() + dumpArgs, QIODevice::ReadOnly);
