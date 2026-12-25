@@ -114,6 +114,8 @@ Set `RCLONE_BROWSER_APPIMAGE_SIGN_KEY` to a GPG key ID or fingerprint from your 
 5.  `make`
 6.  `sudo make install`
 
+Packaging an older tag with a newer compiler or Qt? Add `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` to the `cmake` line. The build stops on any compiler warning by default, and a compiler that came out after the tag can bring new ones.
+
 ### FreeBSD
 
 1.  `sudo pkg install git cmake qt6-base`

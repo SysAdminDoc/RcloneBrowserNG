@@ -5,6 +5,10 @@ include(CTest)
 
 option(RCLONE_BROWSER_CLANG_TIDY
   "Run clang-tidy with the rules in .clang-tidy on the app sources while building" OFF)
+# On for development and release builds. Packagers building an old tag with a
+# newer compiler or Qt turn it off so a new warning doesn't stop the package.
+option(RCLONE_BROWSER_WARNINGS_AS_ERRORS
+  "Stop the build on any compiler warning" ON)
 
 if(WIN32)
   cmake_policy(SET CMP0020 NEW)
