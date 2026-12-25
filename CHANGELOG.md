@@ -65,6 +65,16 @@
 -   FIXED: Config, Create remote and Reconnect could do nothing you could see. When rclone stopped with an error, say on an rclone.conf it couldn't read, its window closed with it. The window now stays open showing the error until you press a key. A missing or unrunnable rclone gets a message naming the path and the reason, and so does a terminal that won't start. On Linux a terminal named in `$TERMINAL` gets the right flag for it (it always got `-e`), and xfce4-terminal and mate-terminal get `-x`, since their `-e` takes the whole command as one string. First reported on the original Rclone Browser (kapitainsky/RcloneBrowser#239, #104, #163 and #172)
 -   FIXED: The Limit in the status bar is one limit for every running transfer. Each job used to get the whole Limit, so three uploads at 5M moved 15M. A new Limit now reaches transfers that are already running too, and a task with a bandwidth limit of its own keeps it. Copied and exported task commands still carry the Limit as their own flag. Asked for on the original Rclone Browser (kapitainsky/RcloneBrowser#116)
 -   FIXED: Downloading rclone from inside the app goes through the proxy saved in Preferences now, and tries rclone's GitHub releases when downloads.rclone.org doesn't answer. Both get the same signature and hash checks.
+-   FIXED: Copy and Move with Delete excluded on no longer stop for a deletion preview. rclone deletes nothing at the destination for them.
+-   FIXED: A Copy or Move with a delete limit gets the deletion preview now, and it says when the limit would stop the run partway.
+-   FIXED: The preview of a Move says its deletes happen at the source.
+-   FIXED: The deletion preview reads options and delete limits saved in a remote's own section of rclone.conf, or set for it in the environment.
+-   FIXED: The deletion preview reads flag values the way rclone does, so an option right after another flag's value isn't missed.
+-   FIXED: A Move is still checked file by file when a filter file holds a `!` line.
+-   FIXED: No more delete limit warning for a Move that rclone does as one folder move into a new folder on the same drive.
+-   FIXED: The bisync preview counts the files it renames because both sides changed.
+-   FIXED: A folder name that spells out an rclone option, like `global.dry_run=false` behind an alias or a union, can't turn a dry run into a real one anymore.
+-   FIXED: The preview picks the right delete limit when a union, a combine, a backup folder or a compare folder sets its own.
 
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out

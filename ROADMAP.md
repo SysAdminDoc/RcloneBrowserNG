@@ -25,46 +25,11 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: measured first on the CLI and the daemon with `sync --max-delete-size 1G` and a file locked on try 1 only; if the daemon's try 2 skips deletes the CLI makes, the card gets them made (a new group carrying the counted bytes in _config, say) and a real-rclone row in rc_job_widget_test shows the same files left as the CLI; if it doesn't, the entry is deleted with what was measured.
   Complexity: M
 
-- [ ] P2 — Preview a Copy or Move that carries a delete cap
-  Why: the deletion preview runs only for Sync or `--delete-excluded`, yet rclone v1.76.0 counts a Move's moved files against `--max-delete` when one replaces a destination file or crosses remotes, and a Copy with `--backup-dir` counts replaced files' backup moves. A Copy or Move whose extra options carry `--max-delete` can stop partway with no warning. So can a Copy or Move with `--backup-dir`, `--suffix` or `--fix-case` and a cap but `--delete-excluded` off, since nothing else starts the check (the verifier of c8f916a measured the Move case). The dialog's cap control is Sync-only and its tooltip says "Only Sync deletes at the destination", which reads as "Copy and Move can't hit a cap".
-  Evidence: `src/transfer_dialog.cpp` acceptWithDeletionPreview gate; measured move_overwrite (local `rclone move` replacing dst/a.txt fails at `--max-delete 0`) and mem_move_excluded (local to memory, 2 files, fails at 0 and 1).
-  Touches: `src/transfer_dialog.cpp`, `src/sync_preview.{h,cpp}`, `tests/accessibility_smoke_test.cpp`
-  Acceptance: a Copy or Move whose options hold `--max-delete` or `--max-delete-size` gets the dry-run preview, and its summary opens at a cap the measured runs fail at; the tooltip no longer implies Copy and Move are never counted; a smoke test drives a Move over an existing file at cap 0.
-  Complexity: M
-
-- [ ] P2 — Read `global.` options from a remote's config section
-  Why: rclone v1.76.0 applies a `global.<option>` from a remote's section in rclone.conf when it opens that remote, the same as one in a connection string (fs/newfs.go:98-145). EffectiveArguments reads the connection string's only, so a section carrying `global.fix_case` or `global.backup_dir` reaches the run without the summary knowing. A section's `global.max_delete` also stops the deletion check's own dry run partway, since the dry run renames that option only where a path spells it out. The summary then quotes rclone's error instead of listing every file. The review of c305041 measured that with the cap inside an alias's value (`remote = :local,global.max_delete=1:D`): the dry run exits 7 after listing 1 of 5 deletes. A path held in an `RCLONE_` variable does the same to the dry run, though the summary now reads its cap. `RCLONE_COMPARE_DEST` set to `":local,global.max_delete=1:C"` stopped a `--dry-run` sync after 1 of 5 deletes (v1.76.0, 2026-11-16), and DryRunEnvironment only drops `RCLONE_MAX_DELETE` and `RCLONE_MAX_DELETE_SIZE`.
-  Evidence: `src/sync_preview.cpp` EffectiveArguments and ConnectionOptions; `src/job_options.cpp` DryRunArguments; read in fs/newfs.go, not measured for the config section.
-  Touches: `src/sync_preview.{h,cpp}`, `src/transfer_dialog.cpp`, `tests/sync_preview_test.cpp`
-  Acceptance: measured first with a section holding `global.fix_case = true` on v1.76.0; the summary reads the section's `global.` options (through `config/get` or `rclone config dump` on the run's own config, password included), and a section's `global.max_delete` or `global.max_delete_size` doesn't stop the check's dry run, nor does one in a path an `RCLONE_` variable holds, with real-rclone rows in sync_preview_test for both.
-  Complexity: M
-
-- [ ] P2 — Keep a dry run dry when rclone.conf or the environment sets `global.dry_run`
-  Why: a dry run renames `global.dry_run` in its arguments (JobOptions::KeepDryRunOn), but rclone also reads it from the opened remote's config section and from `RCLONE_CONFIG_<REMOTE>_GLOBAL.DRY_RUN`. Measured on v1.76.0 (2026-11-16): `sync --dry-run src dd:` deleted for real with `global.dry_run = false` in `[dd]`, through an alias pointing at that section too, and with `RCLONE_CONFIG_DD_GLOBAL.DRY_RUN=false` set. A CLI preview, the task list's and history's Dry Run and the dialog's Dry Run button all go through rclone's own config. rc jobs (sync/*) skip `global.` options (IsRCRequest), core/command children don't. Three more forms went real in the same measurements. A plain local path reads a `[local]` section (no `type` needed) and `RCLONE_CONFIG_LOCAL_GLOBAL.DRY_RUN`. A `--config` in a task's extra options or the default options replaces the app's own, since the last one wins. An environment variable that holds a path, like `RCLONE_BACKUP_DIR` or `RCLONE_ALIAS_REMOTE` set to `:local,global.dry_run=false:D`, carries the option past the rename, which only reads arguments.
-  Evidence: `src/job_options.cpp` KeepDryRunOn; each case reproduced with a throwaway rclone.conf and a local destination of three files; addConfigToContext in fs/newfs.go reads config.Get, which takes the section and env.
-  Touches: `src/job_options.{h,cpp}`, `src/sync_preview.{h,cpp}`, `src/main_window.cpp`, `tests/dryrun_contract_test.cpp`
-  Acceptance: before any dry run, the app reads the sections of every remote its paths name (nested ones too, and `local` for a plain path, through `config dump` on the run's own config, which is the last `--config` in its arguments) and its environment, path-valued `RCLONE_` variables included, and refuses the dry run with a message naming the remote when one turns `global.dry_run` off (or passes `--config` with the section's key renamed, if that's measured to work); real-rclone rows cover the section, the alias, `[local]`, an extra-options `--config` and the env forms.
-  Complexity: M
-
 - [ ] P2 — Word a Dropbox or Koofr `--suffix` replace as a delete
   Why: on a remote that can't set a file's time without deleting it (backend/dropbox and backend/koofr return ErrorCantSetModTimeWithoutDelete), equal() removes the old file when `--backup-dir` is empty (fs/operations/operations.go:338-348, v1.76.0) instead of renaming it to the `--suffix` name, and that remove isn't counted against the caps. The summary says the old copy moves into the backup and warns about a cap it can't reach.
   Evidence: `src/sync_preview.cpp` NoDeleteDetail and CapWarnings treat every re-upload under a backup the same way; read in the source, not measured (no Dropbox or Koofr account).
   Touches: `src/sync_preview.{h,cpp}`, `tests/sync_preview_test.cpp`
   Acceptance: measured first on a Dropbox or Koofr remote with `--suffix .old` and a file whose time differs; the summary says the old copy is removed, not backed up, and gives no cap warning for it, as a fixture row.
-  Complexity: S
-
-- [ ] P2 — Word `rclone move`'s source deletes as source deletes in the preview
-  Why: under `rclone move`, a source file that already matches the destination is deleted from the source, and the dry run logs that as "delete". The summary words every "delete" as a destination delete ("Move will delete N files"), which is wrong about where the files go missing.
-  Evidence: `src/sync_preview.cpp` Parse counts every "delete" into toDelete and DeletionTitle says "will delete"; rclone `fs/sync` move path deletes matched source objects.
-  Touches: `src/sync_preview.{h,cpp}`, `src/transfer_dialog.cpp`, `tests/sync_preview_test.cpp`
-  Acceptance: a measured `rclone move --dry-run` log with a matching source file yields a summary that says the file leaves the source, not the destination; the count still feeds the cap warning; a fixture test covers it.
-  Complexity: S
-
-- [ ] P2 — Skip the deletion preview for `--delete-excluded` under Copy and Move
-  Why: rclone v1.76.0 deletes nothing at the destination for `--delete-excluded` under `copy` or `move` (measured: no delete lines in the dry run), yet the option alone makes the dialog run a dry-run preview first, which costs a full listing for nothing.
-  Evidence: `src/transfer_dialog.cpp` acceptWithDeletionPreview treats `--delete-excluded` as a delete trigger for every mode; measured move_overwrite dry run with `--exclude *.log --delete-excluded` logs only the move.
-  Touches: `src/transfer_dialog.cpp`, `tests/accessibility_smoke_test.cpp`
-  Acceptance: Copy or Move with only `--delete-excluded` runs without a preview (unless the cap item above applies); Sync keeps it; a smoke test checks both.
   Complexity: S
 
 - [ ] P2 — Retrofit `tr()` across the UI and generate an English translation template
@@ -104,6 +69,13 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
 
 ### P3
 
+- [ ] P3 — Finish the deletion preview's config-section and folder-move cases
+  Why: three cases are still off after the preview learned to read config sections. On a remote daemon a delete cap in a remote's section still ends the check early. A cap that exists only in a section doesn't start the Copy or Move check at all. A Move between two remotes or aliases on one local drive can still warn about a cap when rclone would do it as one folder move.
+  Evidence: `src/transfer_dialog.cpp` acceptWithDeletionPreview reads `givenCaps` from EffectiveArguments without the config dump, which only arrives in DryRunCheck::RunWithConfig's callback. The folder-move test in `src/sync_preview.cpp` only treats a plain local path as one drive.
+  Touches: `src/transfer_dialog.cpp`, `src/sync_preview.{h,cpp}`, `src/dry_run_check.{h,cpp}`, `tests/sync_preview_test.cpp`, `tests/accessibility_smoke_test.cpp`
+  Acceptance: measured first on v1.76.1. A Copy to a remote whose section holds `global.max_delete = 0` runs the check and warns. With a remote daemon the same section's cap comes from its config/dump and the check lists every delete. A Move from alias `a:` to alias `b:` on one local drive into a missing folder runs with no cap warning.
+  Complexity: M
+
 - [ ] P3 — Match the CLI on six retry-loop edge cases a review of f2446c8 measured
   Why: the review of f2446c8 (2026-11-16) found the card and cmd.Run part ways in six places, each measured on a fake daemon or real rclone. (1) A try whose live core/stats showed counted errors but whose final stats read fails records Completed with exit 0, where the CLI retries and exits 1 (countedError requires haveStats). (2) A bisync that returns success with only no-retry counted errors exits 1, where the CLI exits 6 (the bisync branch never passes the stats' no-retry state to ExitCodeForError). (3) The wait line's "left" text and the wait itself use millisecond precision, so the card prints "2.572s" where Go prints "2.5725768s" and skips waits under 1 ms; the readingARetryAfterWait rows pin the truncated text. (4) A retry-after error followed by a plain error in the same try starts the next try at once, about 40 s early in the measured Swift run, because core/stats only reports the latest error and never the hold-off time. (5) Cancel during the pause after a try that a transfer limit stopped records Cancelled with exit 1, where the same click during the final stats read records Transfer limit reached with exit 8. (6) A default sync whose deletes are skipped after an IO error names the chtimes error and 1 error in its attempt lines, where the CLI names "not deleting files as there were IO errors" and 2.
   Evidence: `src/rc_job_widget.cpp` countedError (~417), the bisync branch (~559), cancel()'s mRetryPending branch (~927), the failed-job count (~590); `src/rc_job_result.cpp` Rfc3339Ms, GoDurationText and RetryAfterWait; rclone v1.76.0 cmd/cmd.go:256-289 and fs/accounting/stats.go:775-797.
@@ -132,41 +104,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: a bisync input that counts an error and still returns nil is found and measured on v1.76.0, and the card records the command line's code for it, in a real-rclone row. If no such input turns up in cmd/bisync, this item goes.
   Complexity: S
 
-- [ ] P3 — Tell a prefix `--name-transform` backup move from a rename
-  Why: `sync --name-transform file,prefix=x_ --backup-dir bak --track-renames` with an older dst/x_a.txt logs "x_a.txt move to x_x_a.txt" beside "a.txt copy", and the real run puts x_x_a.txt into bak (measured on v1.76.0 by the verifier of c8f916a). The summary calls it a rename ("Sync will rename 1 file") and warns at caps 0 and 1, which the real local run never hits. It over-warns only.
-  Evidence: `src/sync_preview.cpp` LooksLikeBackupName tries splits at dots only, so a prefix inserted before the name isn't recognized, and Parse's non-Move branch counts it as renamed.
-  Touches: `src/sync_preview.{h,cpp}`, `tests/sync_preview_test.cpp`
-  Acceptance: the measured log gives "move old copies of 1 file into the backup" under `--track-renames`, the same as without it, as a fixture row; a real `--track-renames` rename still reads as one.
-  Complexity: S
-
-- [ ] P3 — Read flag values in FlagsIn the way pflag does
-  Why: FlagsIn skips the token after `--exclude`, `--include` or `--filter` even when that token is the value of an earlier string flag, and it doesn't skip the values of other string flags. With `--user-agent --exclude --fix-case`, rclone takes `--exclude` as the user agent and turns `--fix-case` on, while FlagsIn reads it off (measured on the CLI by the verifier of c8f916a). It needs a nonsense argument list, but it under-warns when it happens.
-  Evidence: `src/sync_preview.cpp` FlagsIn kPatternFlags skip.
-  Touches: `src/sync_preview.{h,cpp}`, `tests/sync_preview_test.cpp`
-  Acceptance: FlagsIn knows which rclone flags take a value (from `rclone help flags` on v1.76.0, or a list checked against it) and skips exactly those values; the measured case reads `--fix-case` on, as a data row. EffectiveArguments makes the same guess about which tokens are paths and should use the same list.
-  Complexity: S
-
-- [ ] P3 — Keep the Move check's one-file-at-a-time rule when the user's filters hold `!`
-  Why: DryRunExtras adds `--filter "- /.rclone-browser-ng-dry-run-matches-nothing"` so a Move's dry run lists each file instead of one server-side folder move. A `!` rule clears every rule before it (fs/filter/rules.go:296), and `--filter` rules come before `--filter-from` ones, so a `!` in the user's filter file drops the added rule. The check then shows a folder move where the real run, into an existing folder, moves file by file. A `--max-size` near 4 EiB keeps the filter active without a rule (MaxSize ≥ 0 makes InActive false, and a file of unknown size stays in), but a command-line `--max-size` overrides an `RCLONE_MAX_SIZE` variable, so the check would list files the real run leaves alone.
-  Evidence: `src/sync_preview.cpp` DryRunExtras; read in fs/filter, not measured.
-  Touches: `src/sync_preview.{h,cpp}`, `tests/dryrun_contract_test.cpp`
-  Acceptance: measured first on v1.76.0 with a filter file holding `!` and a Move into a missing and an existing folder; the check lists each file in both, and a `--max-size` from the task, the environment or a path still applies to it, as real-rclone rows.
-  Complexity: S
-
-- [ ] P3 — Drop the cap warning for a Move rclone does as one folder move
-  Why: a Move into a destination folder that doesn't exist yet, with no filters, is one server-side DirMove (fs/sync/sync.go:1282 when the filter is inactive), which counts no deletes. The check still lists it file by file and warns that a cap could stop the run.
-  Evidence: `src/sync_preview.cpp` DryRunExtras and CapWarnings; read in fs/sync, not measured against a capped run.
-  Touches: `src/sync_preview.{h,cpp}`, `src/transfer_dialog.cpp`, `tests/sync_preview_test.cpp`
-  Acceptance: measured first with `move --max-delete 0` into a missing folder on a local and a memory remote; where the real run passes, the summary gives no cap warning, as a data row.
-  Complexity: S
-
-- [ ] P3 — Read a bisync's conflict renames in the check
-  Why: bisync renames a conflict's two copies (to `..path1` and `..path2` unless `--conflict-suffix` says otherwise), and its dry run logs those as renames that Parse skips, so the summary doesn't mention them.
-  Evidence: `src/sync_preview.cpp` Parse; not measured.
-  Touches: `src/sync_preview.{h,cpp}`, `tests/sync_preview_test.cpp`
-  Acceptance: measured first with a bisync dry run over a file changed on both sides; the summary says how many files it renames, from a captured log as a fixture row.
-  Complexity: S
-
 - [ ] P3 — Check pane moves and delete batches for `global.` options in rclone.conf
   Why: transfers now read the daemon's `config/dump` and run as a separate rclone when a section, a section's variable or a path in an `RCLONE_` variable sets a `global.` option, because a job the daemon runs itself skips it. Two other rc calls go straight to the daemon. A drag between panes on a remote daemon posts sync/move or operations/movefile, and a multi-item delete posts job/batch with operations/deletefile and operations/purge. A section's `global.backup_dir` or `global.max_delete` would then do nothing there, while the CLI form of the same action applies it.
   Evidence: `src/remote_daemon.cpp` builds sync/move and operations/movefile; `src/rc_delete_batch.cpp` builds the batch; neither reads the config. Not measured.
@@ -179,20 +116,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Evidence: `src/rclone_rc_engine.cpp` startTransfer (the environment is empty when isRemote()) and resubmit; the retry case read in source, not run.
   Touches: `src/rclone_rc_engine.cpp`, `src/rc_job_widget.cpp`, `tests/rc_route_test.cpp`
   Acceptance: a retry reads config/dump again and runs on core/command when a section gained a `global.` option, with a real-rcd row that edits rclone.conf between tries. For a remote daemon, its settings offer a switch (off by default, with the reason beside it) that runs its transfers as separate rclone processes, unless a measured way to read the host's environment over rc turns up first.
-  Complexity: M
-
-- [ ] P3 — Keep a look-alike folder name in a dry run behind an alias, a union or a `:`
-  Why: a dry run renames `global.dry_run` and the cap options wherever a path or pattern spells one. A folder that only looks like the option keeps its name when a path names it straight, with no `:` after the key, and gets renamed otherwise. Measured on v1.76.0 (2026-11-16): through `:alias,remote='<base>/dst,global.dry_run=1':` the real sync deleted 2 files and copied 1, while the dry run opened the renamed `dst,ignored.global.dry_run=1` path and listed no deletes. A `:union` upstream did the same, and so did a folder `dst,global.dry_run=1:x` (Windows stores that `:` as U+FF1A) and an `--include "x,global.dry_run=1:y"` pattern. The dry run under-reports there and never deletes.
-  Evidence: `src/job_options.cpp` KeepDryRunOn; each form reproduced with a throwaway rclone.conf and a two-file destination.
-  Touches: `src/job_options.{h,cpp}`, `tests/dryrun_contract_test.cpp`
-  Acceptance: the rename fires only where rclone reads the text as a connection string's option, measured per form, with real-rclone rows for the alias, the union, the folder with a `:` and the pattern with one.
-  Complexity: S
-
-- [ ] P3 — Read path `global.` options where rclone's open order isn't the list order
-  Why: the preview reads `global.` options from paths in one fixed order, and three v1.76.0 cases break it (measured 2026-11-16). rclone's fs cache hands back a path whose text matches one it already opened without applying its globals again, so `sync --compare-dest ":local,global.max_delete=100:S" ":local,global.max_delete=100:S" ":local,global.max_delete=0:D"` stops at cap 0 while the preview says 100. A union or combine opens its upstreams at the same time, so which upstream's cap wins changes from run to run (an upstream behind an alias won in 30 of 30 runs, two plain ones in 11 to 20 of 30). And `sync --delete-before` sets the run up a second time after its delete pass, so a backup or compare folder's `global.suffix`, `global.backup_dir` or `global.fix_case` counts there too. A compare folder's suffix turned on a backup, and a backup folder's backup_dir sent the second pass to a folder whose cap stopped the run. Two smaller gaps sit beside these. A configured combine remote's dir that holds a ',' or ':' is missed, since its type is in rclone.conf and the preview can't tell it from a union. Any other option's value is read as a remote too, so `:local,description=':local,global.max_delete=0:X':D` gives a false warning.
-  Evidence: `src/sync_preview.cpp` AppendGlobals and EffectiveArguments. rclone v1.76.0 `fs/newfs.go` applies a path's globals as it opens it, `backend/union/union.go` and `backend/combine/combine.go` open upstreams concurrently, and `fs/sync/sync.go` runs a `--delete-before` sync as a delete pass and then a copy pass.
-  Touches: `src/sync_preview.{h,cpp}`, `tests/sync_preview_test.cpp`
-  Acceptance: the preview skips the globals of a path whose text matches one rclone already opened. When upstreams set the same cap to different values, the warning uses the lowest. Under `--delete-before` a backup or compare folder's globals count the way the second pass reads them. `description=` and other plain options aren't opened. Each gets a sync_preview_test row with the measured input.
   Complexity: M
 
 - [ ] P3 — Kill immediately on Windows instead of waiting out a terminate that cannot arrive
