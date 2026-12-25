@@ -37,6 +37,13 @@ public:
   // Has every sync/* call but a bisync name the files it changes in its
   // job's output ("combined"). core/transferred stops at the last 100.
   void setReportChanges(bool on) { mReportChanges = on; }
+  // Hands out the file a sync, copy or move that goes to core/command on
+  // this PC writes its combined report to (--combined), so its card lists
+  // the changes as a sync/* job's does. Unset, or on a remote daemon, whose
+  // file would sit on another machine, the child writes none.
+  void setCommandReportPaths(std::function<QString()> next) {
+    mCommandReportPaths = std::move(next);
+  }
   // Sends a remote daemon's transfers and batch deletes to core/command, a
   // dry run excepted (RemoteDaemon::Settings::separateProcesses).
   void setSeparateProcesses(bool on) { mSeparateProcesses = on; }
@@ -65,6 +72,9 @@ public:
     qint64 retrySleepMs = 0;
     // Why a transfer couldn't take sync/*. Empty when it did.
     QString routeNote;
+    // Where a core/command child writes this run's combined report
+    // (setCommandReportPaths). Empty when it writes none.
+    QString reportPath;
     // The daemon's own settings (options/get's "main") when it connected,
     // which a sync/* call takes for anything its _config leaves out, the
     // caps included. Empty when the daemon didn't answer options/get. The
@@ -239,6 +249,7 @@ private:
   // --rc-enable-command, which refuses every core/command.
   bool mCommandDisabled = false;
   bool mReportChanges = false;
+  std::function<QString()> mCommandReportPaths;
   bool mSeparateProcesses = false;
   // The shared limit wanted, and the one the local daemon last took (on
   // its command line or over core/bwlimit). Stale after a refused post.

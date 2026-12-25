@@ -654,6 +654,7 @@ void RcJobWidget::setStartedJob(const RcloneRcEngine::StartedJob &job) {
   mDaemonMain = job.daemonMain;
   mLogFile = job.logFile;
   mLogFileOffset = job.logFileOffset;
+  mCommandReport = job.reportPath;
   mTrackDeletes = mAttempts > 1 && !mRetryEndpoint.isEmpty() &&
                   mRetryEndpoint != QLatin1String("sync/bisync");
   if (!job.routeNote.isEmpty()) {
@@ -953,6 +954,7 @@ void RcJobWidget::submitNextAttempt() {
         if (onCommand) {
           self->mRetryEndpoint.clear();
           self->mTrackDeletes = false;
+          self->mCommandReport = job.reportPath;
         }
         self->mAttempt++;
         self->mJobId = jobId;
@@ -1092,6 +1094,12 @@ void RcJobWidget::finish(bool success, const QString &error, int exitCode) {
     offerResync(stoppedBisync);
   }
   offerConflictReview();
+  // A separate rclone's report that wasn't read (the job ended before its
+  // result came back) isn't kept.
+  if (!mCommandReport.isEmpty()) {
+    QFile::remove(mCommandReport);
+    mCommandReport.clear();
+  }
   offerChanges();
   emit finished(ui.info->text());
 }
@@ -1129,11 +1137,34 @@ void RcJobWidget::keepReport(const QJsonObject &status) {
   if (!RunReport::Wanted(mHistoryArgs)) {
     return;
   }
+  // Each try lists its own files, after the tries before it, and only the
+  // changes are kept between tries.
+  QStringList lines;
+  if (!mReportKept.isEmpty()) {
+    lines << mReportKept;
+  }
   const QJsonValue combined =
       status.value("output").toObject().value(QLatin1String("combined"));
-  if (!combined.isArray()) {
+  if (combined.isArray()) {
+    for (const QJsonValue &line : combined.toArray()) {
+      lines << line.toString();
+    }
+  } else if (!mCommandReport.isEmpty()) {
+    // A separate rclone on this PC wrote its report to a file
+    // (RcloneRcEngine::setCommandReportPaths).
+    QFile written(mCommandReport);
+    if (!written.open(QIODevice::ReadOnly)) {
+      mReportNote =
+          QString("The separate rclone's list of changed files at %1 couldn't "
+                  "be read: %2")
+              .arg(mCommandReport, written.errorString());
+      return;
+    }
+    lines << QString::fromUtf8(written.readAll());
+  } else {
     // The engine asks every sync/* job for it (setReportChanges), which
-    // rclone answers from 1.76.0 on.
+    // rclone answers from 1.76.0 on. A remote rclone's separate process
+    // would write it on that machine, so it isn't asked.
     if (!mReportPath.isEmpty()) {
       mReportNote =
           QString("Attempt %1 went to a separate rclone, which doesn't send "
@@ -1150,23 +1181,22 @@ void RcJobWidget::keepReport(const QJsonObject &status) {
     }
     return;
   }
-  // Each try lists its own files, after the tries before it, and only the
-  // changes are kept between tries.
-  QStringList lines;
-  if (!mReportKept.isEmpty()) {
-    lines << mReportKept;
-  }
-  for (const QJsonValue &line : combined.toArray()) {
-    lines << line.toString();
-  }
   mReportKept =
       RunReport::Kept(lines.join(QLatin1Char('\n')), mHistoryArgs.value(0));
-  const QString path =
-      mReportPath.isEmpty() ? JobHistoryStore::NewReportPath() : mReportPath;
+  // The child's own file becomes the kept report when there's none yet.
+  QString path = mReportPath;
+  if (path.isEmpty()) {
+    path = mCommandReport.isEmpty() ? JobHistoryStore::NewReportPath()
+                                    : mCommandReport;
+  }
   QSaveFile file(path);
   if (file.open(QIODevice::WriteOnly)) {
     file.write(mReportKept.toUtf8());
     if (file.commit()) {
+      if (!mCommandReport.isEmpty() && mCommandReport != path) {
+        QFile::remove(mCommandReport);
+      }
+      mCommandReport.clear();
       mReportPath = path;
       mReportNote.clear();
       return;

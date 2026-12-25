@@ -4,6 +4,7 @@
 #include "rc_job_widget.h"
 #include "rclone_exit_code.h"
 #include "rclone_rc_engine.h"
+#include "run_report.h"
 #include "test_rclone.h"
 #include "utils.h"
 
@@ -840,6 +841,46 @@ private slots:
     QCOMPARE(run.entry.files, 3);
     QCOMPARE(run.entry.bytes, qint64(150));
     QCOMPARE(run.entry.errors, 0);
+  }
+
+  // A run on core/command (--one-file-system) sends no combined report
+  // back, so the child on this PC writes it to a file (--combined, measured
+  // through core/command on v1.76.1) and the card keeps that file as the
+  // run's list of changes, as it does a sync/* job's. It comes after a
+  // quick test: the first rcd a test process starts can miss the 30
+  // second start, and a run of this test alone failed that way twice.
+  void aSeparateRunKeepsItsListOfChanges() {
+    const QString source = makeDir("report-src");
+    const QString dest = makeDir("report-dst");
+    makeDir("report-src/sub");
+    writeFile(source + "/a.txt", "a");
+    writeFile(source + "/sub/b.txt", "b");
+    writeFile(dest + "/extra.txt", "x");
+    const QString handedOut =
+        QDir(makeDir("report-files")).filePath("run.txt");
+    bool asked = false;
+    const QStringList args{"copy", "--one-file-system", source, dest};
+    const JobHistoryEntry entry =
+        runCard(args, "job/", {}, [&](RcloneRcEngine &engine) {
+          engine.setReportChanges(true);
+          engine.setCommandReportPaths([&]() {
+            asked = true;
+            return handedOut;
+          });
+        });
+    QVERIFY2(mSuccess, qPrintable(mOutput));
+    QVERIFY(asked);
+    QCOMPARE(entry.reportPath, handedOut);
+    QFile kept(entry.reportPath);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QStringList changes;
+    for (const RunReport::Entry &change :
+         RunReport::Read(QString::fromUtf8(kept.readAll()), "copy")) {
+      changes << RunReport::Label(change.change) + ": " + change.path;
+    }
+    changes.sort();
+    QCOMPARE(changes, (QStringList{"Added: a.txt", "Added: sub/b.txt",
+                                   "Only at destination: extra.txt"}));
   }
 
   // rclone counts --max-delete and --max-transfer per stats group, and the
@@ -2831,12 +2872,16 @@ private:
   // the run must have taken.
   JobHistoryEntry runCard(
       const QStringList &args, const QString &groupPrefix,
-      const std::function<void(RcJobWidget &)> &whileRunning = {}) {
+      const std::function<void(RcJobWidget &)> &whileRunning = {},
+      const std::function<void(RcloneRcEngine &)> &setUp = {}) {
     mSuccess = false;
     mCompletedFully = false;
     mOutput.clear();
     mElapsed.clear();
     RcloneRcEngine engine;
+    if (setUp) {
+      setUp(engine);
+    }
     RcloneRcEngine::StartedJob job;
     bool started = false;
     engine.runCommand(args, this,

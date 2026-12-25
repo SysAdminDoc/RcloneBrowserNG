@@ -448,6 +448,7 @@ if(BUILD_TESTING)
     src/bwlimit_timetable.cpp
     src/rc_certificate.cpp
     src/rc_sync_request.cpp
+    src/run_report.cpp
     src/rclone_number.cpp
     src/rc_delete_batch.cpp
     src/rc_job_result.cpp
@@ -508,6 +509,7 @@ if(BUILD_TESTING)
     src/rclone_rc_engine.cpp
     src/rc_certificate.cpp
     src/rc_sync_request.cpp
+    src/run_report.cpp
     src/rclone_number.cpp
     src/rc_delete_batch.cpp
     src/rclone_capabilities.cpp
@@ -555,6 +557,7 @@ if(BUILD_TESTING)
     src/rclone_rc_engine.cpp
     src/rc_certificate.cpp
     src/rc_sync_request.cpp
+    src/run_report.cpp
     src/rclone_number.cpp
     src/rc_delete_batch.cpp
     src/rclone_capabilities.cpp
@@ -663,6 +666,7 @@ if(BUILD_TESTING)
     src/bwlimit_timetable.cpp
     src/rclone_rc_engine.cpp
     src/rc_sync_request.cpp
+    src/run_report.cpp
     src/rc_delete_batch.cpp
     src/rclone_capabilities.cpp
     src/utils.cpp

@@ -2,6 +2,7 @@
 #include "http1_request.h"
 #include "rc_certificate.h"
 #include "rclone_capabilities.h"
+#include "run_report.h"
 #include "utils.h"
 
 namespace {
@@ -891,7 +892,18 @@ void RcloneRcEngine::refuse(const QStringList &args, const QString &routeNote,
 void RcloneRcEngine::startCommand(const QStringList &args,
                                   const QString &routeNote, QObject *context,
                                   const JobCallback &callback) {
-  QJsonObject payload = coreCommandPayload(args, commandConfig());
+  // A child on this PC writes the run's combined report to a file the card
+  // reads when the job ends, as the CLI's own --combined does (measured
+  // through core/command on v1.76.1).
+  QString reportPath;
+  QStringList run = args;
+  if (mCommandReportPaths && !isRemote() && RunReport::Wanted(args)) {
+    reportPath = mCommandReportPaths();
+    if (!reportPath.isEmpty()) {
+      run = RunReport::WithReport(args, reportPath);
+    }
+  }
+  QJsonObject payload = coreCommandPayload(run, commandConfig());
   payload.insert("returnType", "COMBINED_OUTPUT");
   payload.insert("_async", true);
 
@@ -905,11 +917,10 @@ void RcloneRcEngine::startCommand(const QStringList &args,
     logFile = info.absoluteFilePath();
     logFileOffset = info.exists() ? info.size() : 0;
   }
-  const QStringList display = rcCommandForDisplay(args);
+  const QStringList display = rcCommandForDisplay(run);
   postAsync("core/command", payload, context,
-            [callback, display, routeNote, logFile,
-             logFileOffset](const QJsonObject &response,
-                            const QString &error) {
+            [callback, display, routeNote, logFile, logFileOffset,
+             reportPath](const QJsonObject &response, const QString &error) {
               if (!callback) {
                 return;
               }
@@ -932,6 +943,7 @@ void RcloneRcEngine::startCommand(const QStringList &args,
               // rclone names an async core/command job's stats group after
               // its id, which is what the job card has always polled.
               job.group = QString("job/%1").arg(job.jobId);
+              job.reportPath = reportPath;
               callback(job);
             });
 }

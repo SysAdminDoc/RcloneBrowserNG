@@ -85,6 +85,9 @@ private:
   QString mReportPath;
   QString mReportNote;
   QString mReportKept;
+  // The file a separate rclone on this PC writes its report to, read when
+  // its job ends (StartedJob::reportPath).
+  QString mCommandReport;
   qint64 mBytes = 0;
   int mFiles = 0;
   int mErrors = 0;

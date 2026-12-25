@@ -3597,6 +3597,7 @@ RcloneRcEngine *MainWindow::rcEngine() {
     mRcEngine = new RcloneRcEngine(this);
     // Each sync, copy and move card keeps its list of changed files.
     mRcEngine->setReportChanges(true);
+    mRcEngine->setCommandReportPaths(&JobHistoryStore::NewReportPath);
     applyRemoteDaemonSettings();
     sharedBandwidth()->setEngine(mRcEngine);
   }
