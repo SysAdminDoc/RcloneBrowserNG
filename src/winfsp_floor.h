@@ -2,29 +2,24 @@
 
 #include "pch.h"
 
-// The oldest WinFsp the app mounts with without warning. It used to be a
-// bare "2.1.25156" literal in main_window.cpp that recommended 2026 Beta1,
-// which carries only the first of the 2026 vulnerability fixes.
+// The oldest WinFsp the app mounts with without warning.
 namespace WinFspFloor {
 
-// The first build carrying every published fix: 2026 Beta5, released
-// 2026-10-13. Checked against https://github.com/winfsp/winfsp/releases on
-// 2026-11-15. Every 2026 build is a prerelease, and the latest stable
-// (WinFsp 2025, 2.1.25156) has none of the fixes.
-inline constexpr char kMinimumVersion[] = "2.2.26286";
-inline constexpr char kRecommendedRelease[] = "WinFsp 2026 Beta5";
+// The first build carrying every published fix: WinFsp 2026, the stable
+// release from 2026-11-19. Checked against
+// https://github.com/winfsp/winfsp/releases on 2026-12-25. Its last beta,
+// 2.2.26286, still lacks one fix and WinFsp 2025 (2.1.25156) has none.
+inline constexpr char kMinimumVersion[] = "2.2.26323";
+inline constexpr char kRecommendedRelease[] = "WinFsp 2026";
 
-// The recommended build's release page. winfsp.dev/rel and winget's
-// WinFsp.WinFsp offer only the stable 2.1.25156, the build the warning is
-// about, and GitHub's release list marks that one "Latest", so only the
-// Beta5 page itself is hard to misread.
+// The recommended build's release page.
 inline constexpr char kDownloadUrl[] =
-    "https://github.com/winfsp/winfsp/releases/tag/v2.2B5";
+    "https://github.com/winfsp/winfsp/releases/tag/v2.2";
 
 // When the floor was last checked against the WinFsp releases, and how long
 // that check stays good. scripts/release_check.py refuses to publish once it
 // is older, as it does for the rclone floor.
-inline constexpr char kReviewedDate[] = "2026-11-15";
+inline constexpr char kReviewedDate[] = "2026-12-25";
 inline constexpr int kReviewIntervalDays = 180;
 
 // True when the DLL's file version ("2.2.26112.0") is below the floor. An

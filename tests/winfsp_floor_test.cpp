@@ -4,7 +4,7 @@
 #include <QTest>
 
 // The WinFsp check used to warn only at 2.1.25156 and older and recommend
-// 2026 Beta1, which lacks CVE-2026-7162 and six later fixes. Pin the floor
+// 2026 Beta1, which lacks CVE-2026-7162 and seven later fixes. Pin the floor
 // against each published build, the shape of the warning and where it sends
 // people.
 class WinFspFloorTest : public QObject {
@@ -16,19 +16,21 @@ private slots:
     QTest::addColumn<bool>("warns");
     // GetFileVersionInfo reports four parts, so the rows use that form.
     QTest::newRow("2.0 (WinFsp 2023)") << "2.0.23075.0" << true;
-    // WinFsp 2025, the latest stable. None of the 2026 fixes.
+    // WinFsp 2025, the stable before 2026. None of the 2026 fixes.
     QTest::newRow("2.1.25156 stable") << "2.1.25156.0" << true;
     // 2026 Beta1: CVE-2026-3006 only.
     QTest::newRow("2.2.26112 Beta1") << "2.2.26112.0" << true;
     // 2026 Beta2: adds CVE-2026-7162.
     QTest::newRow("2.2.26183 Beta2") << "2.2.26183.0" << true;
     QTest::newRow("2.2.26194 Beta3") << "2.2.26194.0" << true;
-    // 2026 Beta4: two more fixes, four still missing.
+    // 2026 Beta4: two more fixes, five still missing.
     QTest::newRow("2.2.26215 Beta4") << "2.2.26215.0" << true;
-    // 2026 Beta5: every published fix.
-    QTest::newRow("2.2.26286 Beta5") << "2.2.26286.0" << false;
-    QTest::newRow("three parts") << "2.2.26286" << false;
-    QTest::newRow("later build") << "2.2.26300.0" << false;
+    // 2026 Beta5: four more fixes, one still missing.
+    QTest::newRow("2.2.26286 Beta5") << "2.2.26286.0" << true;
+    // WinFsp 2026, the stable release: every published fix.
+    QTest::newRow("2.2.26323 stable") << "2.2.26323.0" << false;
+    QTest::newRow("three parts") << "2.2.26323" << false;
+    QTest::newRow("later build") << "2.2.26330.0" << false;
     QTest::newRow("next release") << "2.3.0.0" << false;
   }
 
@@ -56,37 +58,27 @@ private slots:
     QVERIFY(text.contains("2.2.26112.0"));
     QVERIFY(text.contains("CVE-2026-3006"));
     QVERIFY(text.contains("CVE-2026-7162"));
-    QVERIFY(text.contains("six more"));
+    QVERIFY(text.contains("seven more"));
     QVERIFY(text.contains(WinFspFloor::kMinimumVersion));
-    QVERIFY(text.contains("2026 Beta5"));
-    // The fixed builds are only on GitHub. winfsp.dev/rel offers the stable
-    // 2.1.25156, the build being warned about, and GitHub's release list
-    // marks that one "Latest", so the link is Beta5's own page.
+    QVERIFY(text.contains("WinFsp 2026"));
+    QCOMPARE(QString(WinFspFloor::kRecommendedRelease), QString("WinFsp 2026"));
     QVERIFY(text.contains(WinFspFloor::kDownloadUrl));
     QCOMPARE(QString(WinFspFloor::kDownloadUrl),
-             QString("https://github.com/winfsp/winfsp/releases/tag/v2.2B5"));
-    // The link follows the recommendation: "2026 Beta5" is tag v2.2B5, so a
-    // floor raised to Beta6 with the old link left in fails here.
-    const QString release(WinFspFloor::kRecommendedRelease);
-    const qsizetype beta = release.indexOf("Beta");
-    if (beta >= 0) {
-      QVERIFY2(QString(WinFspFloor::kDownloadUrl)
-                   .endsWith("B" + release.mid(beta + 4)),
-               WinFspFloor::kDownloadUrl);
-    }
-    QVERIFY(!text.contains("winfsp.dev/rel"));
+             QString("https://github.com/winfsp/winfsp/releases/tag/v2.2"));
+    // WinFsp 2026 is a normal release now, and winget installs it.
+    QVERIFY(text.contains("winget"));
+    QVERIFY(!text.contains("marked as a beta"));
     // The old text sent people to Beta1, which is still below the floor.
     QVERIFY(!text.contains("Beta1 or newer"));
   }
 
-  void installAdviceSkipsTheStableBuild() {
-    // The "WinFsp required" box used to suggest winget install
-    // WinFsp.WinFsp, which installs 2.1.25156, right below the floor.
+  void installAdviceNamesTheStableBuild() {
     const QString text = WinFspFloor::InstallAdvice();
-    QVERIFY(text.contains("2026 Beta5"));
+    QVERIFY(text.contains("WinFsp 2026"));
     QVERIFY(text.contains(WinFspFloor::kDownloadUrl));
-    QVERIFY(!text.contains("winget install"));
-    QVERIFY(!text.contains("winfsp.dev/rel"));
+    QVERIFY(text.contains("winget"));
+    QVERIFY(!text.contains("beta", Qt::CaseInsensitive));
+    QVERIFY(!text.contains("WinFsp 2025"));
   }
 
   void theRecordedInstallFolderIsCheckedFirst() {
@@ -141,7 +133,7 @@ private slots:
   void raisingTheFloorWarnsAgain() {
     // Someone warned about 2.1.25156 under the old 2.1.25156 floor was told
     // to get Beta1. The key has to differ from the bare version they were
-    // keyed on before, or they never hear about Beta5.
+    // keyed on before, or they never hear about the stable 2026 release.
     QVERIFY(WinFspFloor::WarnedKey("2.1.25156.0") != "2.1.25156.0");
     QVERIFY(WinFspFloor::WarnedKey("2.1.25156.0")
                 .contains(WinFspFloor::kMinimumVersion));
