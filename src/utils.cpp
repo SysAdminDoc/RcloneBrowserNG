@@ -483,11 +483,22 @@ void SetRclone(const QString &rclone) {
   gRclone = path;
 }
 
+void AddToEnvironment(QProcess *process,
+                      const QMap<QString, QString> &variables) {
+  QProcessEnvironment env = process->processEnvironment();
+  if (env.isEmpty()) {
+    env = QProcessEnvironment::systemEnvironment();
+  }
+  for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
+    env.insert(it.key(), it.value());
+  }
+  process->setProcessEnvironment(env);
+}
+
 void UseRclonePassword(QProcess *process) {
   if (!gRclonePassword.isEmpty() && !IsRclonePasswordCommandEnabled()) {
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("RCLONE_CONFIG_PASS", gRclonePassword);
-    process->setProcessEnvironment(env);
+    AddToEnvironment(process, {{QStringLiteral("RCLONE_CONFIG_PASS"),
+                                gRclonePassword}});
   }
 }
 

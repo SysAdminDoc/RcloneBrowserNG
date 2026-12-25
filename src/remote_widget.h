@@ -7,6 +7,7 @@ class IconCache;
 class ItemModel;
 #include "rc_delete_batch.h"
 #include "rclone_capabilities.h"
+#include "serve_args.h"
 
 class RemoteWidget : public QWidget {
   Q_OBJECT
@@ -56,6 +57,7 @@ signals:
                        bool vssSnapshot = false);
   void addMount(const QString &remote, const QString &folder);
   void addStream(const QString &remote, const QString &stream);
+  void addServe(const QString &remote, const ServeArgs::Plan &plan);
   void requestReconnect(const QString &remote);
 
 private:

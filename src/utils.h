@@ -27,6 +27,9 @@ void SetRcloneConf(const QString &rcloneConf);
 // --run-task both start from these.
 void LoadRcloneSettings();
 
+// Adds variables to the ones a child already gets.
+void AddToEnvironment(QProcess *process,
+                      const QMap<QString, QString> &variables);
 void UseRclonePassword(QProcess *process);
 void SetRclonePassword(const QString &rclonePassword);
 bool IsRclonePasswordCommandEnabled();

@@ -8,6 +8,7 @@
 #include "rc_delete_batch.h"
 #include "remote_list_parser.h"
 #include "remote_provider.h"
+#include "serve_args.h"
 #include <QQueue>
 #include "staged_transfer.h"
 #include "ui_main_window.h"
@@ -16,6 +17,7 @@ class JobWidget;
 class RcJobWidget;
 class RcloneRcEngine;
 class RemoteWidget;
+class StreamWidget;
 class VssSession;
 
 class MainWindow : public QMainWindow {
@@ -96,6 +98,8 @@ private slots:
   void deleteItems(const RcDeleteBatch::Plan &plan);
   void addMount(const QString &remote, const QString &folder);
   void addStream(const QString &remote, const QString &stream);
+  void addServe(const QString &remote, const ServeArgs::Plan &plan);
+  void addStreamCard(StreamWidget *widget);
 
 private:
   Ui::MainWindow ui;

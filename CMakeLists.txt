@@ -576,6 +576,24 @@ if(BUILD_TESTING)
   target_link_libraries(rc_auth_regression_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME rc_auth_regression_test COMMAND rc_auth_regression_test)
 
+  add_executable(serve_args_test
+    tests/serve_args_test.cpp
+    src/serve_args.cpp
+    src/stream_widget.cpp
+    src/stream_widget.ui
+    src/interface_polish.cpp
+    src/utils.cpp
+  )
+  set_target_properties(serve_args_test PROPERTIES AUTOUIC ON)
+  target_include_directories(serve_args_test PRIVATE src)
+  target_link_libraries(serve_args_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
+  if(WIN32)
+    target_link_libraries(serve_args_test advapi32)
+  endif()
+  add_test(NAME serve_args_test COMMAND serve_args_test)
+  set_tests_properties(serve_args_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(preferences_layout_test
     tests/preferences_layout_test.cpp
     src/preferences_dialog.cpp
@@ -639,6 +657,7 @@ if(BUILD_TESTING)
     src/remote_list_parser.cpp
     src/remote_path.cpp
     src/selection_arguments.cpp
+    src/serve_args.cpp
     src/sync_preview.cpp
     src/dry_run_check.cpp
     src/vfs_upload_state.cpp

@@ -113,6 +113,7 @@ set(SOURCE
   mount_widget.cpp
   shell_quote.cpp
   queue_finished_action.cpp
+  serve_args.cpp
   stream_widget.cpp
   preferences_dialog.cpp
   icon_cache.cpp
@@ -174,6 +175,7 @@ set(OTHER
   progress_dialog.h
   job_widget.h
   mount_widget.h
+  serve_args.h
   stream_widget.h
   preferences_dialog.h
   icon_cache.h

@@ -11,7 +11,6 @@
 #include "remote_daemon.h"
 #include "remote_path.h"
 #include "selection_arguments.h"
-#include "stream_widget.h"
 #include "transfer_dialog.h"
 #include "interface_polish.h"
 #include "utils.h"
@@ -2080,63 +2079,32 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
         } else if (chosen == propsAction) {
           showFileProperties(path, target);
         } else if (chosen == serveAction) {
-          QStringList protocols;
-          protocols << "http" << "webdav" << "ftp" << "dlna" << "s3" << "nfs";
           bool ok = false;
-          QString protocol = QInputDialog::getItem(
-              this, "Serve", "Protocol:", protocols, 0, false, &ok);
+          const QString protocol = QInputDialog::getItem(
+              this, "Serve", "Protocol:", ServeArgs::Protocols(), 0, false,
+              &ok);
           if (!ok)
             return;
-          QString addrDefault = (protocol == "dlna") ? "" : ":8080";
-          QString addr = QInputDialog::getText(
+          const QString address = QInputDialog::getText(
               this, "Serve",
               QString("Listen address for %1 serve:").arg(protocol),
-              QLineEdit::Normal, addrDefault, &ok);
+              QLineEdit::Normal, ServeArgs::DefaultAddress(protocol), &ok);
           if (!ok)
             return;
-          QStringList args;
-          args << "serve" << protocol << GetRcloneConf();
-          if (!addr.trimmed().isEmpty()) {
-            args << "--addr" << addr.trimmed();
-          }
-          args << getDriveSharedArgs() << GetDefaultRcloneOptionsList()
-               << target;
-          auto *proc = new QProcess(this);
-          proc->setProcessChannelMode(QProcess::MergedChannels);
-          UseRclonePassword(proc);
-          proc->start(GetRclone(), args, QIODevice::ReadOnly);
-          QString url =
-              (protocol == "http" || protocol == "webdav")
-                  ? QString("http://localhost%1").arg(
-                        addr.trimmed().isEmpty() ? ":8080" : addr.trimmed())
-                  : QString();
-
-          auto *widget = new StreamWidget(proc, new QProcess(this), target,
-                                          "rclone serve " + protocol);
-          auto *line = new QFrame();
-          line->setFrameShape(QFrame::HLine);
-          line->setFrameShadow(QFrame::Sunken);
-          QPointer<QProcess> serveProcess(proc);
-          QObject::connect(widget, &StreamWidget::closed, this, [=]() {
-            if (!serveProcess ||
-                serveProcess->state() == QProcess::NotRunning) {
+          bool allowWrites = false;
+          if (ServeArgs::TakesWrites(protocol)) {
+            const QStringList access{"Read-only", "Read and write"};
+            allowWrites = QInputDialog::getItem(this, "Serve", "Access:",
+                                                access, 0, false,
+                                                &ok) == access.last();
+            if (!ok)
               return;
-            }
-            serveProcess->terminate();
-            QTimer::singleShot(3000, serveProcess, [serveProcess]() {
-              if (serveProcess &&
-                  serveProcess->state() != QProcess::NotRunning) {
-                serveProcess->kill();
-              }
-            });
-          });
-          if (!url.isEmpty()) {
-            QMessageBox::information(
-                this, "Serve",
-                QString("Serving %1 via %2\n\n%3\n\nThe serve runs in the "
-                        "Jobs tab until stopped.")
-                    .arg(target, protocol, url));
           }
+          ServeArgs::Plan plan =
+              ServeArgs::Build(protocol, address.trimmed(), allowWrites);
+          plan.args << GetRcloneConf() << getDriveSharedArgs()
+                    << GetDefaultRcloneOptionsList() << target;
+          emit addServe(target, plan);
         } else if (chosen == previewAction) {
           Item *item = model->get(index);
           if (!item)

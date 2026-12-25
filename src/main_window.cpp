@@ -2659,6 +2659,8 @@ RemoteWidget *MainWindow::createRemoteWidgetInstance(const QString &name,
                    &MainWindow::addMount);
   QObject::connect(remote, &RemoteWidget::addStream, this,
                    &MainWindow::addStream);
+  QObject::connect(remote, &RemoteWidget::addServe, this,
+                   &MainWindow::addServe);
   QObject::connect(remote, &RemoteWidget::addTransfer, this,
                    &MainWindow::addTransfer);
   QObject::connect(remote, &RemoteWidget::deleteItems, this,
@@ -6565,37 +6567,7 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
   mount->start(GetRclone(), args, QIODevice::ReadOnly);
 }
 
-void MainWindow::addStream(const QString &remote, const QString &stream) {
-  auto player = new QProcess(this);
-  auto rclone = new QProcess(this);
-  rclone->setStandardOutputProcess(player);
-
-  QObject::connect(
-      player,
-      static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
-          &QProcess::finished),
-      this, [=](int, QProcess::ExitStatus) { player->deleteLater(); });
-
-  // finished() is never emitted when the process fails to start, so a
-  // broken player command has to be caught here
-  QObject::connect(
-      player, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-          rclone->kill();
-          rclone->deleteLater();
-          player->deleteLater();
-          QMessageBox::critical(
-              this, "Error",
-              QString("Failed to start the player command:\n%1\n\nYou will "
-                      "be asked for a new command on the next stream.")
-                  .arg(stream));
-          auto settings = GetSettings();
-          settings->remove("Settings/streamConfirmed");
-        }
-      });
-
-  auto widget = new StreamWidget(rclone, player, remote, stream);
-
+void MainWindow::addStreamCard(StreamWidget *widget) {
   auto line = new QFrame();
   line->setFrameShape(QFrame::HLine);
   line->setFrameShadow(QFrame::Sunken);
@@ -6626,6 +6598,53 @@ void MainWindow::addStream(const QString &remote, const QString &stream) {
   ui.jobs->insertWidget(0, widget);
   ui.jobs->insertWidget(1, line);
   ui.tabs->setTabText(1, QString("Jobs (%1)").arg(++mJobCount));
+}
+
+void MainWindow::addServe(const QString &remote, const ServeArgs::Plan &plan) {
+  auto *rclone = new QProcess(this);
+  rclone->setProcessChannelMode(QProcess::MergedChannels);
+  auto *widget = new StreamWidget(rclone, nullptr, remote, plan.url);
+  widget->showServe(plan);
+  addStreamCard(widget);
+
+  UseRclonePassword(rclone);
+  AddToEnvironment(rclone, plan.environment);
+  rclone->start(GetRclone(), plan.args, QIODevice::ReadOnly);
+  setStatusMessage(
+      QString("Serving %1 at %2. The Jobs tab has the details.")
+          .arg(remote, plan.url));
+}
+
+void MainWindow::addStream(const QString &remote, const QString &stream) {
+  auto player = new QProcess(this);
+  auto rclone = new QProcess(this);
+  rclone->setStandardOutputProcess(player);
+
+  QObject::connect(
+      player,
+      static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
+          &QProcess::finished),
+      this, [=](int, QProcess::ExitStatus) { player->deleteLater(); });
+
+  // finished() is never emitted when the process fails to start, so a
+  // broken player command has to be caught here
+  QObject::connect(
+      player, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+          rclone->kill();
+          rclone->deleteLater();
+          player->deleteLater();
+          QMessageBox::critical(
+              this, "Error",
+              QString("Failed to start the player command:\n%1\n\nYou will "
+                      "be asked for a new command on the next stream.")
+                  .arg(stream));
+          auto settings = GetSettings();
+          settings->remove("Settings/streamConfirmed");
+        }
+      });
+
+  addStreamCard(new StreamWidget(rclone, player, remote, stream));
 
   auto streamParts = QProcess::splitCommand(stream);
   if (streamParts.isEmpty()) {

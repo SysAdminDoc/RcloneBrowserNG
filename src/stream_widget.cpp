@@ -33,6 +33,14 @@ StreamWidget::StreamWidget(QProcess *rclone, QProcess *player,
   ui.info->setMinimumWidth(0);
   ui.info->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
+  for (QWidget *serveOnly :
+       {static_cast<QWidget *>(ui.userLabel), static_cast<QWidget *>(ui.user),
+        static_cast<QWidget *>(ui.passwordLabel),
+        static_cast<QWidget *>(ui.password),
+        static_cast<QWidget *>(ui.access)}) {
+    serveOnly->setVisible(false);
+  }
+
   ui.details->setVisible(false);
 
   UiPolish::SetOutputView(ui.output);
@@ -67,7 +75,12 @@ StreamWidget::StreamWidget(QProcess *rclone, QProcess *player,
 
   QObject::connect(mRclone, &QProcess::readyRead, this, [=]() {
     while (mRclone->canReadLine()) {
-      ui.output->appendPlainText(mRclone->readLine().trimmed());
+      QString line = QString::fromUtf8(mRclone->readLine().trimmed());
+      if (!mPassword.isEmpty()) {
+        // rclone prints the login it was given when it runs with -vv.
+        line.replace(mPassword, "<redacted>");
+      }
+      ui.output->appendPlainText(line);
     }
   });
 
@@ -75,31 +88,67 @@ StreamWidget::StreamWidget(QProcess *rclone, QProcess *player,
                    static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
                        &QProcess::finished),
                    this, [=](int status, QProcess::ExitStatus) {
-                     mRclone->deleteLater();
-                     mRunning = false;
-                     ui.cancel->setEnabled(true);
-                     UiPolish::SetCompactToolButton(
-                         ui.cancel, "Close stream card",
-                         "Remove this stream from the jobs list.");
-                     if (mUserStopped) {
-                       UiPolish::SetStatus(ui.showDetails, "warning",
-                                           "Stopped");
-                     } else if (status == 0) {
-                       UiPolish::SetStatus(ui.showDetails, "success",
-                                           "Finished");
-                     } else {
-                       UiPolish::SetStatus(ui.showDetails, "error",
-                                           "Needs attention");
-                       ui.showDetails->setChecked(true);
-                       ui.showOutput->setChecked(true);
+                     showEnded(status == 0);
+                   });
+  // finished() never comes from an rclone that didn't start.
+  QObject::connect(mRclone, &QProcess::errorOccurred, this,
+                   [=](QProcess::ProcessError processError) {
+                     if (processError == QProcess::FailedToStart) {
+                       ui.output->appendPlainText("rclone didn't start: " +
+                                                  mRclone->errorString());
+                       showEnded(false);
                      }
-                     emit finished();
                    });
 
   UiPolish::SetStatus(ui.showDetails, "running", "Streaming");
 }
 
 StreamWidget::~StreamWidget() {}
+
+void StreamWidget::showEnded(bool ok) {
+  mRclone->deleteLater();
+  mRunning = false;
+  ui.cancel->setEnabled(true);
+  UiPolish::SetCompactToolButton(ui.cancel, "Close card",
+                                 "Remove this card from the jobs list.");
+  if (mUserStopped) {
+    UiPolish::SetStatus(ui.showDetails, "warning", "Stopped");
+  } else if (ok) {
+    UiPolish::SetStatus(ui.showDetails, "success", "Finished");
+  } else {
+    UiPolish::SetStatus(ui.showDetails, "error", "Needs attention");
+    ui.showDetails->setChecked(true);
+    ui.showOutput->setChecked(true);
+  }
+  emit finished();
+}
+
+void StreamWidget::showServe(const ServeArgs::Plan &plan) {
+  mPassword = plan.password;
+  ui.label_2->setText("Address:");
+  UiPolish::SetPathField(ui.remote, "Served folder");
+  UiPolish::SetPathField(ui.stream, "Serve address");
+  if (!plan.user.isEmpty()) {
+    const bool s3 = plan.environment.contains("RCLONE_AUTH_KEY");
+    ui.userLabel->setText(s3 ? "Access key:" : "User:");
+    ui.passwordLabel->setText(s3 ? "Secret key:" : "Password:");
+    ui.user->setText(plan.user);
+    ui.password->setText(plan.password);
+    UiPolish::SetPathField(ui.user, s3 ? "Access key" : "User");
+    UiPolish::SetPathField(ui.password, s3 ? "Secret key" : "Password");
+    ui.userLabel->setVisible(true);
+    ui.user->setVisible(true);
+    ui.passwordLabel->setVisible(true);
+    ui.password->setVisible(true);
+  }
+  ui.access->setTextFormat(Qt::PlainText);
+  ui.access->setText(plan.access);
+  ui.access->setVisible(!plan.access.isEmpty());
+  UiPolish::SetCompactToolButton(ui.cancel, "Stop serve",
+                                 "Stop serving this folder.");
+  UiPolish::SetStatus(ui.showDetails, "running", "Serving");
+  ui.showDetails->setChecked(true);
+}
 
 void StreamWidget::cancel() {
   if (!mRunning) {
@@ -113,9 +162,11 @@ void StreamWidget::cancel() {
   mUserStopped = true;
   UiPolish::SetStatus(ui.showDetails, "warning", "Stopping");
   ui.cancel->setEnabled(false);
-  ui.cancel->setToolTip("Stopping stream...");
-  ui.output->appendPlainText("Stop requested; closing stream processes...");
-  mPlayer->terminate();
+  ui.cancel->setToolTip("Stopping...");
+  ui.output->appendPlainText("Stop requested; closing rclone...");
+  if (mPlayer) {
+    mPlayer->terminate();
+  }
   mRclone->terminate();
   QPointer<QProcess> rcloneGuard(mRclone);
   QPointer<QProcess> playerGuard(mPlayer);
