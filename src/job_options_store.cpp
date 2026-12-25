@@ -473,6 +473,14 @@ QJsonObject jobOptionsToJson(const JobOptions &jo) {
   obj["verifyAfterTransfer"] = jo.verifyAfterTransfer;
   obj["vssSnapshot"] = jo.vssSnapshot;
   obj["maxDelete"] = jo.maxDelete;
+  obj["checkFirst"] = jo.checkFirst;
+  obj["trackRenames"] = jo.trackRenames;
+  obj["orderBy"] = jo.orderBy;
+  obj["maxDuration"] = jo.maxDuration;
+  obj["maxTransfer"] = jo.maxTransfer;
+  obj["cutoffMode"] = jo.cutoffMode;
+  obj["partialSuffix"] = jo.partialSuffix;
+  obj["inplace"] = jo.inplace;
   return obj;
 }
 
@@ -540,6 +548,17 @@ JobOptions *jobOptionsFromJson(const QJsonObject &obj) {
   // without one, as they always did. A value below -1 means nothing to
   // rclone, so it reads as off too.
   jo->maxDelete = qMax(-1, obj["maxDelete"].toInt(-1));
+  // A task saved before these existed has none of the keys and runs with
+  // rclone's defaults, as it always did. They're new keys rather than a
+  // new schema version, so an older build still opens tasks.json.
+  jo->checkFirst = obj["checkFirst"].toBool(false);
+  jo->trackRenames = obj["trackRenames"].toBool(false);
+  jo->orderBy = obj["orderBy"].toString().trimmed();
+  jo->maxDuration = obj["maxDuration"].toString().trimmed();
+  jo->maxTransfer = obj["maxTransfer"].toString().trimmed();
+  jo->cutoffMode = obj["cutoffMode"].toString().trimmed();
+  jo->partialSuffix = obj["partialSuffix"].toString().trimmed();
+  jo->inplace = obj["inplace"].toBool(false);
   return jo;
 }
 } // namespace

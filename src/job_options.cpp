@@ -422,6 +422,33 @@ QStringList JobOptions::buildOptions(bool withGlobalLimit) const {
     list << "--server-side-across-configs";
   }
 
+  if (checkFirst) {
+    list << "--check-first";
+  }
+  // rclone keeps track of renames only where it would delete.
+  if (trackRenames && operation == Sync) {
+    list << "--track-renames";
+  }
+  if (!orderBy.isEmpty()) {
+    list << "--order-by" << orderBy;
+  }
+  if (!maxDuration.isEmpty()) {
+    list << "--max-duration" << maxDuration;
+  }
+  if (!maxTransfer.isEmpty()) {
+    list << "--max-transfer" << maxTransfer;
+  }
+  // The mode only says how either cap above stops the run.
+  if (!cutoffMode.isEmpty() && cutoffMode != QLatin1String("hard") &&
+      (!maxDuration.isEmpty() || !maxTransfer.isEmpty())) {
+    list << "--cutoff-mode" << cutoffMode;
+  }
+  if (inplace) {
+    list << "--inplace";
+  } else if (!partialSuffix.isEmpty()) {
+    list << "--partial-suffix" << partialSuffix;
+  }
+
   if (!excluded.isEmpty()) {
     for (const auto &line : excluded.split('\n')) {
       QString trimmed = line.trimmed();

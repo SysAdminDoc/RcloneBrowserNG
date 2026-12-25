@@ -13,6 +13,31 @@
 #include "remote_preview.h"
 #include "utils.h"
 #include "vss_snapshot.h"
+#include "rclone_number.h"
+
+struct TransferDialog::EfficiencyControls {
+  QCheckBox *checkFirst = nullptr;
+  QCheckBox *trackRenames = nullptr;
+  QComboBox *orderBy = nullptr;
+  QLineEdit *maxDuration = nullptr;
+  QLineEdit *maxTransfer = nullptr;
+  QComboBox *cutoffMode = nullptr;
+  QLineEdit *partialSuffix = nullptr;
+  QCheckBox *inplace = nullptr;
+};
+
+namespace {
+// rclone's fs.Duration: off, a Go duration (1h30m), or a number of seconds
+// or of d, w, M or y (1.5d).
+bool RcloneReadsDuration(const QString &text) {
+  qint64 nanoseconds = 0;
+  static const QRegularExpression kAge(
+      QStringLiteral("^[+-]?(\\d+\\.?\\d*|\\.\\d+)[dwMy]?$"));
+  return text == QLatin1String("off") ||
+         RcloneNumber::ParseGoDuration(text, &nanoseconds) ||
+         kAge.match(text).hasMatch();
+}
+} // namespace
 
 TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                                const QString &remote, const QDir &path,
@@ -556,6 +581,100 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
                    &TransferDialog::updateDeleteCapOption);
   updateDeleteCapOption();
 
+  // The flags that decide how long a big run takes and how it stops, under
+  // the counts and timeouts on the Transfer tab.
+  {
+    mEfficiency = std::make_unique<EfficiencyControls>();
+    EfficiencyControls &e = *mEfficiency;
+    auto *group = new QGroupBox("Efficiency", this);
+    group->setObjectName("efficiencyGroup");
+    auto *form = new QFormLayout(group);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    const auto describe = [](QWidget *field, const QString &name,
+                             const QString &tip) {
+      field->setAccessibleName(name);
+      field->setToolTip(tip);
+      field->setAccessibleDescription(tip);
+    };
+    e.checkFirst =
+        new QCheckBox("Check every file before transferring any", group);
+    describe(e.checkFirst, "Check every file first",
+             "rclone --check-first. Everything to transfer is found before "
+             "the first file starts, so checks don't compete with transfers "
+             "and the time left is right from the start.");
+    e.trackRenames = new QCheckBox(
+        "Move renamed files on the destination instead of sending them again",
+        group);
+    describe(e.trackRenames, "Track renames",
+             "rclone --track-renames, for Sync. Needs a hash both ends share "
+             "and a destination that can move or copy on the server.");
+    e.orderBy = new QComboBox(group);
+    e.orderBy->addItem("rclone's own order", QString());
+    e.orderBy->addItem("Smallest first", "size,ascending");
+    e.orderBy->addItem("Largest first", "size,descending");
+    e.orderBy->addItem("By name", "name,ascending");
+    e.orderBy->addItem("Oldest first", "modtime,ascending");
+    e.orderBy->addItem("Newest first", "modtime,descending");
+    describe(e.orderBy, "Transfer order",
+             "rclone --order-by. Sorting works best with every file checked "
+             "first, since only files already found can be sorted.");
+    e.maxDuration = new QLineEdit(group);
+    e.maxDuration->setPlaceholderText("No limit, or 1h30m or 8h");
+    describe(e.maxDuration, "Stop after this long",
+             "rclone --max-duration. No new file starts after this long. A "
+             "plain number is seconds. Add s, m, h, d, w, M or y.");
+    e.maxTransfer = new QLineEdit(group);
+    e.maxTransfer->setPlaceholderText("No limit, or 750G");
+    describe(e.maxTransfer, "Stop after this much data",
+             "rclone --max-transfer, such as Google Drive's 750G a day. A "
+             "plain number is KiB. Add b, k, M or G for other units.");
+    e.cutoffMode = new QComboBox(group);
+    e.cutoffMode->addItem("Stop at once", QString());
+    e.cutoffMode->addItem("Finish the files under way", "soft");
+    e.cutoffMode->addItem("Don't start a file that won't fit", "cautious");
+    describe(e.cutoffMode, "How to stop at a limit",
+             "rclone --cutoff-mode, for a stop by the time or data limit "
+             "above.");
+    e.partialSuffix = new QLineEdit(group);
+    e.partialSuffix->setPlaceholderText(".partial");
+    describe(e.partialSuffix, "Partial file suffix",
+             "rclone --partial-suffix: what a file's name ends in until it's "
+             "fully written. Blank keeps rclone's own.");
+    e.inplace =
+        new QCheckBox("Write files in place, without a temporary name", group);
+    describe(e.inplace, "Write files in place",
+             "rclone --inplace. Saves a rename, but a transfer that stops "
+             "leaves a half-written file under the real name.");
+    form->addRow(e.checkFirst);
+    form->addRow(e.trackRenames);
+    form->addRow("Order:", e.orderBy);
+    form->addRow("Stop after:", e.maxDuration);
+    form->addRow("Stop after data:", e.maxTransfer);
+    form->addRow("At a limit:", e.cutoffMode);
+    form->addRow("Partial suffix:", e.partialSuffix);
+    form->addRow(e.inplace);
+    ui.gridLayout_6->removeItem(ui.verticalSpacer_4);
+    ui.gridLayout_6->addWidget(group, 13, 0, 1, 5);
+    ui.gridLayout_6->addItem(ui.verticalSpacer_4, 14, 4);
+
+    const auto refresh = [this]() {
+      EfficiencyControls &c = *mEfficiency;
+      c.trackRenames->setEnabled(ui.rbSync->isChecked());
+      c.cutoffMode->setEnabled(!c.maxDuration->text().trimmed().isEmpty() ||
+                               !c.maxTransfer->text().trimmed().isEmpty());
+      c.partialSuffix->setEnabled(!c.inplace->isChecked());
+    };
+    QObject::connect(ui.rbSync, &QRadioButton::toggled, this, refresh);
+    QObject::connect(e.maxDuration, &QLineEdit::textChanged, this, refresh);
+    QObject::connect(e.maxTransfer, &QLineEdit::textChanged, this, refresh);
+    QObject::connect(e.inplace, &QCheckBox::toggled, this, refresh);
+    QObject::connect(e.maxDuration, &QLineEdit::textChanged, this,
+                     &TransferDialog::clearValidation);
+    QObject::connect(e.maxTransfer, &QLineEdit::textChanged, this,
+                     &TransferDialog::clearValidation);
+    refresh();
+  }
+
   auto *profileLabel = new QLabel("Profile:", this);
   profileLabel->setToolTip(
       "Load saved rclone option defaults for this remote.");
@@ -777,7 +896,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
       showValidation(ui.textDest, "Saved tasks need a destination path.");
       return;
     }
-    if (!checkBandwidth(true)) {
+    if (!checkBandwidth(true) || !checkEfficiency()) {
       return;
     }
     JobOptions *jobo = getJobOptions();
@@ -818,7 +937,7 @@ TransferDialog::TransferDialog(bool isDownload, bool isDrop,
           return;
         }
       }
-      if (!checkBandwidth(true)) {
+      if (!checkBandwidth(true) || !checkEfficiency()) {
         return;
       }
       mPreview->clear();
@@ -1207,7 +1326,7 @@ bool TransferDialog::wouldDeleteAtDestination() const {
 
 void TransferDialog::acceptWithDeletionPreview() {
   // The deletion preview runs rclone with this value too.
-  if (!checkBandwidth(true)) {
+  if (!checkBandwidth(true) || !checkEfficiency()) {
     return;
   }
   // A dry run changes nothing, an edit is not a run, and a queued transfer
@@ -1687,6 +1806,32 @@ void TransferDialog::clearValidation() {
   UiPolish::SetFieldState(ui.textDest, QString());
   UiPolish::SetFieldState(ui.textDescription, QString());
   UiPolish::SetFieldState(ui.textBandwidth, QString());
+  if (mEfficiency) {
+    UiPolish::SetFieldState(mEfficiency->maxDuration, QString());
+    UiPolish::SetFieldState(mEfficiency->maxTransfer, QString());
+  }
+}
+
+bool TransferDialog::checkEfficiency() {
+  const QString duration = mEfficiency->maxDuration->text().trimmed();
+  if (!duration.isEmpty() && !RcloneReadsDuration(duration)) {
+    showValidation(mEfficiency->maxDuration,
+                   QStringLiteral("rclone won't accept \"%1\" as a time "
+                                  "limit. Use something like 90m, 8h or 1d.")
+                       .arg(duration));
+    return false;
+  }
+  const QString size = mEfficiency->maxTransfer->text().trimmed();
+  qint64 bytes = 0;
+  if (!size.isEmpty() &&
+      RcloneNumber::ParseSize(size, &bytes) != RcloneNumber::SizeError::None) {
+    showValidation(mEfficiency->maxTransfer,
+                   QStringLiteral("rclone won't accept \"%1\" as a data "
+                                  "limit. Use a size like 750G or 10M.")
+                       .arg(size));
+    return false;
+  }
+  return true;
 }
 
 bool TransferDialog::checkBandwidth(bool focus) {
@@ -1853,6 +1998,14 @@ JobOptions *TransferDialog::getJobOptions() {
   mJobOptions->vssSnapshot =
       mVssSnapshot->isChecked() && mVssSnapshot->isEnabled();
   mJobOptions->maxDelete = deleteCapValue();
+  mJobOptions->checkFirst = mEfficiency->checkFirst->isChecked();
+  mJobOptions->trackRenames = mEfficiency->trackRenames->isChecked();
+  mJobOptions->orderBy = mEfficiency->orderBy->currentData().toString();
+  mJobOptions->maxDuration = mEfficiency->maxDuration->text().trimmed();
+  mJobOptions->maxTransfer = mEfficiency->maxTransfer->text().trimmed();
+  mJobOptions->cutoffMode = mEfficiency->cutoffMode->currentData().toString();
+  mJobOptions->partialSuffix = mEfficiency->partialSuffix->text().trimmed();
+  mJobOptions->inplace = mEfficiency->inplace->isChecked();
 
   return mJobOptions;
 }
@@ -1945,6 +2098,26 @@ void TransferDialog::putJobOptions() {
       mConflictResolve->findData(mJobOptions->conflictResolve);
   if (conflictIdx >= 0)
     mConflictResolve->setCurrentIndex(conflictIdx);
+
+  EfficiencyControls &e = *mEfficiency;
+  e.checkFirst->setChecked(mJobOptions->checkFirst);
+  e.trackRenames->setChecked(mJobOptions->trackRenames);
+  // An order typed into tasks.json by hand stays as it is.
+  if (e.orderBy->findData(mJobOptions->orderBy) < 0) {
+    e.orderBy->addItem(mJobOptions->orderBy, mJobOptions->orderBy);
+  }
+  e.orderBy->setCurrentIndex(e.orderBy->findData(mJobOptions->orderBy));
+  e.maxDuration->setText(mJobOptions->maxDuration);
+  e.maxTransfer->setText(mJobOptions->maxTransfer);
+  const QString cutoff = mJobOptions->cutoffMode == QLatin1String("hard")
+                             ? QString()
+                             : mJobOptions->cutoffMode;
+  if (e.cutoffMode->findData(cutoff) < 0) {
+    e.cutoffMode->addItem(cutoff, cutoff);
+  }
+  e.cutoffMode->setCurrentIndex(e.cutoffMode->findData(cutoff));
+  e.partialSuffix->setText(mJobOptions->partialSuffix);
+  e.inplace->setChecked(mJobOptions->inplace);
 }
 
 void TransferDialog::done(int r) {
@@ -1962,7 +2135,7 @@ void TransferDialog::done(int r) {
         return;
       }
     }
-    if (!checkBandwidth(true)) {
+    if (!checkBandwidth(true) || !checkEfficiency()) {
       return;
     }
   }

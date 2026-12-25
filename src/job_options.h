@@ -81,6 +81,18 @@ public:
   // destination. -1 is off. Bisync reads --max-delete as a percentage, so
   // it never gets this.
   int maxDelete = -1;
+  // How long a big run takes and how it stops (the Transfer tab). Empty
+  // or false leaves rclone's own default.
+  bool checkFirst = false;   // --check-first
+  bool trackRenames = false; // --track-renames, Sync only
+  QString orderBy;           // --order-by, like "size,descending"
+  QString maxDuration;       // --max-duration, rclone's duration form
+  QString maxTransfer;       // --max-transfer, a size
+  // --cutoff-mode for a stop by either cap above: soft or cautious. Empty
+  // is rclone's hard.
+  QString cutoffMode;
+  QString partialSuffix; // --partial-suffix, unused with --inplace
+  bool inplace = false;  // --inplace
 
   // Copy and Sync only read the source. Move deletes from it and Bisync
   // writes to it, and a snapshot can't be changed.

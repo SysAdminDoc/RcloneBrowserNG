@@ -282,6 +282,61 @@ private slots:
     }
   }
 
+  // Every efficiency flag the dialog offers, with the values it writes, is
+  // one rclone accepts: a dry run of a Sync carrying all of them exits 0 and
+  // leaves the destination as it was.
+  void theEfficiencyFlagsRunInRealRclone() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("rclone is not on PATH and RCLONE_BROWSER_TEST_RCLONE is unset");
+    }
+    for (const bool inplace : {false, true}) {
+      QTemporaryDir dir;
+      QVERIFY(dir.isValid());
+      const QString src = dir.filePath("src");
+      const QString dst = dir.filePath("dst");
+      QVERIFY(QDir().mkpath(src) && QDir().mkpath(dst));
+      for (const QString &path : {src + "/new.txt", dst + "/extra.txt",
+                                  dir.filePath("rclone.conf")}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(path.endsWith(".conf") ? "" : "x");
+      }
+      JobOptions task(false);
+      task.operation = JobOptions::Sync;
+      task.sync = true;
+      task.syncTiming = JobOptions::During;
+      task.source = src;
+      task.dest = dst;
+      task.checkFirst = true;
+      task.trackRenames = true;
+      task.orderBy = inplace ? "modtime,ascending" : "size,descending";
+      task.maxDuration = inplace ? "1.5d" : "1h30m";
+      task.maxTransfer = "10G";
+      task.cutoffMode = inplace ? "cautious" : "soft";
+      task.partialSuffix = ".part";
+      task.inplace = inplace;
+      const QStringList args = task.getPreviewOptions();
+      for (const char *flag : {"--check-first", "--track-renames",
+                               "--order-by", "--max-duration",
+                               "--max-transfer", "--cutoff-mode"}) {
+        QVERIFY2(args.contains(QString(flag)), flag);
+      }
+      QCOMPARE(args.contains("--inplace"), inplace);
+      QCOMPARE(args.contains("--partial-suffix"), !inplace);
+
+      QProcess process;
+      process.start(rclone, QStringList{"--config", dir.filePath("rclone.conf")}
+                                << args);
+      QVERIFY(process.waitForFinished(60000));
+      QVERIFY2(process.exitStatus() == QProcess::NormalExit &&
+                   process.exitCode() == 0,
+               qPrintable(args.join(' ') + "\n" +
+                          QString::fromUtf8(process.readAllStandardError())));
+      QCOMPARE(QDir(dst).entryList(QDir::Files), QStringList{"extra.txt"});
+    }
+  }
+
   // rclone applies a global.dry_run option to the whole run when it opens a
   // path that carries one, after it read the flags (addConfigToContext in
   // fs/newfs.go). Measured on v1.76.0, each of these deleted for real in a

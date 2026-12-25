@@ -275,6 +275,81 @@ private slots:
     ClearJobOptionsList(&loaded.tasks);
   }
 
+  // The flags that decide how long a big sync takes and how it stops keep
+  // their values through tasks.json and reach the copied command. A task
+  // saved before them has none and runs with rclone's defaults.
+  void theEfficiencyFlagsRoundTripAndReachTheCopiedCommand() {
+    QList<JobOptions *> tasks{makeTask()};
+    JobOptions *task = tasks.first();
+    task->checkFirst = true;
+    task->trackRenames = true;
+    task->orderBy = "size,descending";
+    task->maxDuration = "8h";
+    task->maxTransfer = "750G";
+    task->cutoffMode = "cautious";
+    task->partialSuffix = ".part";
+    task->inplace = false;
+
+    QByteArray bytes;
+    QBuffer out(&bytes);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QString error;
+    QVERIFY2(WriteJobOptionsStoreJson(&out, tasks, &error), qPrintable(error));
+    out.close();
+    QBuffer in(&bytes);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult loaded = ReadJobOptionsStoreJson(&in);
+    const auto cleanup = qScopeGuard([&]() {
+      ClearJobOptionsList(&loaded.tasks);
+      ClearJobOptionsList(&tasks);
+    });
+    QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+    const JobOptions *back = loaded.tasks.first();
+    QVERIFY(back->checkFirst && back->trackRenames && !back->inplace);
+    QCOMPARE(back->orderBy, QString("size,descending"));
+    QCOMPARE(back->maxDuration, QString("8h"));
+    QCOMPARE(back->maxTransfer, QString("750G"));
+    QCOMPARE(back->cutoffMode, QString("cautious"));
+    QCOMPARE(back->partialSuffix, QString(".part"));
+
+    const QStringList command = back->getCommandLineOptions();
+    const auto after = [&command](const QString &flag) {
+      const qsizetype at = command.indexOf(flag);
+      return at < 0 ? QString("(missing)") : command.value(at + 1);
+    };
+    QVERIFY(command.contains("--check-first"));
+    QVERIFY(command.contains("--track-renames"));
+    QCOMPARE(after("--order-by"), QString("size,descending"));
+    QCOMPARE(after("--max-duration"), QString("8h"));
+    QCOMPARE(after("--max-transfer"), QString("750G"));
+    QCOMPARE(after("--cutoff-mode"), QString("cautious"));
+    QCOMPARE(after("--partial-suffix"), QString(".part"));
+    QVERIFY(!command.contains("--inplace"));
+
+    // --inplace writes no partial file, and renames are only tracked
+    // where Sync would delete.
+    loaded.tasks.first()->inplace = true;
+    loaded.tasks.first()->operation = JobOptions::Copy;
+    const QStringList copy = loaded.tasks.first()->getOptions();
+    QVERIFY(copy.contains("--inplace"));
+    QVERIFY(!copy.contains("--partial-suffix"));
+    QVERIFY(!copy.contains("--track-renames"));
+
+    QByteArray old = R"({"version":1,"tasks":[{"description":"old",
+        "jobType":1,"operation":3,"source":"C:/a","dest":"r:b"}]})";
+    QBuffer oldIn(&old);
+    QVERIFY(oldIn.open(QIODevice::ReadOnly));
+    JobOptionsStoreLoadResult before = ReadJobOptionsStoreJson(&oldIn);
+    QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+    const QStringList plain = before.tasks.first()->getOptions();
+    for (const char *flag :
+         {"--check-first", "--track-renames", "--order-by", "--max-duration",
+          "--max-transfer", "--cutoff-mode", "--partial-suffix", "--inplace"}) {
+      QVERIFY2(!plain.contains(QString(flag)), flag);
+    }
+    ClearJobOptionsList(&before.tasks);
+  }
+
   void snapshotOnlyForReadOnlySources() {
     JobOptions jo(false);
     jo.vssSnapshot = true;

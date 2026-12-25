@@ -88,6 +88,11 @@ private:
   void updateDeleteCapOption();
   // The cap the dialog would run with, or -1 when there is none.
   int deleteCapValue() const;
+  // The Transfer tab's efficiency flags, --check-first to --inplace.
+  struct EfficiencyControls;
+  std::unique_ptr<EfficiencyControls> mEfficiency;
+  // Marks a time or data limit rclone would refuse and shows its tab.
+  bool checkEfficiency();
 
   bool mIsDownload;
   bool mDryRun = false;
