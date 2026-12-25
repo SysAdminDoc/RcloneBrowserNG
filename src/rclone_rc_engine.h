@@ -37,6 +37,9 @@ public:
   // Has every sync/* call but a bisync name the files it changes in its
   // job's output ("combined"). core/transferred stops at the last 100.
   void setReportChanges(bool on) { mReportChanges = on; }
+  // Sends a remote daemon's transfers and batch deletes to core/command, a
+  // dry run excepted (RemoteDaemon::Settings::separateProcesses).
+  void setSeparateProcesses(bool on) { mSeparateProcesses = on; }
 
   struct StartedJob {
     int jobId = -1;
@@ -113,6 +116,15 @@ public:
   // the job card builds (RcJobResult::PlanNextAttempt).
   void resubmit(const QString &endpoint, const QJsonObject &payload,
                 QObject *context, const ResubmitCallback &callback);
+  // The job card's next try of a sync/* job, args being the task's command.
+  // The config is read again first, since rclone.conf can have changed
+  // since the last try. A section that now sets a global. option sends the
+  // tries left to core/command, whose child makes them itself, and the
+  // StartedJob then has a routeNote and no endpoint. Otherwise endpoint and
+  // payload are posted again (resubmit). A dry run takes sync/* either way.
+  void retry(const QString &endpoint, const QJsonObject &payload,
+             const QStringList &args, int triesLeft, QObject *context,
+             const JobCallback &callback);
   // A job that finished with an error comes back as a status with an empty
   // call error; the job's failure is in status["success"] and ["error"].
   void jobStatus(int jobId, QObject *context, const RcCallback &callback);
@@ -180,6 +192,7 @@ private:
   // --rc-enable-command, which refuses every core/command.
   bool mCommandDisabled = false;
   bool mReportChanges = false;
+  bool mSeparateProcesses = false;
   // The shared limit wanted, and the one the local daemon last took (on
   // its command line or over core/bwlimit). Stale after a refused post.
   QString mSharedLimit;

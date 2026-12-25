@@ -65,6 +65,24 @@ QString lastLogFile(const QStringList &args) {
   return path;
 }
 
+// args with --retries=tries where it wins: after the task's own, since
+// pflag keeps a flag's last value, and ahead of a "--", after which rclone
+// reads paths only.
+QStringList WithRetries(const QStringList &args, int tries) {
+  QStringList all = args;
+  const qsizetype end = all.indexOf(QStringLiteral("--"));
+  all.insert(end < 0 ? all.size() : end,
+             QString("--retries=%1").arg(qMax(1, tries)));
+  return all;
+}
+
+// Why a remote daemon's run went to core/command when Preferences say so.
+QString SeparateProcessesNote() {
+  return QStringLiteral(
+      "Preferences run this remote rclone's transfers as separate "
+      "processes, which apply a global. option its environment sets");
+}
+
 } // namespace
 
 RcloneRcEngine::RcloneRcEngine(QObject *parent)
@@ -559,6 +577,11 @@ void RcloneRcEngine::startTransfer(const QStringList &args, QObject *context,
           startSync(args, request, contextGuard, callback);
           return;
         }
+        if (isRemote() && mSeparateProcesses) {
+          startCommandRoute(args, SeparateProcessesNote(), contextGuard,
+                            callback, fallback);
+          return;
+        }
         // A global. option in rclone.conf or the daemon's environment
         // applies to the CLI and not to sync/*, so read the config the daemon
         // has before committing. Only this PC's environment is known; a
@@ -936,7 +959,8 @@ void RcloneRcEngine::runDeleteBatch(const RcDeleteBatch::Plan &plan,
         [this, request, contextGuard, environment,
          callback](const QJsonObject &dump, const QString &dumpError) {
           const QString reason =
-              !dumpError.isEmpty()
+              isRemote() && mSeparateProcesses ? SeparateProcessesNote()
+              : !dumpError.isEmpty()
                   ? QString("config/dump failed (%1), so rclone.conf can't "
                             "be checked for global. options")
                         .arg(dumpError)
@@ -1002,6 +1026,62 @@ void RcloneRcEngine::resubmit(const QString &endpoint,
               }
               callback(response.value("jobid").toInt(-1), QString());
             });
+}
+
+void RcloneRcEngine::retry(const QString &endpoint, const QJsonObject &payload,
+                           const QStringList &args, int triesLeft,
+                           QObject *context, const JobCallback &callback) {
+  const QPointer<QObject> contextGuard(context);
+  const auto again = [this, endpoint, payload, contextGuard, callback]() {
+    QObject *owner = contextGuard ? contextGuard.data()
+                                  : static_cast<QObject *>(this);
+    resubmit(endpoint, payload, owner,
+             [endpoint, payload, callback](int jobId, const QString &error) {
+               if (!callback) {
+                 return;
+               }
+               StartedJob job;
+               job.jobId = jobId;
+               job.error = error;
+               job.endpoint = endpoint;
+               job.payload = payload;
+               callback(job);
+             });
+  };
+  // A dry run stays on sync/*, which skips every global. option (see
+  // startTransfer).
+  if (args.isEmpty() || payload.value(QLatin1String("_config"))
+                            .toObject()
+                            .value(QLatin1String("DryRun"))
+                            .toBool()) {
+    again();
+    return;
+  }
+  // The first try read the config in startTransfer. An rcd rereads
+  // rclone.conf when the file changes (measured on v1.76.1), so a section
+  // edited since then shows here.
+  const QStringList environment =
+      isRemote() ? QStringList()
+                 : QProcessEnvironment::systemEnvironment().toStringList();
+  QObject *owner = context ? context : static_cast<QObject *>(this);
+  postAsync(
+      "config/dump", QJsonObject(), owner,
+      [this, args, triesLeft, contextGuard, environment, callback,
+       again](const QJsonObject &dump, const QString &error) {
+        const QString reason =
+            isRemote() && mSeparateProcesses ? SeparateProcessesNote()
+            : error.isEmpty()
+                ? RcSyncRequest::ConfigGlobalsReason(dump, environment)
+                : QString("config/dump failed (%1), so rclone.conf can't be "
+                          "checked for global. options")
+                      .arg(error);
+        if (reason.isEmpty()) {
+          again();
+          return;
+        }
+        startCommandRoute(WithRetries(args, triesLeft), reason, contextGuard,
+                          callback, Fallback::DaemonCommand);
+      });
 }
 
 void RcloneRcEngine::jobStatus(int jobId, QObject *context,

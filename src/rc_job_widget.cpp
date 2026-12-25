@@ -459,7 +459,8 @@ void RcJobWidget::poll() {
                         if (success && exitCode > 0) {
                           noteLimitStop(finalStats, haveStats, exitCode,
                                         returned);
-                        } else if (success && mAttempt > 1) {
+                        } else if (success && mAttempt > 1 && !mFromCommand) {
+                          // A core/command child logs its own tries.
                           ui.output->appendPlainText(
                               QString("Attempt %1/%2 succeeded")
                                   .arg(mAttempt)
@@ -914,10 +915,11 @@ void RcJobWidget::submitNextAttempt() {
   // away is stopped rather than left running with nothing watching it.
   const QPointer<RcJobWidget> self(this);
   RcloneRcEngine *engine = mEngine;
-  engine->resubmit(
-      mRetryEndpoint, payload, engine,
+  engine->retry(
+      mRetryEndpoint, payload, mHistoryArgs, mAttempts - mAttempt, engine,
       [self, engine, group, payload, sameGroup,
-       deletedBytes](int jobId, const QString &error) {
+       deletedBytes](const RcloneRcEngine::StartedJob &job) {
+        const int jobId = job.jobId;
         if (!self || self->mFinished) {
           if (jobId >= 0) {
             engine->stopJob(jobId, engine, nullptr);
@@ -927,13 +929,21 @@ void RcJobWidget::submitNextAttempt() {
         self->mRetryPending = false;
         if (jobId < 0) {
           self->mPollInFlight = false;
-          self->finish(false, error);
+          self->finish(false, job.error);
           return;
+        }
+        // A section gained a global. option since the last try, so the
+        // tries left run as a separate rclone that makes them itself.
+        const bool onCommand = !job.routeNote.isEmpty();
+        if (onCommand) {
+          self->mRetryEndpoint.clear();
+          self->mTrackDeletes = false;
         }
         self->mAttempt++;
         self->mJobId = jobId;
-        self->mGroup =
-            group.isEmpty() ? QString("job/%1").arg(jobId) : group;
+        self->mGroup = onCommand ? job.group
+                       : group.isEmpty() ? QString("job/%1").arg(jobId)
+                                         : group;
         self->mAttemptPayload = payload;
         // cmd.Run's elapsed time takes in its retry-after and
         // --retries-sleep waits before a retry. It also sleeps
@@ -942,7 +952,7 @@ void RcJobWidget::submitNextAttempt() {
         self->mElapsedDone +=
             (self->mRetryAfterMs + self->mRetrySleepMs) / 1000.0;
         self->mAttemptClock.start();
-        if (sameGroup) {
+        if (sameGroup && !onCommand) {
           // The group goes on counting, so only its errors need a base.
           self->mErrorBase = self->mGroupErrors;
           self->mRetryFlagCarried =
@@ -972,10 +982,19 @@ void RcJobWidget::submitNextAttempt() {
         self->mRetryAfterSeen.clear();
         self->mPollInFlight = false;
         self->ui.output->appendPlainText(
-            QString("Attempt %1/%2 started as rclone rc job %3.")
-                .arg(self->mAttempt)
-                .arg(self->mAttempts)
-                .arg(jobId));
+            onCommand
+                ? QString("Attempt %1/%2 started as rclone rc job %3, a "
+                          "separate rclone, because %4. It makes any tries "
+                          "left itself, and its results show here when it's "
+                          "done.")
+                      .arg(self->mAttempt)
+                      .arg(self->mAttempts)
+                      .arg(jobId)
+                      .arg(job.routeNote)
+                : QString("Attempt %1/%2 started as rclone rc job %3.")
+                      .arg(self->mAttempt)
+                      .arg(self->mAttempts)
+                      .arg(jobId));
         UiPolish::SetStatus(self->ui.showDetails, "running", "Running");
         self->poll();
       });

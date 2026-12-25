@@ -521,6 +521,12 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
   ui.remoteDaemonUser->setText(remoteDaemon.user);
   ui.remoteDaemonPassword->setText(remoteDaemon.password);
   ui.remoteDaemonCertificate->setText(remoteDaemon.certificateSha256);
+  ui.remoteDaemonSeparateProcesses->setChecked(remoteDaemon.separateProcesses);
+  ui.remoteDaemonSeparateProcesses->setAccessibleName(
+      "Run remote rclone transfers as separate processes");
+  ui.remoteDaemonSeparateProcessesInfo->setText(
+      RemoteDaemon::SeparateProcessesReason());
+  UiPolish::SetMuted(ui.remoteDaemonSeparateProcessesInfo);
   for (QLineEdit *field : {ui.remoteDaemonUrl, ui.remoteDaemonUser,
                            ui.remoteDaemonPassword,
                            ui.remoteDaemonCertificate}) {
@@ -568,7 +574,9 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
           static_cast<QWidget *>(ui.remoteDaemonPasswordLabel),
           static_cast<QWidget *>(ui.remoteDaemonPassword),
           static_cast<QWidget *>(ui.remoteDaemonCertificateLabel),
-          static_cast<QWidget *>(ui.remoteDaemonCertificate)}) {
+          static_cast<QWidget *>(ui.remoteDaemonCertificate),
+          static_cast<QWidget *>(ui.remoteDaemonSeparateProcesses),
+          static_cast<QWidget *>(ui.remoteDaemonSeparateProcessesInfo)}) {
       widget->setEnabled(enabled);
     }
     updateRemoteDaemonWarning();
@@ -820,5 +828,6 @@ RemoteDaemon::Settings PreferencesDialog::getRemoteDaemon() const {
   settings.password = ui.remoteDaemonPassword->text();
   settings.certificateSha256 =
       RcCertificate::Normalize(ui.remoteDaemonCertificate->text());
+  settings.separateProcesses = ui.remoteDaemonSeparateProcesses->isChecked();
   return settings;
 }

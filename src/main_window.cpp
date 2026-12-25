@@ -3515,6 +3515,7 @@ void MainWindow::applyRemoteDaemonSettings() {
   mRcEngine->useRemoteDaemon(remote.enabled ? remote.url : QString(),
                              remote.user, remote.password,
                              remote.certificateSha256);
+  mRcEngine->setSeparateProcesses(remote.separateProcesses);
 }
 
 void MainWindow::updateRemoteDaemonMode(bool closeBrowserTabs) {

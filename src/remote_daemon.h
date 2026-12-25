@@ -21,7 +21,17 @@ struct Settings {
   // refused, even one this computer trusts. Empty means only certificates
   // this computer already trusts are accepted.
   QString certificateSha256;
+  // Run transfers, deletes and moves as separate rclone processes on that
+  // computer (core/command), which apply a global. option its environment
+  // sets, as in RCLONE_CONFIG_NAS_GLOBAL.BACKUP_DIR. rclone skips those for a
+  // job started over rc, and no rc call shows that environment (measured on
+  // v1.76.1: config/dump, config/get, options/get and a `config dump` run
+  // there all leave the variable out).
+  bool separateProcesses = false;
 };
+
+// The explanation Preferences shows beside the separateProcesses switch.
+QString SeparateProcessesReason();
 
 // Reads the Remote rclone settings. enabled is only true when an address is
 // set too.
@@ -102,8 +112,8 @@ Request MoveTo(const QString &remote, const QString &from, const QString &to,
 // the CLI applies it (measured on v1.76.1: a section's global.backup_dir
 // kept the replaced file in the backup and global.max_delete = 0 stopped
 // `rclone moveto`, while operations/movefile overwrote the file). So when
-// the daemon's config holds one, the move runs as an rclone command line
-// through core/command.
+// the daemon's config holds one, or Settings::separateProcesses is on, the
+// move runs as an rclone command line through core/command.
 void Move(const QString &remote, const QString &from, const QString &to,
           bool isFolder, QObject *context, const Callback &callback);
 

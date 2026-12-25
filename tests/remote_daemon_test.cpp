@@ -183,7 +183,8 @@ private:
     return QFileInfo::exists(QDir(mServed).filePath(relative));
   }
 
-  void runEngineJob(RcloneRcEngine &engine, const QStringList &args) {
+  void runEngineJob(RcloneRcEngine &engine, const QStringList &args,
+                    RcloneRcEngine::StartedJob *startedJob = nullptr) {
     RcloneRcEngine::StartedJob started;
     bool called = false;
     engine.runCommand(args, this,
@@ -193,6 +194,9 @@ private:
                       });
     QVERIFY(QTest::qWaitFor([&]() { return called; }, 60000));
     QVERIFY2(started.jobId >= 0, qPrintable(started.error));
+    if (startedJob) {
+      *startedJob = started;
+    }
 
     // One status request at a time, and state the callback owns a share of.
     // A request per poll left answers arriving after this returned, writing
@@ -733,6 +737,7 @@ private slots:
     QFile file(config);
     QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
     file.write("[rbtestnas]\ntype = alias\nremote = " + mServed.toUtf8() +
+               "\n[rbenv]\ntype = alias\nremote = " + mServed.toUtf8() +
                "\n");
     file.close();
 
@@ -749,6 +754,12 @@ private slots:
           args->flags |= CREATE_NO_WINDOW;
         });
 #endif
+    // A global. option only the daemon's environment sets, for
+    // separateProcessesApplyTheDaemonsEnvironment.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("RCLONE_CONFIG_RBENV_GLOBAL.BACKUP_DIR",
+                       "rbenv:env-bak");
+    mDaemon->setProcessEnvironment(environment);
     mDaemon->start(mRclone,
                    {"rcd", "--config", config, "--rc-addr",
                     QString("127.0.0.1:%1").arg(port), "--rc-user", "nasuser",
@@ -1160,6 +1171,30 @@ private slots:
     const QStringList warnings = SyncPreview::CapWarnings(
         summary, 0, -1, [](qint64 bytes) { return QString::number(bytes); });
     QVERIFY(!warnings.isEmpty());
+  }
+
+  // A global. option the daemon's own environment sets shows in no rc call,
+  // and sync/sync skips it. With separate processes turned on, the sync
+  // runs as an rclone there, which applies it. startTheDaemon sets
+  // RCLONE_CONFIG_RBENV_GLOBAL.BACKUP_DIR.
+  void separateProcessesApplyTheDaemonsEnvironment() {
+    if (mDaemon == nullptr) {
+      QSKIP("no daemon");
+    }
+    writeFile("env-src/a.txt", "newer");
+    writeFile("env-dst/a.txt", "old");
+    writeFile("env-dst/stale.txt", "stale");
+    RcloneRcEngine engine;
+    QCOMPARE(startEngine(engine, mRemote), QString());
+    engine.setSeparateProcesses(true);
+    RcloneRcEngine::StartedJob started;
+    runEngineJob(engine, {"sync", "rbenv:env-src", "rbenv:env-dst"},
+                 &started);
+    QVERIFY2(started.group.startsWith("job/"), qPrintable(started.group));
+    QVERIFY(!started.routeNote.isEmpty());
+    QVERIFY(!served("env-dst/stale.txt"));
+    QVERIFY(served("env-bak/stale.txt"));
+    QVERIFY(served("env-bak/a.txt"));
   }
 
   // bisync --resilient retries a failed copy itself, as many times as

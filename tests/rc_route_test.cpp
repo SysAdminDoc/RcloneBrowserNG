@@ -810,6 +810,85 @@ private slots:
                                                << "sub/keep2.txt");
   }
 
+  // The job card's next try reads the config again. A section that gained a
+  // global. option after the first try sends the next one to core/command,
+  // which applies it, where posting sync/sync again would skip it.
+  void aRetryReadsTheConfigAgain() {
+    const QString tag = "retry";
+    const QString root = mDir.path();
+    const QString source = QDir(root).filePath(tag + "-src");
+    QVERIFY(QDir().mkpath(source));
+    const QString dest = makeTree(tag + "-dst");
+    const QString backup = QDir(root).filePath(tag + "-bak");
+    const QString configPath = QDir(root).filePath(tag + ".conf");
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    config.write("[bk]\ntype = alias\nremote = " + root.toUtf8() + "\n");
+    config.close();
+    struct Restore {
+      QString fixture;
+      ~Restore() { SetRcloneConf(fixture); }
+    } restore{mConfigPath};
+    SetRcloneConf(configPath);
+
+    RcloneRcEngine engine;
+    const QStringList args{"sync", "--retries", "3", source,
+                           "bk:" + tag + "-dst"};
+    bool started = false;
+    RcloneRcEngine::StartedJob first;
+    runAndWait(engine, args, &started, &first);
+    QVERIFY2(started, "the first try never started");
+    QCOMPARE(first.endpoint, QStringLiteral("sync/sync"));
+    QVERIFY(filesUnder(dest).isEmpty());
+
+    // Between the tries a file turns up in the destination again and the
+    // section gets a backup folder.
+    QFile late(dest + "/late.txt");
+    QVERIFY(late.open(QIODevice::WriteOnly));
+    late.write("late");
+    late.close();
+    QVERIFY(config.open(QIODevice::Append | QIODevice::Text));
+    config.write("global.backup_dir = bk:" + (tag + "-bak").toUtf8() + "\n");
+    config.close();
+
+    RcloneRcEngine::StartedJob next;
+    bool called = false;
+    engine.retry(first.endpoint, first.payload, args, 2, this,
+                 [&](const RcloneRcEngine::StartedJob &job) {
+                   next = job;
+                   called = true;
+                 });
+    QVERIFY(QTest::qWaitFor([&]() { return called; }, 60000));
+    QVERIFY2(next.jobId >= 0, qPrintable(next.error));
+    QVERIFY2(next.routeNote.contains("global."), qPrintable(next.routeNote));
+    QVERIFY(next.endpoint.isEmpty());
+    QVERIFY2(next.group.startsWith("job/"), qPrintable(next.group));
+
+    auto finished = std::make_shared<QJsonObject>();
+    auto asking = std::make_shared<bool>(false);
+    QVERIFY(QTest::qWaitFor(
+        [&]() {
+          if (!*asking) {
+            *asking = true;
+            engine.jobStatus(next.jobId, this,
+                             [finished, asking](const QJsonObject &status,
+                                                const QString &error) {
+                               *asking = false;
+                               if (error.isEmpty() &&
+                                   status.value("finished").toBool()) {
+                                 *finished = status;
+                               }
+                             });
+          }
+          return !finished->isEmpty();
+        },
+        60000));
+    QVERIFY2(finished->value("success").toBool(),
+             qPrintable(finished->value("error").toString()));
+    QVERIFY(filesUnder(dest).isEmpty());
+    QCOMPARE(filesUnder(backup), QStringList() << "late.txt");
+  }
+
   // A section's global.dry_run = false wins over --dry-run on the command
   // line, so a dry run that went to core/command over it deleted the whole
   // destination. sync/sync skips the option and keeps the run dry.
