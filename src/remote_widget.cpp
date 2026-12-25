@@ -1282,8 +1282,18 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       return;
     }
 
+    // A Drive file that shares its name with another in the folder goes by
+    // the ID rclone listed for it, since its path names both. Shared with
+    // me isn't a folder anything can be moved into, so it keeps the path.
+    auto deletesById = [=](const QModelIndex &idx) {
+      return isGoogle && !ui.checkBoxShared->isChecked() &&
+             !model->isFolder(idx) && model->hasDuplicateSiblingName(idx) &&
+             !model->objectId(idx).isEmpty();
+    };
+
     for (const auto &idx : rows) {
-      if (!confirmUnambiguousDestructiveAction(idx, "Delete")) {
+      if (!deletesById(idx) &&
+          !confirmUnambiguousDestructiveAction(idx, "Delete")) {
         return;
       }
     }
@@ -1293,6 +1303,10 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       QString path = model->path(rows.front()).path();
       QString pathMsg = isLocal ? QDir::toNativeSeparators(path) : path;
       confirmMsg = QString("Delete %1?").arg(pathMsg);
+      if (deletesById(rows.front())) {
+        confirmMsg += " Only the selected copy goes. The other file with "
+                      "this name stays.";
+      }
     } else {
       confirmMsg = QString("Delete %1 items?").arg(rows.size());
     }
@@ -1318,6 +1332,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       }
       plan.extraOptions = GetDefaultRcloneOptionsList();
 
+      bool anyById = false;
       for (const auto &pidx : persistentRows) {
         if (!pidx.isValid()) {
           continue;
@@ -1327,6 +1342,10 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
         QString pathMsg = isLocal ? QDir::toNativeSeparators(path) : path;
 
         RcDeleteBatch::Item item;
+        if (deletesById(idx)) {
+          item.objectId = model->objectId(idx);
+          anyById = true;
+        }
         item.folder = model->isFolder(idx);
         item.label = pathMsg;
         item.message = QString("Delete %1").arg(pathMsg);
@@ -1341,7 +1360,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
         plan.items.append(item);
       }
 
-      if (plan.items.size() > 1) {
+      // A delete by ID is two calls, which only the batch can run.
+      if (plan.items.size() > 1 || anyById) {
         emit deleteItems(plan);
       } else {
         for (const RcDeleteBatch::Item &item : plan.items) {

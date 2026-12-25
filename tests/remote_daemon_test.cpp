@@ -1,6 +1,9 @@
 #include "dry_run_check.h"
 #include "test_app_data.h"
 #include "fake_rc_server.h"
+#include "icon_cache.h"
+#include "item_model.h"
+#include "rc_delete_batch.h"
 #include "rc_sync_request.h"
 #include "rclone_rc_engine.h"
 #include "remote_daemon.h"
@@ -1132,6 +1135,76 @@ private slots:
     QCOMPARE(bytes, QByteArray("hello preview\n"));
     QVERIFY(!RemoteDaemon::DecodeGetFile(QJsonObject{{"result", "%%%"}}, &bytes));
     QVERIFY(!RemoteDaemon::DecodeGetFile(QJsonObject(), &bytes));
+  }
+
+  // Google Drive can list two files of the same name in one folder. Each
+  // row keeps the ID rclone listed for it, a second listing keeps one row
+  // per file (matching by name alone added a third), and deleting a row
+  // moves that row's ID aside, not the other's.
+  void aDriveDuplicateIsDeletedByTheSelectedRowsId() {
+    auto file = [](const QString &id) {
+      return QJsonObject{{"Path", "Docs/dup.txt"},
+                         {"Name", "dup.txt"},
+                         {"Size", 3},
+                         {"ModTime", "2026-12-01T10:00:00Z"},
+                         {"IsDir", false},
+                         {"ID", id}};
+    };
+    FakeRcServer daemon([&file](const QString &path, const QJsonObject &,
+                                const FakeRcServer::Reply &reply) {
+      reply(path == QLatin1String("operations/list")
+                ? QJsonObject{{"list", QJsonArray{file("id-one"),
+                                                  file("id-two")}}}
+                : QJsonObject());
+    });
+    QVERIFY(daemon.isListening());
+    RemoteDaemon::Settings remote;
+    remote.enabled = true;
+    remote.url = daemon.url();
+    RemoteDaemon::Save(remote);
+    auto settings = GetSettings();
+    settings->setValue("Settings/showFileIcons", false);
+    auto restore = qScopeGuard([&settings]() {
+      RemoteDaemon::Save(RemoteDaemon::Settings());
+      settings->remove("Settings/showFileIcons");
+    });
+
+    IconCache icons;
+    ItemModel model(&icons, "gd", false, nullptr);
+    const QModelIndex folder = model.addRoot("gd", "Docs");
+    int listings = 0;
+    QObject::connect(&model, &ItemModel::loaded, this,
+                     [&listings]() { listings++; });
+    model.refresh(folder);
+    QTRY_COMPARE_WITH_TIMEOUT(listings, 1, 10000);
+    model.refresh(folder);
+    QTRY_COMPARE_WITH_TIMEOUT(listings, 2, 10000);
+    QCOMPARE(model.rowCount(folder), 2);
+    const QModelIndex first = model.index(0, 0, folder);
+    const QModelIndex second = model.index(1, 0, folder);
+    QStringList ids{model.objectId(first), model.objectId(second)};
+    ids.sort();
+    QCOMPARE(ids, (QStringList{"id-one", "id-two"}));
+    QVERIFY(model.hasDuplicateSiblingName(second));
+
+    RcDeleteBatch::Plan plan;
+    RcDeleteBatch::Item item;
+    item.target = "gd:" + model.path(second).path();
+    item.label = model.path(second).path();
+    item.objectId = model.objectId(second);
+    plan.items << item;
+    const RcDeleteBatch::Request request =
+        RcDeleteBatch::Build(plan, RcSyncRequest::OptionIndex());
+    QVERIFY2(request.usable, qPrintable(request.reason));
+    const QJsonArray inputs = request.payload.value("inputs").toArray();
+    QCOMPARE(inputs.size(), 2);
+    const QJsonArray moved = inputs.at(0).toObject().value("arg").toArray();
+    QCOMPARE(moved.at(0).toString(), model.objectId(second));
+    QVERIFY(moved.at(0).toString() != model.objectId(first));
+    QCOMPARE(moved.at(1).toString(),
+             QString("gd:Docs/dup (%1).txt").arg(model.objectId(second)));
+    QCOMPARE(inputs.at(1).toObject().value("remote").toString(),
+             QString("dup (%1).txt").arg(model.objectId(second)));
   }
 
   void aSelfSignedDaemonNeedsItsFingerprintTrusted() {

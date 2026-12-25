@@ -91,6 +91,7 @@ Entry DecodeEntry(const QJsonObject &object, const QString &parentPath) {
     }
   }
   entry.modified = FormatModTime(object.value("ModTime").toString());
+  entry.id = object.value("ID").toString();
   return entry;
 }
 

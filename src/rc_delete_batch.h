@@ -17,6 +17,12 @@ struct Item {
   bool folder = false;
   // The full rclone command line the per-item route runs for this item.
   QStringList args;
+  // A Google Drive file's ID, set when another file in its folder has the
+  // same name. A delete by path removes every file of that name, so the
+  // batch moves this one to a name of its own with `backend moveid` and
+  // deletes it there. There's no single command for that, so the per-item
+  // route can't take it and args isn't used.
+  QString objectId;
 };
 
 struct Plan {
@@ -43,7 +49,8 @@ struct Request {
 
 // The option index is the daemon's own options/info table, the same one the
 // sync route uses, so a default option this rclone doesn't know is refused
-// rather than dropped.
+// rather than dropped. A plan with an objectId item runs its inputs one at a
+// time, and it's built even for that one item.
 Request Build(const Plan &plan, const RcSyncRequest::OptionIndex &index);
 
 // rclone reports a batch job as successful even when some of its inputs

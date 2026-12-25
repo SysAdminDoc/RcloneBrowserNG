@@ -18,6 +18,10 @@ struct Entry {
   bool sizeKnown = true;
   // Already formatted for display, empty when rclone sent nothing usable.
   QString modified;
+  // The backend's own ID for the object, empty when it has none. Google
+  // Drive lets two files share a name in one folder, and this tells them
+  // apart.
+  QString id;
 };
 
 // Splits a byte stream into complete top-level JSON objects. Braces inside

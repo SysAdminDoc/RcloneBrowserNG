@@ -5157,16 +5157,34 @@ void MainWindow::deleteItems(const RcDeleteBatch::Plan &plan) {
               plan.items.first().target.section(QChar(':'), 0, 0) + ":";
           auto *widget = new RcJobWidget(
               mRcEngine, job.jobId, job.group,
-              QString("Delete %1 items").arg(plan.items.size()),
+              plan.items.size() == 1
+                  ? plan.items.first().message
+                  : QString("Delete %1 items").arg(plan.items.size()),
               job.displayCommand, source, QString());
           widget->setBatchLabels(job.batchLabels);
           addRcJobWidget(widget);
           return;
         }
         // The engine has logged why. One job per item is what the app always
-        // did, and it still works on every rclone.
+        // did, and it still works on every rclone. A file picked by its ID
+        // has no such job: deleting its path would take the other file of
+        // that name too.
+        QStringList skipped;
         for (const RcDeleteBatch::Item &item : plan.items) {
+          if (!item.objectId.isEmpty()) {
+            skipped.append(item.label);
+            continue;
+          }
           addTransfer(item.message, item.target, QString(), item.args);
+        }
+        if (!skipped.isEmpty()) {
+          QMessageBox::warning(
+              this, "Delete",
+              QString("Nothing was deleted for these, since another file in "
+                      "the same folder has the same name and rclone couldn't "
+                      "take the job that deletes only the selected one "
+                      "(%1). Refresh the folder to see them again.\n\n%2")
+                  .arg(job.error, skipped.join('\n')));
         }
       });
 }

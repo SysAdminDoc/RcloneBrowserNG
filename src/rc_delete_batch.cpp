@@ -1,5 +1,7 @@
 #include "rc_delete_batch.h"
 
+#include <algorithm>
+
 namespace RcDeleteBatch {
 
 namespace {
@@ -61,12 +63,25 @@ bool splitTarget(const QString &target, const QString &params, QString *fs,
   return true;
 }
 
+// "report.pdf" becomes "report (ID).pdf". The ID keeps it apart from the
+// other files of the old name, and the trash shows it under this name.
+QString nameForId(const QString &name, const QString &id) {
+  const qsizetype dot = name.lastIndexOf(QChar('.'));
+  if (dot <= 0) {
+    return QString("%1 (%2)").arg(name, id);
+  }
+  return QString("%1 (%2)%3").arg(name.left(dot), id, name.mid(dot));
+}
+
 } // namespace
 
 Request Build(const Plan &plan, const RcSyncRequest::OptionIndex &index) {
   Request request;
 
-  if (plan.items.size() < 2) {
+  const bool byId =
+      std::any_of(plan.items.cbegin(), plan.items.cend(),
+                  [](const Item &item) { return !item.objectId.isEmpty(); });
+  if (plan.items.size() < 2 && !byId) {
     request.reason = QStringLiteral("a single item keeps its own job");
     return request;
   }
@@ -130,6 +145,37 @@ Request Build(const Plan &plan, const RcSyncRequest::OptionIndex &index) {
       request.labels.clear();
       return request;
     }
+    if (!item.objectId.isEmpty()) {
+      // Drive IDs are letters, digits, - and _, and anything else could
+      // reshape the path it goes into.
+      static const QRegularExpression plainId(
+          QStringLiteral("^[A-Za-z0-9_-]+$"));
+      if (item.folder || !plainId.match(item.objectId).hasMatch()) {
+        request.reason =
+            QString("%1 can't be deleted by its ID").arg(item.label);
+        request.labels.clear();
+        return request;
+      }
+      // moveid takes an rclone path, and one with no remote in it is on
+      // this computer, so the destination names the remote. The batch runs
+      // one input at a time (below), so the delete starts after the move.
+      const QString renamed = nameForId(leaf, item.objectId);
+      QJsonObject move;
+      move.insert("_path", QStringLiteral("backend/command"));
+      move.insert("command", QStringLiteral("moveid"));
+      move.insert("fs", fs);
+      move.insert("arg", QJsonArray{item.objectId, fs + renamed});
+      inputs.append(move);
+      request.labels.append(
+          QString("%1 (moving the selected copy to %2)").arg(item.label, renamed));
+      QJsonObject remove;
+      remove.insert("_path", QStringLiteral("operations/deletefile"));
+      remove.insert("fs", fs);
+      remove.insert("remote", renamed);
+      inputs.append(remove);
+      request.labels.append(item.label);
+      continue;
+    }
     QJsonObject input;
     input.insert("_path", item.folder ? QStringLiteral("operations/purge")
                                       : QStringLiteral("operations/deletefile"));
@@ -140,6 +186,10 @@ Request Build(const Plan &plan, const RcSyncRequest::OptionIndex &index) {
   }
 
   request.payload.insert("inputs", inputs);
+  // job/batch runs --transfers inputs at once by default.
+  if (byId) {
+    request.payload.insert("concurrency", 1);
+  }
   if (!config.isEmpty()) {
     request.payload.insert("_config", config);
   }

@@ -38,6 +38,8 @@ struct Item {
   // False for a file rclone gives no size for (a Google Doc). Shown blank and
   // sorted below an empty file.
   bool sizeKnown = true;
+  // The ID rclone listed for it, empty when the backend has none.
+  QString id;
 
   QVector<Item *> childs;
 };
@@ -79,6 +81,8 @@ public:
   bool isTopLevel(const QModelIndex &index) const;
   bool isFolder(const QModelIndex &index) const;
   bool hasDuplicateSiblingName(const QModelIndex &index) const;
+  // The ID rclone listed for the row, empty when the backend gave none.
+  QString objectId(const QModelIndex &index) const;
 
   QModelIndex addRoot(const QString &name, const QString &path);
 

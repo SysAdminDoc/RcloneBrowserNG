@@ -578,6 +578,11 @@ if(BUILD_TESTING)
     src/rc_delete_batch.cpp
     src/rclone_capabilities.cpp
     src/utils.cpp
+    src/item_model.cpp
+    src/icon_cache.cpp
+    src/lsjson_parser.cpp
+    src/remote_path.cpp
+    src/selection_arguments.cpp
   )
   target_include_directories(remote_daemon_test PRIVATE src tests)
   target_compile_definitions(remote_daemon_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")

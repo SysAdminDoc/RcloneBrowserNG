@@ -87,6 +87,59 @@ private slots:
              QStringLiteral("b"));
   }
 
+  // A Drive file that shares its name with another is moved to a name of
+  // its own by ID (`rclone backend moveid drive: ID drive:path`), then
+  // deleted there, one input after the other. Even one such item takes the
+  // batch, and a folder or an ID that isn't plain is refused.
+  void aFilePickedByItsIdIsMovedAsideThenDeleted() {
+    RcDeleteBatch::Plan plan;
+    plan.backendFlags << "--drive-use-trash";
+    RcDeleteBatch::Item picked = item("gd:Docs/report.pdf", false);
+    picked.objectId = "1Ab_c-9";
+    plan.items << picked;
+
+    RcDeleteBatch::Request request = RcDeleteBatch::Build(plan, index());
+    QVERIFY2(request.usable, qPrintable(request.reason));
+    QCOMPARE(request.payload.value("concurrency").toInt(), 1);
+    QCOMPARE(request.payload.value("inputs").toArray().size(), 2);
+    const QJsonObject move = input(request, 0);
+    QCOMPARE(move.value("_path").toString(),
+             QStringLiteral("backend/command"));
+    QCOMPARE(move.value("command").toString(), QStringLiteral("moveid"));
+    QCOMPARE(move.value("fs").toString(),
+             QStringLiteral("gd,use_trash=true:Docs/"));
+    QCOMPARE(move.value("arg").toArray(),
+             (QJsonArray{"1Ab_c-9",
+                         "gd,use_trash=true:Docs/report (1Ab_c-9).pdf"}));
+    const QJsonObject remove = input(request, 1);
+    QCOMPARE(remove.value("_path").toString(),
+             QStringLiteral("operations/deletefile"));
+    QCOMPARE(remove.value("fs").toString(),
+             QStringLiteral("gd,use_trash=true:Docs/"));
+    QCOMPARE(remove.value("remote").toString(),
+             QStringLiteral("report (1Ab_c-9).pdf"));
+    QCOMPARE(request.labels.size(), 2);
+    QCOMPARE(request.labels.last(), QStringLiteral("Docs/report.pdf"));
+
+    // A plain item beside it keeps its one input.
+    plan.items << item("gd:top.txt", false);
+    request = RcDeleteBatch::Build(plan, index());
+    QVERIFY2(request.usable, qPrintable(request.reason));
+    QCOMPARE(input(request, 2).value("fs").toString(),
+             QStringLiteral("gd,use_trash=true:"));
+    QCOMPARE(input(request, 2).value("remote").toString(),
+             QStringLiteral("top.txt"));
+
+    plan.items = {picked};
+    plan.items.first().objectId = "../x";
+    QVERIFY(!RcDeleteBatch::Build(plan, index()).usable);
+    plan.items = {item("gd:Docs/old", true)};
+    plan.items.first().objectId = "1Ab_c-9";
+    QVERIFY(!RcDeleteBatch::Build(plan, index()).usable);
+    plan.items = {item("gd:Docs/report.pdf", false)};
+    QVERIFY(!RcDeleteBatch::Build(plan, index()).usable);
+  }
+
   void backendFlagsBecomeConnectionStringParameters() {
     RcDeleteBatch::Plan plan;
     plan.items << item("gd:a.txt", false) << item("gd:dir/b", true);

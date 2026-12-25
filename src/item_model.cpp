@@ -31,6 +31,7 @@ Item *itemFromEntry(Item *parent, const QJsonObject &object) {
   child->size = entry.size;
   child->sizeKnown = entry.sizeKnown;
   child->modified = entry.modified;
+  child->id = entry.id;
   return child;
 }
 
@@ -197,6 +198,10 @@ bool ItemModel::hasDuplicateSiblingName(const QModelIndex &index) const {
     }
   }
   return false;
+}
+
+QString ItemModel::objectId(const QModelIndex &index) const {
+  return index.isValid() ? get(index)->id : QString();
 }
 
 QModelIndex ItemModel::addRoot(const QString &name, const QString &path) {
@@ -735,7 +740,11 @@ void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
     return;
   }
 
-  QHash<QString, int> existing;
+  // Rows are matched by name, and by ID among rows that share one: Google
+  // Drive can list two files of the same name in a folder, and matching by
+  // name alone added a row for the second one on every refresh. A row with
+  // no ID yet (a folder made here) takes the listed one's.
+  QMultiHash<QString, int> existing;
   for (int i = 0; i < parent->childs.count(); i++) {
     if (parent->childs[i] != loading) {
       existing.insert(parent->childs[i]->name, i);
@@ -745,7 +754,19 @@ void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
   QVector<Item *> todo;
   bool modified = false;
   for (auto &item : cache) {
-    auto it = existing.find(item->name);
+    auto it = existing.end();
+    for (auto candidate = existing.find(item->name);
+         candidate != existing.end() && candidate.key() == item->name;
+         ++candidate) {
+      const QString &oldId = parent->childs[candidate.value()]->id;
+      if (oldId == item->id) {
+        it = candidate;
+        break;
+      }
+      if (it == existing.end() && (oldId.isEmpty() || item->id.isEmpty())) {
+        it = candidate;
+      }
+    }
     if (it == existing.end()) {
       if (!item->isFolder && mFileIcons) {
         QString ext = QFileInfo(item->name).suffix();
@@ -771,15 +792,22 @@ void ItemModel::finishLoad(const QPersistentModelIndex &parentIndex,
                          createIndex(it.value(), 2, parent),
                          QVector<int>{Qt::DisplayRole});
       }
+      if (!item->id.isEmpty()) {
+        old->id = item->id;
+      }
       existing.erase(it);
     }
   }
 
   qDeleteAll(cache);
 
+  // What's left in existing wasn't in the listing.
+  QSet<Item *> gone;
+  for (const int row : std::as_const(existing)) {
+    gone.insert(parent->childs[row]);
+  }
   for (int i = 0; i < parent->childs.count(); i++) {
-    if (parent->childs[i] == loading ||
-        existing.contains(parent->childs[i]->name)) {
+    if (parent->childs[i] == loading || gone.contains(parent->childs[i])) {
       emit beginRemoveRows(parentIndex, i, i);
       delete parent->childs.takeAt(i);
       emit endRemoveRows();
