@@ -2,9 +2,11 @@
 #include "test_app_data.h"
 #include "fake_rclone_release.h"
 #include "folder_compare.h"
+#include "icon_cache.h"
 #include "interface_polish.h"
-#include "job_widget.h"
+#include "item_model.h"
 #include "job_history.h"
+#include "job_widget.h"
 #include "list_of_job_options.h"
 #include "main_window.h"
 #include "mount_widget.h"
@@ -33,6 +35,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QMimeData>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
@@ -739,6 +742,30 @@ private slots:
     QVERIFY(!idle.isRunning());
     window.close();
 #endif
+  }
+
+  void theSpinnerTakesAnyText() {
+    const auto after = [](QString text) {
+      AdvanceSpinner(text);
+      return text;
+    };
+    QCOMPARE(after("... loading [-]"), QString("... loading [\\]"));
+    QCOMPARE(after("... loading [/]"), QString("... loading [-]"));
+    QCOMPARE(after("... loading [x]"), QString("... loading [-]"));
+    QCOMPARE(after("x"), QString("x"));
+    QCOMPARE(after(QString()), QString());
+  }
+
+  void aDropSaysItWasTaken() {
+    IconCache icons;
+    ItemModel model(&icons, "remote", false, nullptr);
+    const QModelIndex root = model.addRoot("remote", "");
+    int drops = 0;
+    connect(&model, &ItemModel::drop, &model, [&drops]() { ++drops; });
+    QMimeData files;
+    files.setUrls({QUrl::fromLocalFile(QDir::tempPath())});
+    QVERIFY(model.dropMimeData(&files, Qt::CopyAction, -1, -1, root));
+    QCOMPARE(drops, 1);
   }
 
   void scheduleDialogControls() {

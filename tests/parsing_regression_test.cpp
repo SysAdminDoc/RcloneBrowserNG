@@ -230,6 +230,9 @@ void ParsingRegressionTest::clampsProgressAndFormatsCounts() {
   QCOMPARE(JobStats::PercentComplete(150, 100), 100);
   QCOMPARE(JobStats::PercentComplete(-5, 100), 0);
   QCOMPARE(JobStats::PercentComplete(50, 0), 0);
+  // Far past what an int holds, which used to come out as 0.
+  QCOMPARE(JobStats::PercentComplete(1e12, 1), 100);
+  QCOMPARE(JobStats::PercentComplete(-1e12, 1), 0);
 
   QCOMPARE(JobStats::FormatDuration(0), QString());
   QCOMPARE(JobStats::FormatDuration(-1), QString());

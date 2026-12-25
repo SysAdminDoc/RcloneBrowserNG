@@ -96,8 +96,8 @@ int PercentComplete(double bytes, double totalBytes) {
   if (totalBytes <= 0) {
     return 0;
   }
-  const int percent = static_cast<int>(bytes / totalBytes * 100);
-  return qBound(0, percent, 100);
+  // Bounded before the cast, which is undefined for a value no int holds.
+  return static_cast<int>(qBound(0.0, bytes / totalBytes * 100, 100.0));
 }
 
 QString FormatCount(int done, int total) {

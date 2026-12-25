@@ -7,18 +7,19 @@
 #include "utils.h"
 #include <algorithm>
 
-namespace {
-static void advanceSpinner(QString &text) {
-  int spinnerPos = (int)((size_t)text.length() - 2);
-  QChar current = text[spinnerPos];
-  static const QChar spinner[] = {'-', '\\', '|', '/'};
-  size_t spinnerCount = sizeof(spinner) / sizeof(*spinner);
-  const QChar *found = std::find(spinner, spinner + spinnerCount, current);
-  size_t idx = found - spinner;
-  size_t next = idx == spinnerCount - 1 ? 0 : idx + 1;
-  text[spinnerPos] = spinner[next];
+void AdvanceSpinner(QString &text) {
+  if (text.length() < 2) {
+    return;
+  }
+  static const QString spinner = QStringLiteral("-\\|/");
+  const qsizetype position = text.length() - 2;
+  // Anything else there is found at -1, so it becomes the first step.
+  const qsizetype next =
+      (spinner.indexOf(text.at(position)) + 1) % spinner.length();
+  text[position] = spinner.at(next);
 }
 
+namespace {
 Item *itemFromEntry(Item *parent, const QJsonObject &object) {
   const LsjsonParser::Entry entry =
       LsjsonParser::DecodeEntry(object, parent->path.path());
@@ -541,7 +542,9 @@ bool ItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action,
     emit drop(QDir(path), dropTarget);
   }
 
-  return false;
+  // The model only takes copies, so this never tells the program the files
+  // came from that they moved and can be deleted.
+  return true;
 }
 
 Item *ItemModel::get(const QModelIndex &index) const {
@@ -557,7 +560,7 @@ void ItemModel::load(const QPersistentModelIndex &parentIndex, Item *parent) {
   QTimer *timer = new QTimer(this);
 
   QObject::connect(timer, &QTimer::timeout, this, [=]() {
-    advanceSpinner(loading->name);
+    AdvanceSpinner(loading->name);
     auto loadingIndex = createIndex(loading->num(), 0, loading);
     emit dataChanged(loadingIndex, loadingIndex, QVector<int>{Qt::DisplayRole});
   });

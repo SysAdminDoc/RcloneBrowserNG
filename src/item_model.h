@@ -48,6 +48,8 @@ class ItemSorter;
 // "500 MLSD command not understood" and the like, from an FTP server that
 // can't list a folder with MLSD.
 bool IsMlsdRefusal(const QString &error);
+// Turns the bar in a loading row's name, "... loading [-]", one step.
+void AdvanceSpinner(QString &text);
 
 class ItemModel : public QAbstractItemModel {
   Q_OBJECT
