@@ -1,6 +1,7 @@
 #include "shared_bandwidth.h"
 
 #include "bwlimit_timetable.h"
+#include "http1_request.h"
 #include "rclone_capabilities.h"
 #include "rclone_number.h"
 #include "rclone_rc_engine.h"
@@ -165,7 +166,6 @@ QStringList SharedBandwidth::joinProcess(QProcess *process,
   member.url = QUrl(QString("http://127.0.0.1:%1/core/bwlimit").arg(port));
   member.user = QStringLiteral("rclonebrowser");
   member.password = MakeRcPassword();
-  UseRcCredentials(process, member.user, member.password);
   mMembers.append(member);
   // The new job is counted before the share is worked out, and starts
   // with it on its command line, so nothing is posted to it yet.
@@ -197,6 +197,8 @@ QStringList SharedBandwidth::joinProcess(QProcess *process,
     flags << "--bwlimit" << share;
   }
   flags << "--rc" << "--rc-addr" << QString("127.0.0.1:%1").arg(port);
+  // The endpoint's login goes in the environment, never on the command line.
+  UseRcCredentials(process, member.user, member.password);
   return flags;
 }
 
@@ -250,7 +252,7 @@ void SharedBandwidth::rebalance() {
 }
 
 void SharedBandwidth::sendTo(Member &member, const QString &share) {
-  QNetworkRequest request(member.url);
+  QNetworkRequest request = Http1Request(member.url);
   request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   request.setRawHeader(
       "Authorization",
