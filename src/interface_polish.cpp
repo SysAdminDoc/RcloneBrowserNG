@@ -1462,11 +1462,44 @@ void SetStatus(QAbstractButton *button, const QString &status,
   if (!button) {
     return;
   }
+  const bool changed = button->text() != text;
   button->setProperty("status", status);
   button->setText(text);
   button->setAccessibleName(QString("Status: %1").arg(text));
   button->setToolTip(QString("%1 (click for details)").arg(text));
   Repolish(button);
+  const QString name = button->property("announceAs").toString();
+  if (changed && !name.isEmpty()) {
+    Announce(button, QString("%1: %2").arg(name, text));
+  }
+}
+
+void Announce(QWidget *source, const QString &text) {
+  if (!source || text.isEmpty()) {
+    return;
+  }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+  QAccessibleAnnouncementEvent event(source, text);
+  event.setPoliteness(QAccessible::AnnouncementPoliteness::Polite);
+  QAccessible::updateAccessibility(&event);
+#else
+  source->setAccessibleDescription(text);
+  QAccessibleEvent event(source, QAccessible::DescriptionChanged);
+  QAccessible::updateAccessibility(&event);
+#endif
+}
+
+void AnnounceProgress(QAbstractButton *status, int percent) {
+  if (!status) {
+    return;
+  }
+  const QString name = status->property("announceAs").toString();
+  const int quarter = std::clamp(percent, 0, 99) / 25;
+  if (name.isEmpty() || quarter <= status->property("announcedQuarter").toInt()) {
+    return;
+  }
+  status->setProperty("announcedQuarter", quarter);
+  Announce(status, QString("%1: %2% done").arg(name).arg(quarter * 25));
 }
 
 void SetPathField(QLineEdit *lineEdit, const QString &accessibleName) {
@@ -1664,6 +1697,185 @@ QIcon FileIcon() {
   const QColor off(QString::fromLatin1(gCurrentTone.borderStrong));
   QIcon icon;
   // Up to 64 px so a 2x or 3x display gets a sharp copy of an 18 px icon.
+  for (int size : {16, 18, 20, 24, 32, 36, 48, 54, 64}) {
+    icon.addPixmap(draw(size, ink, fill), QIcon::Normal);
+    icon.addPixmap(draw(size, off, QColor(Qt::transparent)), QIcon::Disabled);
+  }
+  return icon;
+}
+
+QIcon ActionIcon(ActionGlyph glyph) {
+  // Drawn on a 1 x 1 square, scaled to each size.
+  const auto draw = [glyph](int size, const QColor &ink, const QColor &fill) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(size, size);
+    p.setPen(QPen(ink, (std::max)(1.0, size / 14.0) / size, Qt::SolidLine,
+                  Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    const auto arrow = [&p](const QPointF &from, const QPointF &to) {
+      p.drawLine(from, to);
+      for (const qreal turn : {35.0, -35.0}) {
+        QLineF wing(to, from);
+        wing.setLength(0.24);
+        wing.setAngle(wing.angle() + turn);
+        p.drawLine(wing);
+      }
+    };
+    const auto polygon = [&p](std::initializer_list<QPointF> points,
+                              const QBrush &brush) {
+      QPainterPath path;
+      bool first = true;
+      for (const QPointF &point : points) {
+        if (first) {
+          path.moveTo(point);
+          first = false;
+        } else {
+          path.lineTo(point);
+        }
+      }
+      path.closeSubpath();
+      p.setBrush(brush);
+      p.drawPath(path);
+      p.setBrush(Qt::NoBrush);
+    };
+    const auto folder = [&]() {
+      polygon({{0.1, 0.28}, {0.42, 0.28}, {0.5, 0.38}, {0.9, 0.38},
+               {0.9, 0.82}, {0.1, 0.82}},
+              fill);
+    };
+    switch (glyph) {
+    case ActionGlyph::Refresh:
+      p.drawArc(QRectF(0.2, 0.2, 0.6, 0.6), 60 * 16, 290 * 16);
+      p.drawPolyline(QPolygonF({{0.6, 0.08}, {0.66, 0.24}, {0.82, 0.2}}));
+      break;
+    case ActionGlyph::NewFolder:
+      folder();
+      p.drawLine(QPointF(0.5, 0.48), QPointF(0.5, 0.72));
+      p.drawLine(QPointF(0.38, 0.6), QPointF(0.62, 0.6));
+      break;
+    case ActionGlyph::Move:
+      folder();
+      arrow({0.3, 0.6}, {0.72, 0.6});
+      break;
+    case ActionGlyph::Delete:
+      p.drawLine(QPointF(0.18, 0.24), QPointF(0.82, 0.24));
+      p.drawPolyline(
+          QPolygonF({{0.4, 0.24}, {0.4, 0.14}, {0.6, 0.14}, {0.6, 0.24}}));
+      polygon({{0.26, 0.24}, {0.32, 0.88}, {0.68, 0.88}, {0.74, 0.24}}, fill);
+      p.drawLine(QPointF(0.43, 0.38), QPointF(0.44, 0.76));
+      p.drawLine(QPointF(0.57, 0.38), QPointF(0.56, 0.76));
+      break;
+    case ActionGlyph::Mount:
+      p.setBrush(fill);
+      p.drawRoundedRect(QRectF(0.12, 0.3, 0.76, 0.42), 0.08, 0.08);
+      p.setBrush(ink);
+      p.drawEllipse(QPointF(0.72, 0.51), 0.04, 0.04);
+      p.setBrush(Qt::NoBrush);
+      p.drawLine(QPointF(0.24, 0.51), QPointF(0.5, 0.51));
+      break;
+    case ActionGlyph::Stream:
+      polygon({{0.3, 0.18}, {0.8, 0.5}, {0.3, 0.82}}, fill);
+      break;
+    case ActionGlyph::Upload:
+      arrow({0.5, 0.72}, {0.5, 0.14});
+      p.drawLine(QPointF(0.2, 0.86), QPointF(0.8, 0.86));
+      break;
+    case ActionGlyph::Download:
+      arrow({0.5, 0.12}, {0.5, 0.7});
+      p.drawLine(QPointF(0.2, 0.86), QPointF(0.8, 0.86));
+      break;
+    case ActionGlyph::Size:
+      p.setBrush(fill);
+      p.drawRect(QRectF(0.1, 0.34, 0.8, 0.32));
+      p.setBrush(Qt::NoBrush);
+      for (int tick = 0; tick < 4; ++tick) {
+        const qreal x = 0.26 + tick * 0.16;
+        p.drawLine(QPointF(x, 0.34), QPointF(x, tick % 2 ? 0.46 : 0.54));
+      }
+      break;
+    case ActionGlyph::Tree:
+      p.setBrush(fill);
+      p.drawRect(QRectF(0.14, 0.1, 0.28, 0.2));
+      p.drawRect(QRectF(0.5, 0.42, 0.36, 0.18));
+      p.drawRect(QRectF(0.5, 0.72, 0.36, 0.18));
+      p.setBrush(Qt::NoBrush);
+      p.drawPolyline(QPolygonF({{0.28, 0.3}, {0.28, 0.81}, {0.5, 0.81}}));
+      p.drawLine(QPointF(0.28, 0.51), QPointF(0.5, 0.51));
+      break;
+    case ActionGlyph::Export:
+      p.setBrush(fill);
+      p.drawRect(QRectF(0.12, 0.14, 0.5, 0.72));
+      p.setBrush(Qt::NoBrush);
+      p.drawLine(QPointF(0.22, 0.32), QPointF(0.42, 0.32));
+      arrow({0.38, 0.56}, {0.9, 0.56});
+      break;
+    case ActionGlyph::Link:
+      p.drawRoundedRect(QRectF(0.06, 0.36, 0.5, 0.28), 0.14, 0.14);
+      p.drawRoundedRect(QRectF(0.44, 0.36, 0.5, 0.28), 0.14, 0.14);
+      break;
+    case ActionGlyph::Filter:
+      polygon({{0.12, 0.18}, {0.88, 0.18}, {0.58, 0.52}, {0.58, 0.84},
+               {0.42, 0.74}, {0.42, 0.52}},
+              fill);
+      break;
+    case ActionGlyph::Path:
+      p.setBrush(fill);
+      p.drawRoundedRect(QRectF(0.08, 0.28, 0.84, 0.44), 0.08, 0.08);
+      p.setBrush(Qt::NoBrush);
+      p.drawPolyline(QPolygonF({{0.24, 0.4}, {0.34, 0.5}, {0.24, 0.6}}));
+      p.drawPolyline(QPolygonF({{0.44, 0.4}, {0.54, 0.5}, {0.44, 0.6}}));
+      p.drawLine(QPointF(0.72, 0.38), QPointF(0.72, 0.62));
+      break;
+    case ActionGlyph::Back:
+      arrow({0.84, 0.5}, {0.16, 0.5});
+      break;
+    case ActionGlyph::Forward:
+      arrow({0.16, 0.5}, {0.84, 0.5});
+      break;
+    }
+    return pixmap;
+  };
+  const QColor ink(QString::fromLatin1(gCurrentTone.accent));
+  const QColor fill(QString::fromLatin1(gCurrentTone.accentSoft));
+  const QColor off(QString::fromLatin1(gCurrentTone.borderStrong));
+  QIcon icon;
+  for (int size : {16, 18, 20, 24, 32, 36, 48, 54, 64}) {
+    icon.addPixmap(draw(size, ink, fill), QIcon::Normal);
+    icon.addPixmap(draw(size, off, QColor(Qt::transparent)), QIcon::Disabled);
+  }
+  return icon;
+}
+
+QIcon CopyIcon() {
+  // Two pages, the back one offset up and left, like the copy glyph most
+  // apps use.
+  const auto draw = [](int size, const QColor &ink, const QColor &fill) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const qreal extent = size;
+    const qreal stroke = (std::max)(1.0, extent / 14.0);
+    const qreal radius = extent * 0.08;
+    painter.setPen(
+        QPen(ink, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(extent * 0.14, extent * 0.1, extent * 0.5,
+                                   extent * 0.58),
+                            radius, radius);
+    painter.setBrush(fill);
+    painter.drawRoundedRect(QRectF(extent * 0.36, extent * 0.32, extent * 0.5,
+                                   extent * 0.58),
+                            radius, radius);
+    return pixmap;
+  };
+  const QColor ink(QString::fromLatin1(gCurrentTone.accent));
+  const QColor fill(QString::fromLatin1(gCurrentTone.accentSoft));
+  const QColor off(QString::fromLatin1(gCurrentTone.borderStrong));
+  QIcon icon;
   for (int size : {16, 18, 20, 24, 32, 36, 48, 54, 64}) {
     icon.addPixmap(draw(size, ink, fill), QIcon::Normal);
     icon.addPixmap(draw(size, off, QColor(Qt::transparent)), QIcon::Disabled);

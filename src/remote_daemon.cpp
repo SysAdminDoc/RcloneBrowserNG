@@ -4,6 +4,8 @@
 #include "job_options_store.h"
 #include "utils.h"
 
+#include <QVersionNumber>
+
 namespace {
 const char *const kEnabledKey = "Settings/remoteDaemon";
 const char *const kUrlKey = "Settings/remoteDaemonUrl";
@@ -358,6 +360,37 @@ Request MoveTo(const QString &remote, const QString &from, const QString &to,
   request.payload.insert("dstFs", remote + ":" + destination.first);
   request.payload.insert("dstRemote", destination.second);
   return request;
+}
+
+bool SupportsGetFile(const QString &daemonVersion) {
+  const QString number =
+      daemonVersion.startsWith('v') ? daemonVersion.mid(1) : daemonVersion;
+  const QVersionNumber version = QVersionNumber::fromString(number);
+  return !version.isNull() && version >= QVersionNumber(1, 76, 0);
+}
+
+Request GetFile(const QString &remote, const QString &path) {
+  const auto file = splitParent(path);
+  Request request;
+  request.endpoint = QStringLiteral("operations/getfile");
+  request.payload.insert("fs", remote + ":" + file.first);
+  request.payload.insert("remote", file.second);
+  request.payload.insert("base64", true);
+  return request;
+}
+
+bool DecodeGetFile(const QJsonObject &answer, QByteArray *bytes) {
+  const QJsonValue result = answer.value("result");
+  if (!result.isString()) {
+    return false;
+  }
+  const auto decoded = QByteArray::fromBase64Encoding(
+      result.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+  if (!decoded) {
+    return false;
+  }
+  *bytes = *decoded;
+  return true;
 }
 
 QVector<RemoteListParser::Remote> RemotesFromDump(const QJsonObject &dump) {

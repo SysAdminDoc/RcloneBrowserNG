@@ -430,6 +430,53 @@ QMimeData *ItemModel::mimeData(const QModelIndexList &indexes) const {
   return data;
 }
 
+QStringList ItemModel::ownDraggedPaths(const QMimeData *data) const {
+  if (!data->hasFormat("application/x-rclone-remote-path") || data->hasUrls()) {
+    return {};
+  }
+  const QString prefix = mRemote + ":";
+  QStringList paths;
+  for (const QString &line :
+       QString::fromUtf8(data->data("application/x-rclone-remote-path"))
+           .split('\n', Qt::SkipEmptyParts)) {
+    if (!line.startsWith(prefix)) {
+      return {};
+    }
+    paths << line.mid(prefix.size());
+  }
+  return paths;
+}
+
+bool ItemModel::childNamesIfListed(const QModelIndex &folder,
+                                   QStringList *names) const {
+  const Item *item = get(folder);
+  if (!item->isFolder || item->state != Item::Ready) {
+    return false;
+  }
+  for (const Item *child : item->childs) {
+    if (child->state != Item::Special) {
+      names->append(child->name);
+    }
+  }
+  return true;
+}
+
+QModelIndex ItemModel::indexOfLoadedPath(const QString &path) const {
+  QVector<Item *> pending = mRoot->childs;
+  while (!pending.isEmpty()) {
+    Item *item = pending.takeFirst();
+    if (item->state == Item::Special) {
+      continue;
+    }
+    if (item->path.path() == path) {
+      return createIndex(static_cast<int>(item->parent->childs.indexOf(item)),
+                         0, item);
+    }
+    pending += item->childs;
+  }
+  return {};
+}
+
 bool ItemModel::canDropMimeData(const QMimeData *data, Qt::DropAction action,
                                 int row, int column,
                                 const QModelIndex &parent) const {
@@ -439,6 +486,12 @@ bool ItemModel::canDropMimeData(const QMimeData *data, Qt::DropAction action,
 
   if (action != Qt::CopyAction && action != Qt::MoveAction) {
     return false;
+  }
+
+  // Rows dragged from this tab move inside the remote. RemoteWidget says
+  // why when a drop can't be done.
+  if (!ownDraggedPaths(data).isEmpty()) {
+    return true;
   }
 
   if (!data->hasUrls()) {
@@ -467,6 +520,12 @@ bool ItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action,
 
   Item *item = get(parent);
   QModelIndex dropTarget = item->isFolder ? parent : parent.parent();
+  // Rows dragged inside this tab move (kapitainsky#28).
+  const QStringList own = ownDraggedPaths(data);
+  if (!own.isEmpty()) {
+    emit moveRequested(own, dropTarget);
+    return false;
+  }
   // Several items from one folder go up in one transfer (kapitainsky#42).
   // Items from different folders still get a dialog each.
   QStringList paths;

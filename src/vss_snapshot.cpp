@@ -32,8 +32,10 @@ QString PathInSnapshot(const QString &source, const QString &linkPath) {
   if (!IsLocalDrivePath(source)) {
     return QString();
   }
-  const QString rest = QDir::fromNativeSeparators(source.mid(3));
-  QString base = QDir::fromNativeSeparators(linkPath);
+  // Backslashes by hand: fromNativeSeparators leaves them alone off Windows,
+  // where the tests still run.
+  const QString rest = QString(source.mid(3)).replace('\\', '/');
+  QString base = QString(linkPath).replace('\\', '/');
   while (base.endsWith('/')) {
     base.chop(1);
   }

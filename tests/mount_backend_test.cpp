@@ -28,11 +28,34 @@ private slots:
     facts.fuseTInstalled = true;
     facts.macOsMajorVersion = 26;
     facts.nfsMountSupported = true;
+    facts.fuseTFsKitEnabled = true;
     MountBackendPlan plan = PlanMacMountBackend(facts);
     QVERIFY2(plan.command == "mount",
              "fuse-t should use rclone mount");
     QVERIFY2(plan.argsBeforeRemote == (QStringList() << "-o" << "backend=fskit"),
              "fuse-t on macOS 26+ should request FSKit");
+    QVERIFY(plan.note.isEmpty());
+  }
+
+  // fuse-t calls FSKit experimental and has the user turn its extension on
+  // by hand, so the app asked for backend=fskit on Macs where it was off.
+  void fuseTWithItsExtensionOffKeepsItsOwnBackend() {
+    QVERIFY(FuseTFsKitEnabledIn(
+        "+    org.fuse-t.fskit(1.2.9)\n     com.apple.fskit.msdos(1.0)\n"));
+    QVERIFY(!FuseTFsKitEnabledIn("-    org.fuse-t.fskit(1.2.9)\n"));
+    QVERIFY(!FuseTFsKitEnabledIn("     org.fuse-t.fskit(1.2.9)\n"));
+    QVERIFY(!FuseTFsKitEnabledIn("+    com.apple.fskit.msdos(1.0)\n"));
+    QVERIFY(!FuseTFsKitEnabledIn(QString()));
+
+    MacMountBackendFacts facts;
+    facts.fuseTInstalled = true;
+    facts.macOsMajorVersion = 26;
+    facts.fuseTFsKitEnabled = false;
+    const MountBackendPlan plan = PlanMacMountBackend(facts);
+    QCOMPARE(plan.command, QString("mount"));
+    QVERIFY(plan.argsBeforeRemote.isEmpty());
+    QCOMPARE(plan.backendName, QString("fuse-t mount"));
+    QVERIFY(plan.note.contains("FSKit"));
   }
 
   void userExplicitFuseBackend() {
@@ -52,6 +75,7 @@ private slots:
     facts.macOsMajorVersion = 26;
     facts.nfsMountSupported = true;
     facts.userMountOptions = QStringList() << "--some-backend=not-fuse";
+    facts.fuseTFsKitEnabled = true;
     MountBackendPlan plan = PlanMacMountBackend(facts);
     QVERIFY2(plan.argsBeforeRemote == (QStringList() << "-o" << "backend=fskit"),
              "unrelated backend option should not suppress fuse-t FSKit");
@@ -252,13 +276,20 @@ private slots:
       QVERIFY(disk.used >= 0);
       QVERIFY(disk.used <= disk.total);
     }
-    const QString tempRoot =
-        QDir::toNativeSeparators(QStorageInfo(QDir::tempPath()).rootPath());
+    // The system drive, not the temp folder's: /tmp can be tmpfs, and on
+    // macOS it sits on a /System/Volumes volume the list leaves out.
+    const QStorageInfo system = QStorageInfo::root();
+    const QByteArray type = system.fileSystemType().toLower();
+    if (type == "overlay" || type == "tmpfs") {
+      QSKIP("the system root is an overlay or tmpfs here, which the list "
+            "leaves out on purpose");
+    }
+    const QString systemRoot = QDir::toNativeSeparators(system.rootPath());
     bool found = false;
     for (const LocalDiskInfo &disk : disks) {
-      found = found || disk.path == tempRoot;
+      found = found || disk.path == systemRoot;
     }
-    QVERIFY2(found, qPrintable("the temp folder's drive is missing: " + tempRoot));
+    QVERIFY2(found, qPrintable("the system drive is missing: " + systemRoot));
   }
 };
 

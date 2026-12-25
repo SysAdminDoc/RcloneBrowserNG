@@ -36,7 +36,7 @@ else()
   endif()
 endif()
 
-if (APPLE)
+if (APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0)
 endif()
 
@@ -115,6 +115,8 @@ set(SOURCE
   shell_quote.cpp
   queue_finished_action.cpp
   serve_args.cpp
+  sleep_inhibitor.cpp
+  login_item.cpp
   stream_widget.cpp
   preferences_dialog.cpp
   icon_cache.cpp
@@ -174,6 +176,8 @@ set(OTHER
   instance_message.h
   terminal_launch.h
   queue_finished_action.h
+  sleep_inhibitor.h
+  login_item.h
   progress_dialog.h
   job_widget.h
   mount_widget.h

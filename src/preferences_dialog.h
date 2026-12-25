@@ -36,6 +36,8 @@ public:
   bool getShowHidden() const;
   bool getHideCryptBackends() const;
   bool getQuitWithoutAsking() const;
+  bool getKeepAwake() const;
+  bool getStartAtLogin() const;
   QString getLogLevel() const;
   bool getDarkMode() const;
   QString getIconSize() const;
@@ -55,6 +57,8 @@ public:
 private:
   Ui::PreferencesDialog ui;
   QCheckBox *mQuitWithoutAsking = nullptr;
+  QCheckBox *mKeepAwake = nullptr;
+  QCheckBox *mStartAtLogin = nullptr;
   // The certificate the last Test Connection was refused over, which Trust
   // Certificate copies into the field.
   QString mPresentedCertificate;

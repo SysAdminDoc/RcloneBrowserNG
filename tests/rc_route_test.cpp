@@ -1,4 +1,5 @@
 #include "rc_job_result.h"
+#include "test_app_data.h"
 #include "rclone_exit_code.h"
 #include "rclone_rc_engine.h"
 #include "test_rclone.h"
@@ -294,12 +295,15 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     QVERIFY(mDir.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, mDir.path());
     QCoreApplication::setOrganizationName("rclone-browser-rc-route-test");
     QCoreApplication::setApplicationName("rclone-browser-rc-route-test");
+    TestAppData::Isolate();
 
     mRclone = FindRcloneForTests();
     if (mRclone.isEmpty()) {
@@ -529,6 +533,31 @@ private slots:
     QVERIFY2(job.routeNote.contains("single file"),
              qPrintable("the note was: " + job.routeNote));
     // The daemon was left out of it.
+    QTest::qWait(1500);
+    QCOMPARE(filesUnder(dest), QStringList());
+  }
+
+  // A job with its own --bwlimit went to core/command, where its card showed
+  // nothing until the end. With the daemon on this PC it comes back to run
+  // as a process card, which shows progress as it goes and keeps the limit.
+  void aJobWithItsOwnLimitComesBackToRunWatched() {
+    const QString source = makeTree("src-ownlimit");
+    const QString dest = QDir(mDir.path()).filePath("dst-ownlimit");
+
+    RcloneRcEngine engine;
+    RcloneRcEngine::StartedJob job;
+    bool called = false;
+    engine.runCommand(
+        QStringList{"copy", "--bwlimit", "1M", source, dest}, this,
+        [&](const RcloneRcEngine::StartedJob &started) {
+          job = started;
+          called = true;
+        },
+        RcloneRcEngine::Fallback::OwnProcess);
+    QVERIFY(QTest::qWaitFor([&]() { return called; }, 60000));
+    QVERIFY2(job.ownProcess, qPrintable("error: " + job.error));
+    QVERIFY2(job.routeNote.contains("--bwlimit"),
+             qPrintable("the note was: " + job.routeNote));
     QTest::qWait(1500);
     QCOMPARE(filesUnder(dest), QStringList());
   }

@@ -1,4 +1,5 @@
 #include "combine_remote_dialog.h"
+#include "test_app_data.h"
 #include "item_model.h"
 #include "job_history.h"
 #include "job_widget.h"
@@ -25,6 +26,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
@@ -226,6 +228,8 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     QVERIFY(mSettingsDir.isValid());
     QVERIFY(mConfigDir.isValid());
@@ -234,6 +238,7 @@ private slots:
                        mSettingsDir.path());
     QCoreApplication::setOrganizationName("rclone-browser-remotes-test");
     QCoreApplication::setApplicationName("rclone-browser-remotes-test");
+    TestAppData::Isolate();
 
     mRclone = FindRcloneForTests();
     if (mRclone.isEmpty()) {
@@ -329,6 +334,75 @@ private slots:
     QVERIFY(notice->text().contains(QLatin1String("Preferences")));
 
     setHideCryptBackends(false);
+  }
+
+  // A config with dozens of remotes was one flat list (kapitainsky#19).
+  void remotesGroupUnderHeadingsThatFold() {
+    setHideCryptBackends(false);
+    QSettings settings;
+    settings.remove("Settings/remoteGroups");
+    settings.remove("Settings/collapsedRemoteGroups");
+    settings.remove("Settings/hiddenRemotes");
+    const auto cleanup = qScopeGuard([] {
+      QSettings after;
+      after.remove("Settings/remoteGroups");
+      after.remove("Settings/collapsedRemoteGroups");
+    });
+    QFile config(mConfigPath);
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    const QByteArray configBefore = config.readAll();
+    config.close();
+    const auto rowOf = [](QListWidget *remotes, const QString &prefix) {
+      for (int i = 0; i < remotes->count(); ++i) {
+        if (remotes->item(i)->text().startsWith(prefix)) {
+          return i;
+        }
+      }
+      return -1;
+    };
+    {
+      std::unique_ptr<MainWindow> window(new MainWindow(true));
+      auto *remotes = window->findChild<QListWidget *>("remotes");
+      QVERIFY(remotes != nullptr);
+      QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 2, 120000);
+      window->setRemoteGroup("localdisk", "Storage");
+      QCOMPARE(remotes->count(), 3);
+      const int heading = remotes->count() - 2;
+      QVERIFY2(remotes->item(heading)->text().endsWith("Storage (1)"),
+               qPrintable(remotes->item(heading)->text()));
+      QVERIFY(!(remotes->item(heading)->flags() & Qt::ItemIsEnabled));
+      QCOMPARE(remotes->item(heading + 1)->text(), QString("localdisk"));
+      QCOMPARE(remotes->item(0)->text(), QString("secret"));
+      window->toggleRemoteGroup("Storage");
+      QVERIFY(remotes->item(heading + 1)->isHidden());
+      QVERIFY(!remotes->item(heading)->isHidden());
+    }
+
+    // Grouped and folded after a restart, and the filter box finds a remote
+    // in a folded group.
+    std::unique_ptr<MainWindow> window(new MainWindow(true));
+    auto *remotes = window->findChild<QListWidget *>("remotes");
+    QTRY_COMPARE_WITH_TIMEOUT(remotes->count(), 3, 120000);
+    QTRY_VERIFY(remotes->item(rowOf(remotes, "localdisk"))->isHidden());
+    QLineEdit *filter = nullptr;
+    for (QLineEdit *edit : window->findChildren<QLineEdit *>()) {
+      if (edit->placeholderText().startsWith("Filter remotes")) {
+        filter = edit;
+      }
+    }
+    QVERIFY(filter);
+    filter->setText("local");
+    QVERIFY(!remotes->item(rowOf(remotes, "localdisk"))->isHidden());
+    QVERIFY(remotes->item(rowOf(remotes, "secret"))->isHidden());
+    filter->clear();
+    QVERIFY(remotes->item(rowOf(remotes, "localdisk"))->isHidden());
+
+    window->toggleRemoteGroup("Storage");
+    QVERIFY(!remotes->item(rowOf(remotes, "localdisk"))->isHidden());
+    window->setRemoteGroup("localdisk", QString());
+    QCOMPARE(remotes->count(), 2);
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QCOMPARE(config.readAll(), configBefore);
   }
 
   // Remotes that only feed a crypt, union or alias cluttered the list, and

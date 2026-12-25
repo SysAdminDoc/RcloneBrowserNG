@@ -42,14 +42,11 @@ QList<RcSite> scanForRcPatterns(const QString &srcDir) {
   return sites;
 }
 
+// The sources this test was built from. Looking around the working
+// directory missed them in a build folder outside the source tree.
 QString sourceDir() {
-  for (const char *candidate : {"/../src", "/src", "/../../src"}) {
-    const QString path = QDir::currentPath() + candidate;
-    if (QDir(path).exists()) {
-      return path;
-    }
-  }
-  return QString();
+  const QString path = QString::fromUtf8(RB_SOURCE_DIR);
+  return QDir(path).exists() ? path : QString();
 }
 
 // Whether the process an argument list belongs to is given the rc login
@@ -74,7 +71,7 @@ private slots:
   void rcEndpointsRequireAuth() {
     const QString srcDir = sourceDir();
     QVERIFY2(!srcDir.isEmpty(),
-             "Cannot find src/ directory -- run from build/ or repo root");
+             qPrintable("no sources at " + QString::fromUtf8(RB_SOURCE_DIR)));
 
     const QList<RcSite> sites = scanForRcPatterns(srcDir);
     QVERIFY2(!sites.isEmpty(), "Found zero RC command sites -- test is broken");

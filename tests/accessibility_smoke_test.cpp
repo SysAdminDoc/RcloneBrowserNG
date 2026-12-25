@@ -1,6 +1,8 @@
 #include "cross_remote_search.h"
+#include "test_app_data.h"
 #include "folder_compare.h"
 #include "interface_polish.h"
+#include "job_widget.h"
 #include "list_of_job_options.h"
 #include "main_window.h"
 #include "preferences_dialog.h"
@@ -12,6 +14,7 @@
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
@@ -25,6 +28,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPointer>
+#include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopeGuard>
@@ -101,12 +105,68 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     QCoreApplication::setOrganizationName("RcloneBrowserNG-tests");
     QCoreApplication::setApplicationName("accessibility-smoke");
     QStandardPaths::setTestModeEnabled(true);
     UiPolish::ApplyApplicationStyle(false);
     QVERIFY(qApp->styleSheet().contains(":focus"));
+  }
+
+  // Job cards changed without telling a screen reader. Starting and finishing
+  // a job now announce its name and result, and progress is said at most
+  // every 25 percent.
+  void jobCardsAnnounceStartProgressAndFinish() {
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    QSKIP("announcements need Qt 6.8");
+#else
+    static QStringList heard;
+    heard.clear();
+    QAccessible::installUpdateHandler([](QAccessibleEvent *event) {
+      if (event->type() == QAccessible::Announcement) {
+        heard << static_cast<QAccessibleAnnouncementEvent *>(event)->message();
+      }
+    });
+    const auto restore =
+        qScopeGuard([]() { QAccessible::installUpdateHandler(nullptr); });
+
+    QToolButton status;
+    status.setProperty("announceAs", "Copy photos");
+    UiPolish::AnnounceProgress(&status, 10);
+    UiPolish::AnnounceProgress(&status, 30);
+    UiPolish::AnnounceProgress(&status, 40);
+    UiPolish::AnnounceProgress(&status, 80);
+    UiPolish::AnnounceProgress(&status, 100);
+    QCOMPARE(heard, QStringList({"Copy photos: 25% done",
+                                 "Copy photos: 75% done"}));
+
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("rclone not found");
+    }
+    heard.clear();
+    QTemporaryDir from;
+    QTemporaryDir to;
+    QFile file(QDir(from.path()).filePath("a.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("hello\n");
+    file.close();
+    QPointer<QProcess> process = new QProcess(this);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+    const QStringList args = {"copy",    "--verbose", "--use-json-log",
+                              "--stats", "100ms",     from.path(),
+                              to.path()};
+    JobWidget card(process, "Copy to backup", args, from.path(), to.path());
+    process->start(rclone, args);
+    QVERIFY(process->waitForStarted(10000));
+    QTRY_VERIFY_WITH_TIMEOUT(process.isNull(), 30000);
+    QVERIFY2(heard.contains("Copy to backup: Running"),
+             qPrintable(heard.join(" | ")));
+    QVERIFY2(heard.contains("Copy to backup: Completed"),
+             qPrintable(heard.join(" | ")));
+#endif
   }
 
   void mainWindowControls() {
@@ -379,7 +439,9 @@ private slots:
     connect(poll, &QTimer::timeout, poll, [poll, said]() {
       auto *box =
           qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (box == nullptr || box->windowTitle() != "Task didn't start") {
+      // macOS doesn't give a message box a title, so the text decides.
+      if (box == nullptr || (box->windowTitle() != "Task didn't start" &&
+                             !box->text().contains("didn't start"))) {
         return;
       }
       *said = box->text();
@@ -490,7 +552,15 @@ private slots:
     connect(poll, &QTimer::timeout, poll, [poll, asked]() {
       auto *box =
           qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (box == nullptr || box->windowTitle() != "rclone not found") {
+      // macOS doesn't give a message box a title. The buttons are this box's.
+      bool offersDownload = false;
+      if (box != nullptr) {
+        for (QAbstractButton *button : box->buttons()) {
+          offersDownload = offersDownload || button->text() == "Download rclone";
+        }
+      }
+      if (box == nullptr ||
+          (box->windowTitle() != "rclone not found" && !offersDownload)) {
         return;
       }
       for (QAbstractButton *button : box->buttons()) {

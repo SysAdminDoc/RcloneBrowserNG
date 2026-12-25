@@ -1,4 +1,5 @@
 #include "layout_assertions.h"
+#include "test_app_data.h"
 #include "test_rclone.h"
 
 #include "icon_cache.h"
@@ -27,11 +28,13 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QMimeData>
 #include <QSignalSpy>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QProcess>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -74,6 +77,8 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     // TransferDialog reads and writes QSettings. Keep that inside a temporary
     // directory so the suite cannot touch the real user configuration.
@@ -83,6 +88,7 @@ private slots:
                        mSettingsDir.path());
     QCoreApplication::setOrganizationName("rclone-browser-layout-test");
     QCoreApplication::setApplicationName("rclone-browser-layout-test");
+    TestAppData::Isolate();
 
     // Two remotes of the same backend type, which is what puts the
     // server-side option on offer, plus one of a different type to prove the
@@ -352,6 +358,54 @@ private slots:
     QVERIFY(!dialog.isVisible());
   }
 
+  // Open/Edit's version check spun a nested event loop until rclone answered.
+  // It returns at once now and answers through a callback, and its Cancel
+  // still ends a stalled rclone.
+  void openEditVersionCheckAnswersLater() {
+    if (mRclone.isEmpty()) {
+      QSKIP("rclone not found");
+    }
+    // GetRclone() reads what SetRclone() was given, not the setting.
+    const auto restore = qScopeGuard([this]() { SetRclone(mRclone); });
+    QWidget owner;
+    owner.show();
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("notes.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("version one\n");
+    file.close();
+    bool answered = false;
+    QString fingerprint;
+    QString error;
+    const auto answer = [&](const QString &value, const QString &why) {
+      answered = true;
+      fingerprint = value;
+      error = why;
+    };
+    CheckRemoteFingerprint(&owner, &owner, "Checking...",
+                           {"lsjson", "--hash", file.fileName()}, 30000,
+                           answer);
+    QVERIFY(!answered);
+    QTRY_VERIFY_WITH_TIMEOUT(answered, 20000);
+    QVERIFY2(!fingerprint.isEmpty(), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(owner.findChild<QProgressDialog *>() == nullptr,
+                             5000);
+
+    SetRclone(QCoreApplication::applicationDirPath() + "/sleepy_stub");
+    answered = false;
+    fingerprint = "unset";
+    CheckRemoteFingerprint(&owner, &owner, "Checking...", {"stalled"}, 30000,
+                           answer);
+    QVERIFY(!answered);
+    auto *progress = owner.findChild<QProgressDialog *>();
+    QVERIFY(progress != nullptr);
+    emit progress->canceled();
+    QTRY_VERIFY_WITH_TIMEOUT(answered, 5000);
+    QCOMPARE(error, QString("Remote version check cancelled."));
+    QVERIFY(fingerprint.isEmpty());
+  }
+
   // A failed command opens the output, and the dialog kept the height it had
   // with the output closed, so about one line of the error showed.
   void progressDialogGrowsWhenOutputOpens() {
@@ -396,6 +450,65 @@ private slots:
     QVERIFY2(path->accessibleDescription().contains("missing"),
              qPrintable(path->accessibleDescription()));
     QCOMPARE(widget.currentFolderTarget(), QString("one:walk/deep er/x "));
+  }
+
+  // Dragging files onto another folder of the same tab did nothing
+  // (kapitainsky#28).
+  void draggedRowsMoveToAnotherFolderAndBack() {
+    if (mRclone.isEmpty()) {
+      QSKIP("rclone is not on PATH");
+    }
+    QDir root(mConfigDir.path());
+    QVERIFY(root.mkpath("drag/from"));
+    QVERIFY(root.mkpath("drag/to"));
+    for (const QString name : {"a.txt", "b.txt"}) {
+      QFile file(root.filePath("drag/from/" + name));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write("x");
+    }
+    IconCache icons(nullptr);
+    RemoteWidget widget(&icons, "one", false, false, false);
+    widget.resize(900, 600);
+    widget.show();
+    auto *tree = widget.findChild<QTreeView *>("tree");
+    auto *model = qobject_cast<ItemModel *>(tree->model());
+    QVERIFY(model);
+    const auto listed = [model](const QString &path) {
+      const QModelIndex index = model->indexOfLoadedPath(path);
+      QStringList names;
+      if (index.isValid() && !model->childNamesIfListed(index, &names)) {
+        model->rowCount(index);
+      }
+      return index.isValid() && model->childNamesIfListed(index, &names);
+    };
+    widget.openPath("drag/from");
+    QTRY_VERIFY_WITH_TIMEOUT(listed("drag/from") && listed("drag/to"), 30000);
+
+    std::unique_ptr<QMimeData> drag(
+        model->mimeData({model->indexOfLoadedPath("drag/from/a.txt"),
+                         model->indexOfLoadedPath("drag/from/b.txt")}));
+    const QModelIndex to = model->indexOfLoadedPath("drag/to");
+    QVERIFY(model->canDropMimeData(drag.get(), Qt::CopyAction, -1, -1, to));
+    model->dropMimeData(drag.get(), Qt::CopyAction, -1, -1, to);
+    QVERIFY(QFile::exists(root.filePath("drag/to/a.txt")));
+    QVERIFY(QFile::exists(root.filePath("drag/to/b.txt")));
+    QVERIFY(!QFile::exists(root.filePath("drag/from/a.txt")));
+
+    auto *undo = widget.findChild<QPushButton *>("undoMove");
+    QVERIFY(undo && undo->isVisible());
+    undo->click();
+    QVERIFY(QFile::exists(root.filePath("drag/from/a.txt")));
+    QVERIFY(QFile::exists(root.filePath("drag/from/b.txt")));
+    QVERIFY(!QFile::exists(root.filePath("drag/to/a.txt")));
+
+    // A folder never goes inside itself.
+    std::unique_ptr<QMimeData> parent(
+        model->mimeData({model->indexOfLoadedPath("drag")}));
+    model->dropMimeData(parent.get(), Qt::CopyAction, -1, -1,
+                        model->indexOfLoadedPath("drag/to"));
+    QVERIFY(root.exists("drag/to"));
+    auto *notice = widget.findChild<QLabel *>("moveNoticeText");
+    QVERIFY(notice && notice->text().contains("itself"));
   }
 
   // A NAS FTP server that refuses MLSD for "ftp:" left the tab empty, though

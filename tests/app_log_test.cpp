@@ -1,4 +1,5 @@
 #include "app_log.h"
+#include "test_app_data.h"
 #include "rclone_capabilities.h"
 #include "utils.h"
 
@@ -30,14 +31,16 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     QVERIFY(mDir.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, mDir.path());
-    // AppLocalDataLocation follows these, so the log lands under the test's
-    // own directory rather than the user's real profile.
+    // Test mode below keeps the log out of the user's real profile.
     QCoreApplication::setOrganizationName("rclone-browser-log-test");
     QCoreApplication::setApplicationName("rclone-browser-log-test");
+    TestAppData::Isolate();
     AppLog::SetLevel(AppLog::Level::Info);
   }
 
@@ -161,7 +164,11 @@ private slots:
 
     const QString name = QCoreApplication::applicationName();
     QCoreApplication::setApplicationName(name + "-blocked");
-    const QString blocked = AppLog::LogDirectory();
+    // The whole folder this name gets, not just its logs, so the run leaves
+    // nothing behind.
+    const QString blocked =
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QVERIFY(blocked.endsWith("-blocked"));
     const auto restore = qScopeGuard([name, blocked] {
       QCoreApplication::setApplicationName(name);
       QDir(blocked).removeRecursively();

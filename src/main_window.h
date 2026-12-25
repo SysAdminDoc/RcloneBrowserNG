@@ -9,6 +9,8 @@
 #include "remote_list_parser.h"
 #include "remote_provider.h"
 #include "serve_args.h"
+#include "login_item.h"
+#include "sleep_inhibitor.h"
 #include <QQueue>
 #include "staged_transfer.h"
 #include "ui_main_window.h"
@@ -60,6 +62,12 @@ public slots:
   void hideRemoteFromList(const QString &name);
   // Brings back every remote hidden that way.
   void showHiddenRemotes();
+  // Puts a remote under a heading in the Remotes list, or takes it out with
+  // an empty group (kapitainsky#19). Kept per config file, never written to
+  // rclone.conf.
+  void setRemoteGroup(const QString &remote, const QString &group);
+  // Folds a group's heading, or unfolds it.
+  void toggleRemoteGroup(const QString &group);
   // Saves the Tasks tab's order, after a task was dragged.
   void saveTaskOrderFromList();
   // Clears the up and down totals, the session's and the all-time ones.
@@ -80,6 +88,8 @@ public slots:
   // Every card goes through watchCardOutput before it joins the tab.
   void updateJobsStretch();
   void watchCardOutput(QWidget *card);
+  // True while a transfer runs and the keep-awake preference is on.
+  bool isKeepingAwake() const;
 
 private slots:
   void rcloneGetVersion();
@@ -153,6 +163,11 @@ private:
   QToolButton *mQueueFinishedButton = nullptr;
   QueueFinishedAction mQueueFinishedAction = QueueFinishedAction::Nothing;
   QString mQueueFinishedCommand;
+  // Held from the first transfer start to the last transfer end. Mounts and
+  // streams don't count.
+  SleepInhibitor *mSleepInhibitor = nullptr;
+  int mActiveTransfers = 0;
+  void updateSleepInhibitor();
   void runQueueFinishedAction(QueueFinishedAction action,
                               const QString &command);
   QPushButton *mClearFinishedButton = nullptr;
@@ -188,6 +203,17 @@ private:
   QStringList hiddenRemotes() const;
   void setHiddenRemotes(const QStringList &names);
   void applyHiddenRemotes();
+  // Remote groups and which are folded, under the same per-config key.
+  QHash<QString, QString> remoteGroups() const;
+  QStringList collapsedRemoteGroups() const;
+  void setRemoteGroupCollapsed(const QString &group, bool collapsed);
+  // Orders the list into its groups under headings.
+  void applyRemoteGroups();
+  // Folds collapsed groups (unless the filter has text) and counts each
+  // heading's remotes.
+  void refreshRemoteGroupsVisibility();
+  // As tiles, headings span the row. True when a size changed.
+  bool sizeRemoteGroupHeadings();
   // The engine, made on first use and pointed at the remote rclone when one
   // is set in Preferences.
   RcloneRcEngine *rcEngine();
@@ -210,7 +236,8 @@ private:
   void launchMount(const QString &remote, const QString &folder,
                    bool keepMounted, int restartAttempt,
                    const QStringList &mountOptions, const QString &mountCommand,
-                   const QStringList &mountBackendArgs);
+                   const QStringList &mountBackendArgs,
+                   const QString &backendNote = QString());
 
   void addEmptyJobsMessage();
   // With a remote rclone every job runs there as an rc job. There is no

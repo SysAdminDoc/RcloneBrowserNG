@@ -2,6 +2,7 @@
 #include "app_log.h"
 #include "filter_pattern.h"
 #include "interface_polish.h"
+#include "login_item.h"
 #include "mount_options.h"
 #include "remote_daemon.h"
 #include "utils.h"
@@ -132,6 +133,17 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
     mQuitWithoutAsking->setChecked(
         GetSettings()->value("Settings/quitWithoutAsking", false).toBool());
     grid->addWidget(mQuitWithoutAsking, grid->rowCount(), 0, 1, 3);
+
+    // On by default: a laptop that sleeps mid-sync stops the job.
+    mKeepAwake = new QCheckBox("Keep the computer awake while transfers run",
+                               ui.defaultExclude->parentWidget());
+    mKeepAwake->setObjectName("keepAwake");
+    mKeepAwake->setToolTip(
+        "Holds off sleep from the first transfer to the last one. The screen "
+        "can still turn off, and mounts alone don't keep it awake.");
+    mKeepAwake->setChecked(
+        GetSettings()->value("Settings/keepAwake", true).toBool());
+    grid->addWidget(mKeepAwake, grid->rowCount(), 0, 1, 3);
   }
 
   ui.http_proxy->setPlaceholderText("http://127.0.0.1:1087");
@@ -398,6 +410,22 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
     ui.startMinimized->setDisabled(true);
     ui.startMinimized->setToolTip(trayUnavailable);
   }
+
+  // The startup entry itself is the setting, so one removed by hand shows
+  // as off here.
+  mStartAtLogin = new QCheckBox("Start at login", ui.startMinimized->parentWidget());
+  mStartAtLogin->setObjectName("startAtLogin");
+  mStartAtLogin->setToolTip(
+      "Starts the app in the system tray when you log in, so auto-mounts "
+      "come back after a restart.");
+  mStartAtLogin->setChecked(LoginItem().isEnabled());
+  ui.gridLayout_4->addWidget(mStartAtLogin, ui.gridLayout_4->rowCount(), 0);
+  QObject::connect(mStartAtLogin, &QCheckBox::toggled, this,
+                   [this](bool checked) {
+                     if (checked && ui.alwaysShowInTray->isEnabled()) {
+                       ui.alwaysShowInTray->setChecked(true);
+                     }
+                   });
 
   ui.showFolderIcons->setChecked(
       settings->value("Settings/showFolderIcons", true).toBool());
@@ -712,6 +740,14 @@ bool PreferencesDialog::getHideCryptBackends() const {
 
 bool PreferencesDialog::getQuitWithoutAsking() const {
   return mQuitWithoutAsking && mQuitWithoutAsking->isChecked();
+}
+
+bool PreferencesDialog::getStartAtLogin() const {
+  return mStartAtLogin && mStartAtLogin->isChecked();
+}
+
+bool PreferencesDialog::getKeepAwake() const {
+  return !mKeepAwake || mKeepAwake->isChecked();
 }
 
 QString PreferencesDialog::getLogLevel() const {

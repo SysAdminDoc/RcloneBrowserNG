@@ -92,12 +92,25 @@ private slots:
       return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) +
              0.0722 * channel(color.blueF());
     };
+    // The Tasks bar's Copy Command icon was the style's pale link page too.
+    // So were the browser's buttons, in a mix of styles.
+    using UiPolish::ActionGlyph;
+    const QList<ActionGlyph> glyphs = {
+        ActionGlyph::Refresh, ActionGlyph::NewFolder, ActionGlyph::Move,
+        ActionGlyph::Delete,  ActionGlyph::Mount,     ActionGlyph::Stream,
+        ActionGlyph::Upload,  ActionGlyph::Download,  ActionGlyph::Size,
+        ActionGlyph::Tree,    ActionGlyph::Export,    ActionGlyph::Link,
+        ActionGlyph::Filter,  ActionGlyph::Path,      ActionGlyph::Back,
+        ActionGlyph::Forward};
     for (const bool dark : {false, true}) {
+     for (int which = -2; which < glyphs.size(); ++which) {
       UiPolish::ApplyApplicationStyle(dark);
       const QColor button = qApp->palette().color(QPalette::Button);
+      const QIcon icon = which == -2   ? UiPolish::FileIcon()
+                         : which == -1 ? UiPolish::CopyIcon()
+                                       : UiPolish::ActionIcon(glyphs.at(which));
       const QImage image =
-          UiPolish::FileIcon().pixmap(18, 18).toImage().convertToFormat(
-              QImage::Format_ARGB32);
+          icon.pixmap(18, 18).toImage().convertToFormat(QImage::Format_ARGB32);
       const double back = luminance(button);
       double best = 1.0;
       for (int y = 0; y < image.height(); ++y) {
@@ -115,9 +128,11 @@ private slots:
         }
       }
       QVERIFY2(best >= 3.0,
-               qPrintable(QString("file icon reaches %1:1 on %2 in %3")
+               qPrintable(QString("icon %1 reaches %2:1 on %3 in %4")
+                              .arg(which)
                               .arg(best, 0, 'f', 2)
                               .arg(button.name(), dark ? "dark" : "light")));
+     }
     }
     qApp->setStyleSheet(QString());
   }

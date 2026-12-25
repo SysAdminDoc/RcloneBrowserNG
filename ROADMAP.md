@@ -67,20 +67,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: Copy or Move with only `--delete-excluded` runs without a preview (unless the cap item above applies); Sync keeps it; a smoke test checks both.
   Complexity: S
 
-- [ ] P2 — Keep live progress for a job with its own speed limit
-  Why: the daemon has one bandwidth and TPS limit for every job and drops a job's own, so a task with `--bwlimit`, `--tpslimit` or `--tpslimit-burst` (and every transfer while the status bar Limit is set) now runs on core/command, where its stats never reach the card until it ends.
-  Evidence: `src/rc_sync_request.cpp` `sharedLimitReason`; `src/rclone_rc_engine.cpp` startTransfer routes those to startCommand with a route note; `src/rc_job_widget.cpp` setStartedJob prints "Live progress isn't shown for this run".
-  Touches: `src/main_window.cpp` route choice, `src/rclone_rc_engine.{h,cpp}`, `src/job_widget.cpp`
-  Acceptance: a local Copy with `--bwlimit 1M` shows live bytes, speed and ETA on its card while it runs and still honors the limit; a remote-daemon job keeps core/command with the route note; a test drives the limited job and sees at least one progress update before the end.
-  Complexity: M
-
-- [ ] P2 — Offer "finish current files, then stop" alongside kill
-  Why: the only stop today terminates the process mid-file, wasting partial transfers. Moved from Roadmap_Blocked.md for the same reason as the item above.
-  Evidence: `src/job_widget.cpp` stop path terminates the process; rclone.org/rc `job/stop` and `job/stopgroup` stop scheduling new work rather than killing in-flight transfers; rclone#966.
-  Touches: `src/job_widget.cpp`, `src/rc_job_widget.cpp`, `src/rclone_rc_engine.{h,cpp}`
-  Acceptance: RC-backed jobs show both Stop and Finish current files; the latter posts `job/stopgroup` and the panel reports "finishing" until the in-flight transfers complete; process-backed jobs continue to show Stop only.
-  Complexity: M
-
 - [ ] P2 — Retrofit `tr()` across the UI and generate an English translation template
   Why: `QTranslator` is loaded and `LinguistTools` is found, but there are two `tr()` calls in hand-written code, so the i18n scaffolding has nothing to translate; both live competitors ship eight and thirty languages. The Weblate enrolment recorded in Roadmap_Blocked.md blocks translator onboarding, not the retrofit itself.
   Evidence: `src/main_window.cpp:2709-2710` are the only `tr()` calls in `src/`; `src/main.cpp:43-54` loads translations from a `translations/` directory that does not exist; `src/CMakeLists.txt:31` finds `LinguistTools` as an optional component with no `lupdate`/`lrelease` target.
@@ -130,34 +116,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Touches: `src/remote_provider.{h,cpp}`, `src/main_window.cpp`, new `src/provider_form.{h,cpp}`, `CMakeLists.txt`, new `tests/provider_form_test.cpp`
   Acceptance: choosing a provider renders a form generated from its options, with the widget picked by `Type`, advanced options on a second tab, `Exclusive` options as a closed combo of `Examples`, `Sensitive` and `IsPassword` fields masked and excluded from the copy-command output, and options filtered by `MatchProvider` against the selected provider variant; simple backends (local, alias, crypt, S3, SFTP, WebDAV) are created entirely in-app; backends that need OAuth or extra steps fall into the `--continue` state loop and surface each question in the same form, still opening a browser for OAuth; the terminal handoff remains as the explicit fallback; a test drives the form against a recorded `config/providers` payload and asserts widget type, visibility and masking per option.
   Complexity: L
-
-- [ ] P2 — Use fuse-t's FSKit backend only when its extension is enabled
-  Why: on macOS 26 the app adds `-o backend=fskit` to every fuse-t mount where the user hasn't picked a backend, but fuse-t calls FSKit experimental and has the user enable the extension by hand.
-  Evidence: `src/mount_backend.cpp:160-167` (Verified); fuse-t 1.1.0 release notes: "Run fuse-t.app from /Applications and follow instructions to manually enable the FSKit extension" (Verified); what a mount does with the extension off (Needs live validation, Open Question 4 in RESEARCH.md); detecting the extension through `pluginkit` (Assumption).
-  Touches: `src/mount_backend.{h,cpp}`, `tests/mount_backend_test.cpp`
-  Acceptance: with the extension enabled the mount uses `backend=fskit`; with it off the app uses fuse-t's default backend and the mount card shows one line on enabling FSKit; checked on a macOS 26 Mac with fuse-t 1.2.9.
-  Complexity: S
-
-- [ ] P2 — Keep the computer awake while jobs run
-  Why: a laptop that sleeps mid-sync stops the job, and both a native rclone GUI and a mature backup GUI now block sleep while they work.
-  Evidence: no `SetThreadExecutionState`, IOKit power assertion or inhibit call in `src/` (Verified); Vorta v0.12.0 "Block system sleep while a backup is running (#2410)" (Verified); RcloneExplorer 5.4.3 "the computer stays awake during transfers through the desktop portal" (Verified); Rclone Manager v0.3.3 power management (Verified).
-  Touches: new `src/sleep_inhibitor.{h,cpp}`, `src/main_window.cpp` (job start and finish), `src/preferences_dialog.{ui,cpp}`, `src/CMakeLists.txt` (IOKit on macOS, QtDBus on Linux)
-  Acceptance: a "Keep the computer awake while transfers run" preference, on by default, holds one inhibitor from the first job start to the last job end, and mounts alone don't hold it; Windows uses `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`, macOS an `IOPMAssertionCreateWithName` assertion of type `PreventUserIdleSystemSleep`, Linux the `org.freedesktop.portal.Inhibit` portal; `powercfg /requests`, `pmset -g assertions` and `systemd-inhibit --list` show it during a job and not after.
-  Complexity: M
-
-- [ ] P2 — Start RcloneBrowserNG at login
-  Why: auto-mount on launch only survives a reboot if the app starts by itself, and users of four other projects ask for exactly that.
-  Evidence (Verified): auto-mount at `src/main_window.cpp:350-363` and `--minimized` at `src/main.cpp:449-453`, but no login entry anywhere (LaunchAgents are written only for schedules, `src/schedule_manager.cpp:459`); kapitainsky/RcloneBrowser #250; Reddit r/rclone 1wayift; rclone #9245; Zarestia-Dev/rclone-manager #91; HN 46075442 on paying for "auto-remount on login". PR #14 made start-minimized depend on always-show-in-tray.
-  Touches: new `src/login_item.{h,cpp}`, `src/preferences_dialog.{ui,cpp}`, `src/main_window.cpp`, new `tests/login_item_test.cpp`, `CMakeLists.txt`
-  Acceptance: a "Start at login" preference writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, a LaunchAgent plist on macOS and `~/.config/autostart/rclone-browser-ng.desktop` on Linux, each launching this binary with `--minimized`, and turns on always-show-in-tray with it; the checkbox reads its state from the entry and repairs one that points at a moved binary; a portable copy registers its own path; an auto-mount that fails at login shows a tray message naming the remote and rclone's error (rclone #9899); tests cover entry generation per platform.
-  Complexity: M
-
-- [ ] P2 — Announce job start, progress and finish to screen readers
-  Why: a blind user asked for a screen-reader-accessible rclone app with "accurate progress info", and NG's job cards change without telling assistive technology.
-  Evidence: Reddit r/rclone 1v14e3v (Verified); `QAccessibleAnnouncementEvent` is "Since: Qt 6.8", while source builds floor at Qt 6.4 (`CMakeLists.txt:17`) (Verified); `src/` sets accessible names but posts no announcements (Verified).
-  Touches: `src/job_widget.cpp`, `src/rc_job_widget.cpp`, `src/main_window.cpp`, `tests/accessibility_smoke_test.cpp`
-  Acceptance: on Qt 6.8 and newer, starting, finishing and failing a job each post a polite `QAccessibleAnnouncementEvent` naming the job and result, and progress is announced at most every 25%; on older Qt a status label's accessible-name change carries the same text; an NVDA and Narrator pass on Windows 11 (add remote, browse, upload, job finish) hears each one, with findings recorded in CHANGELOG or as ROADMAP items; the smoke test asserts the events fire.
-  Complexity: M
 
 - [ ] P2 — Show what a finished sync, copy or move changed
   Why: after a run the job card gives counts but not which files were added, replaced or deleted, which a per-run report in Rclone Manager v0.3.6 and a forum request both cover.
@@ -280,13 +238,6 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: the preview skips the globals of a path whose text matches one rclone already opened. When upstreams set the same cap to different values, the warning uses the lowest. Under `--delete-before` a backup or compare folder's globals count the way the second pass reads them. `description=` and other plain options aren't opened. Each gets a sync_preview_test row with the measured input.
   Complexity: M
 
-- [ ] P3 — Replace the Open/Edit nested event loop with a callback flow
-  Why: `remoteFingerprint()` spins a nested `QEventLoop` on the Open/Edit path. It is window-modal with a working Cancel and a 30-second timeout, so the window stays responsive and this is not a freeze, but a nested loop still re-enters the stack and is the last one left on a user-click path.
-  Evidence: `src/remote_widget.cpp:211` (`QEventLoop loop; ... loop.exec()`), reached from `src/remote_widget.cpp:174`, `:297` and `:333`. Assessed and deliberately deferred on 2026-09-05 when the rest of the blocking work landed: the RC engine freeze it was grouped with is fixed, and converting this one changes three call sites into continuations for no user-visible gain. Everything else left in `src/` is destructor teardown (`folder_compare.cpp:271`, `rclone_rc_engine.cpp:19`) or the headless `--run-task` CLI (`main.cpp:324`).
-  Touches: `src/remote_widget.cpp`
-  Acceptance: `remoteFingerprint` takes a completion callback and returns immediately; the three call sites continue from that callback; the progress dialog, its Cancel and the 30-second timeout still behave as they do now; no `QEventLoop::exec` remains in `src/remote_widget.cpp`.
-  Complexity: M
-
 - [ ] P3 — Kill immediately on Windows instead of waiting out a terminate that cannot arrive
   Why: `QProcess::terminate()` posts `WM_CLOSE` to top-level windows and the main thread, which a console child such as rclone never receives, so every cancel on Windows sits through the full five-second fallback before anything happens.
   Evidence: doc.qt.io/qt-6/qprocess.html states terminate has no effect on a process with no event loop or window; `src/job_widget.cpp:538` calls `terminate()` then `kill()` after 5000 ms, and the same pattern appears at `src/mount_widget.cpp:399`, `src/remote_widget.cpp:1927` and `src/stream_widget.cpp:118-119`.
@@ -346,39 +297,11 @@ Added 2026-09-04 and 2026-11-15 from the research passes. RESEARCH.md holds the 
   Acceptance: `--help` prints every supported flag with one line each and exits 0; an unrecognised argument beginning with `--` prints the same list to stderr and exits non-zero; a smoke test asserts both exit codes.
   Complexity: S
 
-- [ ] P3 — Keep test runs out of the developer's real app data folder
-  Why: six QTest targets rename the app (`rclone-browser-log-test`, `-layout-test`, `-remotes-test` and others) without test mode and then write logs and `job-history.json` through `AppLocalDataLocation`, so every run leaves folders in `%LOCALAPPDATA%` that nothing removes. The two that use test mode leave theirs under `%LOCALAPPDATA%\qttest`. Six such folders were found and cleared on 2026-11-15, the oldest from 2026-09-05.
-  Evidence: `setApplicationName` without `QStandardPaths::setTestModeEnabled` in `tests/app_log_test.cpp`, `async_helpers_test.cpp`, `layout_regression_test.cpp`, `rc_route_test.cpp`, `remote_daemon_test.cpp` and `remotes_list_test.cpp`; `accessibility_smoke_test.cpp` and `adaptive_bandwidth_test.cpp` use test mode, and none of the eight removes its folder. The writers are `src/app_log.cpp:133`, `src/job_history.cpp:84` and `src/identity_migration.cpp:205`.
-  Touches: those eight tests (test mode in `initTestCase` where it's missing, `removeRecursively()` of the app's own folder in `cleanupTestCase`); `identity_migration_test.cpp` needs care because it sets the legacy name on purpose.
-  Acceptance: a full `ctest` run leaves `%LOCALAPPDATA%` with no folder it didn't have before (compare a listing before and after), and every touched test still passes.
-  Complexity: S
-
 - [ ] P3 — Add "Stop all jobs" and "Unmount all" to the tray menu
   Why: when a remote stops answering, every running job and mount has to be stopped one card at a time from the main window, and a mount that can't reach its remote can make Windows Explorer very unresponsive.
   Evidence (Verified): the tray menu has only Show, Job History, Watch Folders and Quit (`src/main_window.cpp:1641-1661`); Rclone Manager v0.3.3 "Emergency Stop" ("immediately unmounts all remotes and halts all active serves"); forum.rclone.org topic 54067.
   Touches: `src/main_window.cpp`, `src/job_widget.cpp`, `src/mount_widget.cpp`, `src/stream_widget.cpp`, `src/remote_widget.cpp` (serves)
   Acceptance: both actions run at once with no dialog and finish with a tray message giving the count stopped; "Unmount all" skips any mount whose VFS cache still has uploads pending and names it in that message, so the existing dirty-cache warning is never bypassed; both entries are disabled when there's nothing to stop.
-  Complexity: S
-
-- [ ] P3 — Preview files in remote mode through `operations/getfile`
-  Why: preview is local-only today, so a user browsing a remote daemon sees the action disabled, and rclone 1.76.0 added an rc call that returns a file's contents.
-  Evidence (Verified): `src/remote_widget.cpp:1828-1836` (the local-only tooltip); rclone 1.76.0 rc docs for `operations/getfile`: `maxSize` "can only lower the built-in maximum" (default 2097152, 2 MiB) and `base64` returns the contents base64-encoded.
-  Touches: `src/remote_daemon.{h,cpp}`, `src/remote_widget.cpp`, `tests/remote_daemon_test.cpp`
-  Acceptance: against a daemon at 1.76.0 or newer, preview fetches files of 2 MiB or less with `base64` and shows them in the existing preview; a larger file says it's over the limit; an older daemon keeps the local-only tooltip; tests cover the version gate and base64 decoding.
-  Complexity: S
-
-- [ ] P3: Give the browser's buttons one icon set
-  Why: the 2026-11-16 polish pass found the remote browser's buttons using Qt's standard icons, which don't match each other in style. Size, Tree, Export and Filter use the file dialog's view-mode icons, which say nothing about the action, and Public Link and Path use the file and folder shortcut icons. The file icon was redrawn in the accent color (`UiPolish::FileIcon`) because it fell under 3:1 on a light button, and the rest look out of place next to it.
-  Evidence: `src/remote_widget.cpp:585-597`, `:695`, `:703` (`standardIcon` calls); the gallery's browse captures in both themes.
-  Touches: `src/interface_polish.{h,cpp}` (painted icons drawn from the theme tokens, like FileIcon), `src/remote_widget.cpp`, `tests/interface_polish_test.cpp`
-  Acceptance: every browser button icon is drawn from the theme tokens, reaches 3:1 against the button in both themes (the same check as `fileIconStandsOutOnButtons`), and each one shows its action rather than a view mode or a shortcut.
-  Complexity: M
-
-- [ ] P3: Make the Copy command icon on the Tasks bar readable
-  Why: `buttonCopyTaskCmd` uses `SP_FileLinkIcon`, the same pale page as the old file icon with a small arrow, so it nearly disappears on a light button. The label still reads, so it's cosmetic.
-  Evidence: `src/main_window.cpp:1470`.
-  Touches: `src/main_window.cpp`, `src/interface_polish.{h,cpp}`
-  Acceptance: the icon reaches 3:1 against the button in both themes, checked the way `fileIconStandsOutOnButtons` checks the file icon.
   Complexity: S
 
 ## Research-Driven Additions (2026-12-24)
@@ -421,13 +344,6 @@ Added 2026-12-24 from the research pass now in RESEARCH.md. Items above this sec
 
 ### P3
 
-- [ ] P3 — Take ovlerfork's portability fixes for the macOS build and tests
-  Why: ovlerfork/RcloneBrowserNG keeps a `patchset` branch, a patch queue whose `upstream.json` pins this repo at 4c83d3d with Qt 6.12.1 (updated 2026-12-09). Its patches 0001 and 0003 fix six things master still has: a deployment target that can't be overridden, a source-scanning test that finds `src/` only relative to the current directory, a VSS path test that passes only on Windows, two accessibility tests that look for message-box titles macOS doesn't show, a log test that removes the live log folder, and a mount test that trips on overlay/tmpfs and macOS's `/System/Volumes` paths.
-  Evidence (Verified, each checked against master): `src/CMakeLists.txt:34` (unconditional `CMAKE_OSX_DEPLOYMENT_TARGET 11.0`). `CMakeLists.txt:559` (`add_test(NAME rc_auth_regression_test ...)` with no `WORKING_DIRECTORY`) together with `tests/rc_auth_regression_test.cpp:46-52`. `VssSnapshot::PathInSnapshot` (`src/vss_snapshot.cpp:31-41`) keeps backslashes off Windows and is tested on every platform (`CMakeLists.txt:463-472`). `tests/accessibility_smoke_test.cpp:382` and `:493` (window-title lookups). `tests/app_log_test.cpp:46`. `tests/mount_backend_test.cpp:173`.
-  Touches: those files
-  Acceptance: `ctest` passes from any working directory on Windows, Linux and macOS, and a packager can set `CMAKE_OSX_DEPLOYMENT_TARGET`. The commit or CHANGELOG credits the fork's patches. Patch 0002 (macOS packaging) is a separate decision and isn't part of this item. The `app_log_test` change has to agree with P3 "Keep test runs out of the developer's real app data folder".
-  Complexity: S
-
 - [ ] P3 — Let users clear job history
   Why: job history keeps up to 200 runs with their arguments and per-file detail. The dialog can view, export, restart and dry-run a row, but it can't remove one or clear the list. RcloneExplorer v5.6.0 (2026-12-19) added a persistent transfer history with Clear, and Airclone v1.1.0 (2026-12-14) added "Clear completed" to its transfer list.
   Evidence (Verified): `JobHistoryStore::Append` (`src/job_history.h`, `maxEntries = 200`); `JobHistoryEntry::args` and `transferDetail`. `MainWindow::showJobHistory` (`src/main_window.cpp:4657`) has View Detail, Export Detail, Restart and Dry Run buttons. `src/job_history.cpp` removes entries only when it trims the oldest one (:196).
@@ -469,17 +385,3 @@ Added 2026-12-25 from a read of every open issue and pull request on the classic
   Complexity: M
 
 ### P3
-
-- [ ] P3 — Move files by dragging them to another folder of the same remote
-  Why: a drag inside the tree is refused, so a move needs the Move action and a typed path.
-  Evidence (Code reading): kapitainsky#28. `src/item_model.cpp` accepts only local file URLs on a drop.
-  Touches: `src/item_model.{h,cpp}`, `src/remote_widget.cpp`
-  Acceptance: dropping two selected files on a folder in the same tab moves both and refreshes both folders. Dropping a folder on itself or inside itself is refused with a status message, and so is a name that already exists there. A status message offers Undo, which moves them back.
-  Complexity: M
-
-- [ ] P3 — Group remotes under named headings
-  Why: a config with dozens of remotes is one flat list.
-  Evidence (Code reading): kapitainsky#19 ("Multiple Config Files and Remotes arrangement"). The config-file half exists already.
-  Touches: `src/main_window.{h,cpp,ui}`, `tests/remotes_list_test.cpp`
-  Acceptance: "Move to group" in a remote's menu puts it under that heading, and headings collapse. The layout survives a restart and a refresh, is kept per config file and never writes to rclone.conf. The filter box searches collapsed groups too.
-  Complexity: M

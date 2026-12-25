@@ -104,6 +104,7 @@ RcJobWidget::RcJobWidget(RcloneRcEngine *engine, int jobId,
   QObject::connect(&mPollTimer, &QTimer::timeout, this, &RcJobWidget::poll);
   mPollTimer.start(1000);
 
+  ui.showDetails->setProperty("announceAs", mInfo);
   UiPolish::SetStatus(ui.showDetails, "running", "Running");
   poll();
 }
@@ -531,6 +532,7 @@ void RcJobWidget::applyStats(const QJsonObject &stats) {
   ui.size->setText(QString("%1, %2%")
                        .arg(GetNiceSize(static_cast<quint64>(bytes)))
                        .arg(pct));
+  UiPolish::AnnounceProgress(ui.showDetails, pct);
   ui.totalsize->setText(GetNiceSize(static_cast<quint64>(totalBytes)));
   ui.bandwidth->setText(GetNiceSize(static_cast<quint64>(speed)) + "/s");
   // core/stats gives null while there's no estimate. The field stayed blank

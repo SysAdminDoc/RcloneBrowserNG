@@ -1,4 +1,5 @@
 #include "dry_run_check.h"
+#include "test_app_data.h"
 #include "fake_rc_server.h"
 #include "rc_sync_request.h"
 #include "rclone_rc_engine.h"
@@ -496,6 +497,7 @@ private slots:
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, mDir.path());
     QCoreApplication::setOrganizationName("rclone-browser-remote-daemon-test");
     QCoreApplication::setApplicationName("rclone-browser-remote-daemon-test");
+    TestAppData::Isolate();
 
     // The app's own config doesn't exist. Every remote below lives only in
     // the daemon's config, the way it would on a NAS.
@@ -506,6 +508,7 @@ private slots:
   }
 
   void cleanupTestCase() {
+    TestAppData::Remove();
     for (QProcess *daemon : {mDaemon, mTlsDaemon}) {
       if (daemon != nullptr) {
         daemon->kill();
@@ -1107,6 +1110,30 @@ private slots:
 
   // rclone serving https with a self-signed certificate, the way a NAS would
   // be set up. Only the fingerprint the user trusted lets it through.
+  // Preview was local-only. rclone 1.76.0 sends a file's contents in an
+  // operations/getfile answer, base64 encoded on request.
+  void previewReadsAFileThroughGetFileOnNewDaemons() {
+    QVERIFY(RemoteDaemon::SupportsGetFile("v1.76.0"));
+    QVERIFY(RemoteDaemon::SupportsGetFile("v1.77.2-beta.9001"));
+    QVERIFY(!RemoteDaemon::SupportsGetFile("v1.75.3"));
+    QVERIFY(!RemoteDaemon::SupportsGetFile(QString()));
+
+    const RemoteDaemon::Request request =
+        RemoteDaemon::GetFile("drive", "photos/2026/a.txt");
+    QCOMPARE(request.endpoint, QString("operations/getfile"));
+    QCOMPARE(request.payload.value("fs").toString(), QString("drive:photos/2026"));
+    QCOMPARE(request.payload.value("remote").toString(), QString("a.txt"));
+    QVERIFY(request.payload.value("base64").toBool());
+
+    // The answer rclone 1.76.1 gave for a file holding "hello preview\n".
+    QByteArray bytes;
+    QVERIFY(RemoteDaemon::DecodeGetFile(
+        QJsonObject{{"result", "aGVsbG8gcHJldmlldwo="}}, &bytes));
+    QCOMPARE(bytes, QByteArray("hello preview\n"));
+    QVERIFY(!RemoteDaemon::DecodeGetFile(QJsonObject{{"result", "%%%"}}, &bytes));
+    QVERIFY(!RemoteDaemon::DecodeGetFile(QJsonObject(), &bytes));
+  }
+
   void aSelfSignedDaemonNeedsItsFingerprintTrusted() {
     if (mDaemon == nullptr) {
       QSKIP("no daemon");

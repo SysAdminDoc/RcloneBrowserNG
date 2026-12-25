@@ -9,6 +9,18 @@ class ItemModel;
 #include "rclone_capabilities.h"
 #include "serve_args.h"
 
+#include <functional>
+
+// Reads a remote file's version (size, time and hash from rclone lsjson)
+// behind a window-modal progress dialog with Cancel and a timeout. It returns
+// at once and hands the result to done, which never runs after context is
+// gone. An empty fingerprint means the check failed, and error says why.
+void CheckRemoteFingerprint(
+    QWidget *dialogParent, QObject *context, const QString &operation,
+    const QStringList &arguments, int timeoutMs,
+    std::function<void(const QString &fingerprint, const QString &error)>
+        done);
+
 class RemoteWidget : public QWidget {
   Q_OBJECT
 
@@ -33,6 +45,10 @@ public:
   // On SFTP and FTP a path starting with "/" is from the server's root and
   // anything else is from the login folder, which the tree shows as "~".
   void setLeadingSlashIsAbsolute(bool absolute);
+  // Rows of this tab dropped on one of its folders move there.
+  void moveWithin(const QStringList &paths, const QModelIndex &target);
+  // Moves the rows of the last drag back where they were.
+  void undoLastMove();
 
 signals:
   void addTransfer(const QString &message, const QString &source,
@@ -82,6 +98,26 @@ private:
   bool mNavInProgress = false;
   QToolButton *mBackButton = nullptr;
   QToolButton *mForwardButton = nullptr;
+
+  // One row of a drag inside the tab, kept so Undo can put it back.
+  struct MoveStep {
+    QString from;
+    QString to;
+    QString fromFolder;
+    QString toFolder;
+    QString name;
+    bool folder = false;
+  };
+  QVector<MoveStep> mLastMove;
+  QWidget *mMoveNotice = nullptr;
+  QLabel *mMoveNoticeText = nullptr;
+  QTimer *mMoveNoticeTimer = nullptr;
+  // Moves each step in turn and stops at the first one that fails or is
+  // cancelled. `finished` gets how many went through.
+  void runMoves(const QVector<MoveStep> &steps, int at,
+                const std::function<void(int)> &finished);
+  void refreshFolders(const QStringList &folders);
+  void showMoveNotice(const QString &text, bool canUndo);
 
   bool eventFilter(QObject *obj, QEvent *event) override;
   void showBreadcrumbForIndex(const QModelIndex &index);

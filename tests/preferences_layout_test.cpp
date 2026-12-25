@@ -126,6 +126,27 @@ private slots:
     QVERIFY(dialog.getQuitWithoutAsking());
   }
 
+  // A laptop that slept mid-sync stopped the job, so keeping it awake starts
+  // on.
+  void keepingTheComputerAwakeStartsOn() {
+    PreferencesDialog dialog;
+    auto *awake = dialog.findChild<QCheckBox *>("keepAwake");
+    verifyManaged(dialog, awake, "keepAwake");
+    QVERIFY(awake->isChecked());
+    awake->setChecked(false);
+    QVERIFY(!dialog.getKeepAwake());
+
+    // Start at login turns the tray icon on with it.
+    auto *login = dialog.findChild<QCheckBox *>("startAtLogin");
+    verifyManaged(dialog, login, "startAtLogin");
+    auto *tray = dialog.findChild<QCheckBox *>("alwaysShowInTray");
+    if (tray->isEnabled()) {
+      tray->setChecked(false);
+      login->setChecked(true);
+      QVERIFY(tray->isChecked());
+    }
+  }
+
   void remoteDaemonSettingsHaveTheirOwnTab() {
     PreferencesDialog dialog;
     auto *tab = dialog.findChild<QWidget *>("tab_remoteDaemon");

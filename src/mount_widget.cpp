@@ -141,6 +141,27 @@ bool MountWidget::keepMounted() const { return ui.keepMounted->isChecked(); }
 
 bool MountWidget::remountRequested() const { return mRemountRequested; }
 
+void MountWidget::addNote(const QString &text) {
+  auto *note = findChild<QLabel *>("backendNote");
+  if (!note) {
+    note = new QLabel(this);
+    note->setObjectName("backendNote");
+    note->setWordWrap(true);
+    note->setTextFormat(Qt::PlainText);
+    if (layout()) {
+      layout()->addWidget(note);
+    }
+  }
+  note->setText(text);
+  note->setAccessibleName(text);
+}
+
+QString MountWidget::lastOutputLine() const {
+  const QStringList lines =
+      ui.output->toPlainText().split('\n', Qt::SkipEmptyParts);
+  return lines.isEmpty() ? QString() : lines.last().trimmed();
+}
+
 void MountWidget::setRemountScheduled(int delayMs, int attempt) {
   ui.keepMounted->setEnabled(false);
   UiPolish::SetStatus(

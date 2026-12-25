@@ -229,6 +229,9 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
           QString("%1, %2%")
               .arg(GetNiceSize(static_cast<quint64>(stats.bytes)))
               .arg(JobStats::PercentComplete(stats.bytes, stats.totalBytes)));
+      UiPolish::AnnounceProgress(
+          ui.showDetails,
+          JobStats::PercentComplete(stats.bytes, stats.totalBytes));
       ui.totalsize->setText(
           GetNiceSize(static_cast<quint64>(stats.totalBytes)));
       ui.bandwidth->setText(
@@ -435,6 +438,7 @@ JobWidget::JobWidget(QProcess *process, const QString &info,
                      emit finished(ui.info->text());
                    });
 
+  ui.showDetails->setProperty("announceAs", mInfo);
   UiPolish::SetStatus(ui.showDetails, "running", "Running");
 }
 

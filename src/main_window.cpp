@@ -150,6 +150,11 @@ constexpr int kStagedVssRole = Qt::UserRole + 13;
 // of the list, which the filter box leaves hidden; these say why.
 constexpr int kHiddenByUserRole = Qt::UserRole + 20;
 constexpr int kCryptBackendRole = Qt::UserRole + 21;
+// A group heading in the Remotes list, holding the group's name. Headings
+// aren't enabled, so every loop that skips disabled items skips them too.
+constexpr int kGroupHeadingRole = Qt::UserRole + 22;
+// The group a remote sits in, empty for none.
+constexpr int kRemoteGroupRole = Qt::UserRole + 23;
 
 StagedTransfer stagedTransferFromItem(const QListWidgetItem *item) {
   StagedTransfer transfer;
@@ -415,6 +420,9 @@ MainWindow::MainWindow(bool initializeRuntime)
                        item->setHidden(!matches);
                        hasVisibleMatch = hasVisibleMatch || matches;
                      }
+                     // Matches in a collapsed group show while the filter
+                     // has text, under their heading.
+                     refreshRemoteGroupsVisibility();
                      if (!hasAnyRemote) {
                        showRemotesEmptyState(
                            "No remotes yet",
@@ -430,6 +438,8 @@ MainWindow::MainWindow(bool initializeRuntime)
                    });
   UiPolish::SetNavigationView(ui.remotes, "Configured rclone remotes");
   ui.remotes->setSpacing(4);
+  // Group headings fold on a click, and span the row as tiles.
+  ui.remotes->viewport()->installEventFilter(this);
   {
     auto *viewToggle = new QToolButton(this);
     viewToggle->setIcon(
@@ -508,6 +518,9 @@ MainWindow::MainWindow(bool initializeRuntime)
         autoMount->setToolTip(
             "Mount this remote automatically when the app starts.");
         menu.addSeparator();
+        auto *moveToGroup = menu.addAction("Move to Group...");
+        moveToGroup->setToolTip("Put this remote under a heading in the "
+                                "list. Kept here only, never in rclone.conf.");
         auto *hideFromList = menu.addAction("Hide from List");
         hideFromList->setToolTip(
             "Leave this remote out of the list. It still works inside a "
@@ -668,6 +681,25 @@ MainWindow::MainWindow(bool initializeRuntime)
           s->setValue("Settings/autoMountRemotes", autoMounts);
         } else if (chosen == hideFromList) {
           hideRemoteFromList(remoteName);
+        } else if (chosen == moveToGroup) {
+          const QHash<QString, QString> groups = remoteGroups();
+          QStringList names = groups.values();
+          names.removeDuplicates();
+          names.sort(Qt::CaseInsensitive);
+          const QString none = QStringLiteral("(No group)");
+          names.prepend(none);
+          const QString current = groups.value(remoteName);
+          bool ok = false;
+          const QString group = QInputDialog::getItem(
+              this, "Move to Group",
+              QString("Group for %1 (type a new name to add one):")
+                  .arg(remoteName),
+              names, current.isEmpty() ? 0 : int(names.indexOf(current)),
+              true, &ok);
+          if (ok) {
+            setRemoteGroup(remoteName,
+                           group.trimmed() == none ? QString() : group);
+          }
         }
       });
   UiPolish::SetNavigationView(ui.tasksListWidget, "Saved tasks");
@@ -814,6 +846,14 @@ MainWindow::MainWindow(bool initializeRuntime)
                          dialog.getNotifyFinishedTransfers());
       settings->setValue("Settings/startMinimized",
                          dialog.getStartMinimized());
+      LoginItem login;
+      if (dialog.getStartAtLogin() != login.isEnabled()) {
+        QString loginError;
+        if (!login.setEnabled(dialog.getStartAtLogin(),
+                              LoginItem::CurrentBinary(), &loginError)) {
+          QMessageBox::warning(this, "Start at login", loginError);
+        }
+      }
       settings->setValue("Settings/maxConcurrentTransfers",
                          dialog.getMaxConcurrentTransfers());
 
@@ -826,6 +866,8 @@ MainWindow::MainWindow(bool initializeRuntime)
                          dialog.getHideCryptBackends());
       settings->setValue("Settings/quitWithoutAsking",
                          dialog.getQuitWithoutAsking());
+      settings->setValue("Settings/keepAwake", dialog.getKeepAwake());
+      updateSleepInhibitor();
       settings->setValue("Settings/logLevel", dialog.getLogLevel());
       AppLog::SetLevel(AppLog::LevelFromName(dialog.getLogLevel()));
       settings->setValue("Settings/darkMode", dialog.getDarkMode());
@@ -1432,6 +1474,9 @@ MainWindow::MainWindow(bool initializeRuntime)
   }
   if (mInitializeRuntime) {
     restoreStagedTransfers();
+    // A copy that moved since Start at login was turned on takes the entry
+    // over, so the next login doesn't point at a missing file.
+    LoginItem().repair(LoginItem::CurrentBinary());
   }
   updateStagingEmptyState();
 
@@ -1697,7 +1742,7 @@ MainWindow::MainWindow(bool initializeRuntime)
   ui.buttonDeleteTask->setIcon(style->standardIcon(QStyle::SP_TrashIcon));
   ui.buttonEditTask->setIcon(UiPolish::FileIcon());
   ui.buttonRunTask->setIcon(style->standardIcon(QStyle::SP_CommandLink));
-  ui.buttonCopyTaskCmd->setIcon(style->standardIcon(QStyle::SP_FileLinkIcon));
+  ui.buttonCopyTaskCmd->setIcon(UiPolish::CopyIcon());
   ui.buttonDryrunTask->setIcon(style->standardIcon(QStyle::SP_FileDialogContentsView));
   ui.buttonDryrunTask->setText("Dry Run");
   ui.buttonCopyTaskCmd->setText("Copy Command");
@@ -2373,6 +2418,9 @@ void MainWindow::rcloneGetVersion() {
             return;
           }
           setStatusMessage(RemoteDaemon::DescribeVersion(version, remote.url));
+          // What the remote rclone can do over the API, preview included.
+          GetSettings()->setValue("Settings/remoteDaemonVersion",
+                                  version.value("version").toString());
           rcloneListRemotes();
         });
     return;
@@ -3397,6 +3445,168 @@ void MainWindow::applyHiddenRemotes() {
     }
   }
   updateRemotesHiddenNotice();
+  refreshRemoteGroupsVisibility();
+}
+
+QHash<QString, QString> MainWindow::remoteGroups() const {
+  const QJsonObject all =
+      QJsonDocument::fromJson(
+          GetSettings()->value("Settings/remoteGroups").toByteArray())
+          .object();
+  const QJsonObject mine = all.value(hiddenRemotesKey()).toObject();
+  QHash<QString, QString> groups;
+  for (auto it = mine.begin(); it != mine.end(); ++it) {
+    const QString group = it.value().toString().trimmed();
+    if (!group.isEmpty()) {
+      groups.insert(it.key(), group);
+    }
+  }
+  return groups;
+}
+
+void MainWindow::setRemoteGroup(const QString &remote, const QString &group) {
+  auto settings = GetSettings();
+  QJsonObject all =
+      QJsonDocument::fromJson(
+          settings->value("Settings/remoteGroups").toByteArray())
+          .object();
+  QJsonObject mine = all.value(hiddenRemotesKey()).toObject();
+  const QString name = group.trimmed();
+  if (name.isEmpty()) {
+    mine.remove(remote);
+  } else {
+    mine.insert(remote, name);
+  }
+  if (mine.isEmpty()) {
+    all.remove(hiddenRemotesKey());
+  } else {
+    all.insert(hiddenRemotesKey(), mine);
+  }
+  settings->setValue(
+      "Settings/remoteGroups",
+      QString::fromUtf8(QJsonDocument(all).toJson(QJsonDocument::Compact)));
+  applyRemoteGroups();
+  layoutRemotes();
+  setStatusMessage(name.isEmpty()
+                       ? QString("%1 is no longer in a group.").arg(remote)
+                       : QString("%1 is in %2.").arg(remote, name));
+}
+
+QStringList MainWindow::collapsedRemoteGroups() const {
+  const QJsonObject all =
+      QJsonDocument::fromJson(
+          GetSettings()->value("Settings/collapsedRemoteGroups").toByteArray())
+          .object();
+  return all.value(hiddenRemotesKey()).toVariant().toStringList();
+}
+
+void MainWindow::setRemoteGroupCollapsed(const QString &group, bool collapsed) {
+  auto settings = GetSettings();
+  QJsonObject all =
+      QJsonDocument::fromJson(
+          settings->value("Settings/collapsedRemoteGroups").toByteArray())
+          .object();
+  QStringList names = all.value(hiddenRemotesKey()).toVariant().toStringList();
+  names.removeAll(group);
+  if (collapsed) {
+    names << group;
+  }
+  if (names.isEmpty()) {
+    all.remove(hiddenRemotesKey());
+  } else {
+    all.insert(hiddenRemotesKey(), QJsonArray::fromStringList(names));
+  }
+  settings->setValue(
+      "Settings/collapsedRemoteGroups",
+      QString::fromUtf8(QJsonDocument(all).toJson(QJsonDocument::Compact)));
+  refreshRemoteGroupsVisibility();
+}
+
+void MainWindow::toggleRemoteGroup(const QString &group) {
+  setRemoteGroupCollapsed(group, !collapsedRemoteGroups().contains(group));
+}
+
+void MainWindow::applyRemoteGroups() {
+  // Everything comes out and goes back in order: remotes with no group
+  // first, as rclone listed them, then each group under its heading, groups
+  // sorted by name.
+  QList<QListWidgetItem *> items;
+  while (ui.remotes->count() > 0) {
+    QListWidgetItem *item = ui.remotes->takeItem(0);
+    if (item->data(kGroupHeadingRole).isValid()) {
+      delete item;
+      continue;
+    }
+    items << item;
+  }
+  const QHash<QString, QString> groups = remoteGroups();
+  QMap<QString, QString> groupNames; // case-folded name -> name as typed
+  QMap<QString, QList<QListWidgetItem *>> members;
+  for (QListWidgetItem *item : items) {
+    const QString group = (item->flags() & Qt::ItemIsEnabled)
+                              ? groups.value(item->text())
+                              : QString();
+    item->setData(kRemoteGroupRole, group);
+    if (group.isEmpty()) {
+      ui.remotes->addItem(item);
+      continue;
+    }
+    const QString key = group.toCaseFolded();
+    groupNames.insert(key, groupNames.value(key, group));
+    members[key] << item;
+  }
+  QFont headingFont = ui.remotes->font();
+  headingFont.setBold(true);
+  for (auto it = groupNames.cbegin(); it != groupNames.cend(); ++it) {
+    auto *heading = new QListWidgetItem();
+    heading->setData(kGroupHeadingRole, it.value());
+    heading->setFlags(Qt::NoItemFlags);
+    heading->setFont(headingFont);
+    heading->setForeground(ui.remotes->palette().brush(QPalette::WindowText));
+    heading->setToolTip("Click to fold or unfold this group.");
+    ui.remotes->addItem(heading);
+    for (QListWidgetItem *item : members.value(it.key())) {
+      item->setData(kRemoteGroupRole, it.value());
+      ui.remotes->addItem(item);
+    }
+  }
+  refreshRemoteGroupsVisibility();
+}
+
+void MainWindow::refreshRemoteGroupsVisibility() {
+  const QString filter = mRemotesFilter ? mRemotesFilter->text() : QString();
+  const QStringList collapsed = collapsedRemoteGroups();
+  QHash<QString, int> total;
+  QHash<QString, int> matching;
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    QListWidgetItem *item = ui.remotes->item(i);
+    const QString group = item->data(kRemoteGroupRole).toString();
+    if (group.isEmpty() || item->data(kGroupHeadingRole).isValid() ||
+        item->data(Qt::UserRole + 1).toBool()) {
+      continue;
+    }
+    ++total[group];
+    const bool matches =
+        filter.isEmpty() || item->text().contains(filter, Qt::CaseInsensitive);
+    matching[group] += matches ? 1 : 0;
+    item->setHidden(!matches || (filter.isEmpty() && collapsed.contains(group)));
+  }
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    QListWidgetItem *heading = ui.remotes->item(i);
+    const QVariant name = heading->data(kGroupHeadingRole);
+    if (!name.isValid()) {
+      continue;
+    }
+    const QString group = name.toString();
+    const bool folded = filter.isEmpty() && collapsed.contains(group);
+    // A right-pointing triangle while folded, a down-pointing one while open.
+    heading->setText(QString("%1 %2 (%3)")
+                         .arg(QChar(folded ? 0x25B8 : 0x25BE))
+                         .arg(group)
+                         .arg(total.value(group)));
+    heading->setHidden(total.value(group) == 0 ||
+                       (!filter.isEmpty() && matching.value(group) == 0));
+  }
 }
 
 void MainWindow::hideRemoteFromList(const QString &name) {
@@ -3430,6 +3640,7 @@ void MainWindow::showHiddenRemotes() {
   }
   mHiddenByUser = 0;
   updateRemotesHiddenNotice();
+  refreshRemoteGroupsVisibility();
 }
 
 void MainWindow::showTasksEmptyState(const QString &title,
@@ -3734,6 +3945,7 @@ void MainWindow::showRemotes(
     ui.remotes->addItem(item);
   }
   applyHiddenRemotes();
+  applyRemoteGroups();
   layoutRemotes();
 
   const bool remoteDaemon = RemoteDaemon::IsEnabled();
@@ -3798,7 +4010,13 @@ void MainWindow::showRemotes(
       addMount(mount.first, mount.second);
     }
     if (!plan.problems.isEmpty()) {
-      QMessageBox::warning(this, "Auto-mount", plan.problems.join("\n"));
+      // Started at login into the tray, a dialog would wait unseen.
+      if (!isVisible() && mSystemTray.isVisible()) {
+        mSystemTray.showMessage("Auto-mount", plan.problems.join("\n"),
+                                QSystemTrayIcon::Warning);
+      } else {
+        QMessageBox::warning(this, "Auto-mount", plan.problems.join("\n"));
+      }
     }
   }
 }
@@ -3838,7 +4056,28 @@ void MainWindow::layoutRemotes() {
   for (int i = 0; i < ui.remotes->count(); ++i) {
     ui.remotes->item(i)->setSizeHint(cell);
   }
+  sizeRemoteGroupHeadings();
   ui.remotes->doItemsLayout();
+}
+
+bool MainWindow::sizeRemoteGroupHeadings() {
+  // As tiles, a heading takes a whole row so its group starts on the next.
+  if (ui.remotes->viewMode() != QListView::IconMode) {
+    return false;
+  }
+  const int width = qMax(
+      80, ui.remotes->viewport()->width() - 2 * ui.remotes->spacing() - 4);
+  const int height = ui.remotes->fontMetrics().height() + 12;
+  bool changed = false;
+  for (int i = 0; i < ui.remotes->count(); ++i) {
+    QListWidgetItem *item = ui.remotes->item(i);
+    if (item->data(kGroupHeadingRole).isValid() &&
+        item->sizeHint() != QSize(width, height)) {
+      item->setSizeHint(QSize(width, height));
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 bool MainWindow::shouldHideCryptBackends() {
@@ -4017,6 +4256,19 @@ void MainWindow::updateJobsStretch() {
 }
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+  if (obj == ui.remotes->viewport()) {
+    if (event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+      const QListWidgetItem *item = ui.remotes->itemAt(
+          static_cast<QMouseEvent *>(event)->position().toPoint());
+      if (item && item->data(kGroupHeadingRole).isValid()) {
+        toggleRemoteGroup(item->data(kGroupHeadingRole).toString());
+        return true;
+      }
+    } else if (event->type() == QEvent::Resize && sizeRemoteGroupHeadings()) {
+      QTimer::singleShot(0, ui.remotes, &QListView::doItemsLayout);
+    }
+  }
   if ((event->type() == QEvent::ShowToParent ||
        event->type() == QEvent::HideToParent) &&
       ((obj->objectName() == QLatin1String("output") &&
@@ -5318,13 +5570,32 @@ void MainWindow::noteJobStarted() {
     mLastJobFailed = false;
   }
   ++mJobCount;
+  ++mActiveTransfers;
+  updateSleepInhibitor();
   updateJobIndicators();
+}
+
+void MainWindow::updateSleepInhibitor() {
+  if (!mSleepInhibitor) {
+    mSleepInhibitor = new SleepInhibitor(this);
+  }
+  mSleepInhibitor->setHeld(
+      mActiveTransfers > 0 &&
+      GetSettings()->value("Settings/keepAwake", true).toBool());
+}
+
+bool MainWindow::isKeepingAwake() const {
+  return mSleepInhibitor && mSleepInhibitor->isHeld();
 }
 
 void MainWindow::noteJobFinished(bool success) {
   if (mJobCount > 0) {
     --mJobCount;
   }
+  if (mActiveTransfers > 0) {
+    --mActiveTransfers;
+  }
+  updateSleepInhibitor();
   if (mRunningTransfers > 0) {
     --mRunningTransfers;
   }
@@ -6392,20 +6663,25 @@ void MainWindow::startMount(const QString &remote, const QString &folder,
       [this, remote, folder, keepMounted, restartAttempt, mountOptions,
        macMountFacts](bool supported) mutable {
         macMountFacts.nfsMountSupported = supported;
-        const MountBackendPlan macMountPlan =
-            PlanMacMountBackend(macMountFacts);
-        auto settings = GetSettings();
-        if (!macMountPlan.warningText.isEmpty() &&
-            settings->value(macMountPlan.warningKey).toString() !=
-                macMountPlan.warningVersion) {
-          settings->setValue(macMountPlan.warningKey,
-                             macMountPlan.warningVersion);
-          QMessageBox::warning(this, macMountPlan.warningTitle,
-                               macMountPlan.warningText);
-        }
-        launchMount(remote, folder, keepMounted, restartAttempt, mountOptions,
-                    macMountPlan.command,
-                    macMountPlan.argsBeforeRemote);
+        DetectFuseTFsKitEnabledAsync(
+            this, [this, remote, folder, keepMounted, restartAttempt,
+                   mountOptions, macMountFacts](bool fsKitEnabled) mutable {
+              macMountFacts.fuseTFsKitEnabled = fsKitEnabled;
+              const MountBackendPlan macMountPlan =
+                  PlanMacMountBackend(macMountFacts);
+              auto settings = GetSettings();
+              if (!macMountPlan.warningText.isEmpty() &&
+                  settings->value(macMountPlan.warningKey).toString() !=
+                      macMountPlan.warningVersion) {
+                settings->setValue(macMountPlan.warningKey,
+                                   macMountPlan.warningVersion);
+                QMessageBox::warning(this, macMountPlan.warningTitle,
+                                     macMountPlan.warningText);
+              }
+              launchMount(remote, folder, keepMounted, restartAttempt,
+                          mountOptions, macMountPlan.command,
+                          macMountPlan.argsBeforeRemote, macMountPlan.note);
+            });
       });
   return;
 #endif
@@ -6418,7 +6694,8 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
                              bool keepMounted, int restartAttempt,
                              const QStringList &mountOptions,
                              const QString &mountCommand,
-                             const QStringList &mountBackendArgs) {
+                             const QStringList &mountBackendArgs,
+                             const QString &backendNote) {
   auto *mount = new QProcess(this);
   mount->setProcessChannelMode(QProcess::MergedChannels);
 
@@ -6437,6 +6714,9 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
   auto widget =
       new MountWidget(mount, remote, folder, rcAddr, rcUser, rcPass,
                       keepMounted);
+  if (!backendNote.isEmpty()) {
+    widget->addNote(backendNote);
+  }
 
   auto line = new QFrame();
   line->setFrameShape(QFrame::HLine);
@@ -6452,7 +6732,19 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
   });
 
   QObject::connect(widget, &MountWidget::stopped, this,
-                   [=](bool requestedUnmount, bool) {
+                   [=](bool requestedUnmount, bool cleanExit) {
+                     // An auto-mount failing at login, with the app in the
+                     // tray, would otherwise fail where nobody sees it.
+                     if (!requestedUnmount && !cleanExit && !isVisible() &&
+                         mSystemTray.isVisible() && restartAttempt == 0) {
+                       const QString why = widget->lastOutputLine();
+                       mSystemTray.showMessage(
+                           "Mount failed",
+                           why.isEmpty()
+                               ? QString("%1 didn't mount.").arg(remote)
+                               : QString("%1 didn't mount: %2").arg(remote, why),
+                           QSystemTrayIcon::Warning);
+                     }
                      if (widget->remountRequested()) {
                        QPointer<MountWidget> widgetGuard(widget);
                        QTimer::singleShot(0, this, [=]() {

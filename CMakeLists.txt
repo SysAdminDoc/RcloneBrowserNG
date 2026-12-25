@@ -131,6 +131,22 @@ if(BUILD_TESTING)
   target_link_libraries(shell_quote_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME shell_quote_test COMMAND shell_quote_test)
 
+  add_executable(sleep_inhibitor_test
+    tests/sleep_inhibitor_test.cpp
+    src/sleep_inhibitor.cpp
+  )
+  target_include_directories(sleep_inhibitor_test PRIVATE src)
+  target_link_libraries(sleep_inhibitor_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME sleep_inhibitor_test COMMAND sleep_inhibitor_test)
+
+  add_executable(login_item_test
+    tests/login_item_test.cpp
+    src/login_item.cpp
+  )
+  target_include_directories(login_item_test PRIVATE src)
+  target_link_libraries(login_item_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
+  add_test(NAME login_item_test COMMAND login_item_test)
+
   add_executable(instance_message_test tests/instance_message_test.cpp)
   target_include_directories(instance_message_test PRIVATE src)
   target_link_libraries(instance_message_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
@@ -578,6 +594,10 @@ if(BUILD_TESTING)
     src/utils.cpp
   )
   target_include_directories(rc_auth_regression_test PRIVATE src)
+  # It reads the sources, so it gets their path rather than guessing from
+  # wherever ctest runs it.
+  target_compile_definitions(rc_auth_regression_test PRIVATE
+    RB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(rc_auth_regression_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
     target_link_libraries(rc_auth_regression_test advapi32)
@@ -605,6 +625,7 @@ if(BUILD_TESTING)
   add_executable(preferences_layout_test
     tests/preferences_layout_test.cpp
     src/preferences_dialog.cpp
+    src/login_item.cpp
     src/app_log.cpp
     src/filter_pattern.cpp
     src/rclone_capabilities.cpp
@@ -675,6 +696,8 @@ if(BUILD_TESTING)
     src/shell_quote.cpp
     src/stream_widget.cpp
     src/queue_finished_action.cpp
+    src/sleep_inhibitor.cpp
+    src/login_item.cpp
     src/preferences_dialog.cpp
     src/icon_cache.cpp
     src/job_history.cpp

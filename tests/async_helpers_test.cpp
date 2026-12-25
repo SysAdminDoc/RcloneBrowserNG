@@ -1,4 +1,5 @@
 #include "rclone_rc_engine.h"
+#include "test_app_data.h"
 #include "schedule_manager.h"
 #include "utils.h"
 
@@ -23,12 +24,15 @@ private:
   QString mSleepyStub;
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     QVERIFY(mDir.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, mDir.path());
     QCoreApplication::setOrganizationName("rclone-browser-async-test");
     QCoreApplication::setApplicationName("rclone-browser-async-test");
+    TestAppData::Isolate();
 
     mSleepyStub = QString::fromLocal8Bit(SLEEPY_STUB_PATH);
     QVERIFY2(QFile::exists(mSleepyStub), qPrintable(mSleepyStub));
@@ -59,6 +63,7 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(resolved, 45000);
     QCOMPARE(reportedError, QString("the sleepy stub is up"));
   }
+
 
   void rcEngineCoalescesConcurrentStarts() {
     // Two transfers started together must not race two daemons onto two

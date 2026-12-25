@@ -18,6 +18,10 @@ public:
 
   bool keepMounted() const;
   bool remountRequested() const;
+  // The last line rclone printed, which names the problem when a mount fails.
+  QString lastOutputLine() const;
+  // A line under the card's output, such as how to turn on a better backend.
+  void addNote(const QString &text);
   void setRemountScheduled(int delayMs, int attempt);
 
 public slots:

@@ -1,4 +1,5 @@
 #include "adaptive_bandwidth.h"
+#include "test_app_data.h"
 #include "adaptive_bandwidth_driver.h"
 #include "rclone_rc_engine.h"
 #include "test_rclone.h"
@@ -48,6 +49,8 @@ private:
   }
 
 private slots:
+  void cleanupTestCase() { TestAppData::Remove(); }
+
   void initTestCase() {
     // The driver logs what it does. Keep that out of the real profile.
     QStandardPaths::setTestModeEnabled(true);

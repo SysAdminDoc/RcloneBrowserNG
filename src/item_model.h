@@ -68,6 +68,12 @@ public:
   void setSharedDate(bool sharedDate);
   // The Drive flags a listing of this tab passes on the command line.
   QStringList driveListingFlags() const;
+  // Paths in this remote dragged from this tab, empty for anything else.
+  QStringList ownDraggedPaths(const QMimeData *data) const;
+  // The names in a folder once it has been listed. False before that.
+  bool childNamesIfListed(const QModelIndex &folder, QStringList *names) const;
+  // The row already in the tree for a path, invalid when none is.
+  QModelIndex indexOfLoadedPath(const QString &path) const;
   bool isTopLevel(const QModelIndex &index) const;
   bool isFolder(const QModelIndex &index) const;
   bool hasDuplicateSiblingName(const QModelIndex &index) const;
@@ -102,6 +108,9 @@ signals:
   void drop(const QDir &path, const QModelIndex &parent);
   // Files and folders dropped together from one local folder.
   void dropMany(const QStringList &paths, const QModelIndex &parent);
+  // Rows of this tab dropped on one of its folders: their paths in the
+  // remote and the folder they were dropped on.
+  void moveRequested(const QStringList &paths, const QModelIndex &target);
   void loadFailed(const QString &path, const QString &error);
   // A folder's listing finished and its rows are in. `error` is empty when
   // the listing worked.

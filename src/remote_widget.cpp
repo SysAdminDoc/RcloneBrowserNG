@@ -132,7 +132,113 @@ QString formatFilePropertiesHtml(const QString &path,
 
   return lines.join("<br>");
 }
+} // namespace
 
+void CheckRemoteFingerprint(
+    QWidget *dialogParent, QObject *context, const QString &operation,
+    const QStringList &arguments, int timeoutMs,
+    std::function<void(const QString &fingerprint, const QString &error)>
+        done) {
+  // Every connection below uses the process as its context, and the process
+  // belongs to context, so nothing fires after context is destroyed.
+  auto *process = new QProcess(context);
+  UseRclonePassword(process);
+  process->setProgram(GetRclone());
+  process->setArguments(arguments);
+  process->setProcessChannelMode(QProcess::SeparateChannels);
+
+  auto *progress =
+      new QProgressDialog(operation, "Cancel", 0, 0, dialogParent);
+  progress->setWindowTitle("Open/Edit");
+  progress->setWindowModality(Qt::WindowModal);
+  progress->setMinimumDuration(500);
+  progress->setAutoClose(false);
+  progress->setAutoReset(false);
+  UiPolish::SetWindowDefaults(progress, QSize(420, 120));
+  QPointer<QProgressDialog> safeProgress(progress);
+  QObject::connect(process, &QObject::destroyed, progress,
+                   &QObject::deleteLater);
+
+  auto *timeout = new QTimer(process);
+  timeout->setSingleShot(true);
+
+  struct State {
+    bool completed = false;
+    QString abortError;
+  };
+  auto state = std::make_shared<State>();
+
+  auto finish = [=](const QString &fingerprint, const QString &error) {
+    if (state->completed) {
+      return;
+    }
+    // Set first: closing a QProgressDialog emits canceled.
+    state->completed = true;
+    timeout->stop();
+    if (safeProgress) {
+      safeProgress->close();
+      safeProgress->deleteLater();
+    }
+    process->deleteLater();
+    done(fingerprint, error);
+  };
+
+  auto abortProcess = [=](const QString &message) {
+    if (state->completed || !state->abortError.isEmpty()) {
+      return;
+    }
+    state->abortError = message;
+    if (safeProgress) {
+      safeProgress->setLabelText(message);
+    }
+    if (process->state() == QProcess::NotRunning) {
+      finish(QString(), message);
+      return;
+    }
+    process->kill();
+  };
+
+  QObject::connect(timeout, &QTimer::timeout, process, [=]() {
+    abortProcess("Timed out while checking the remote file version.");
+  });
+  QObject::connect(progress, &QProgressDialog::canceled, process,
+                   [=]() { abortProcess("Remote version check cancelled."); });
+  QObject::connect(process, &QProcess::errorOccurred, process,
+                   [=](QProcess::ProcessError processError) {
+                     if (processError == QProcess::FailedToStart) {
+                       finish(QString(), state->abortError.isEmpty()
+                                             ? QString("Failed to start rclone.")
+                                             : state->abortError);
+                     }
+                   });
+  QObject::connect(
+      process,
+      static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
+          &QProcess::finished),
+      process, [=](int code, QProcess::ExitStatus status) {
+        const QByteArray stderrData = process->readAllStandardError();
+        if (!state->abortError.isEmpty()) {
+          finish(QString(), state->abortError);
+        } else if (status != QProcess::NormalExit || code != 0) {
+          QString error = QString::fromUtf8(stderrData).trimmed();
+          if (error.isEmpty()) {
+            error = "Could not read the remote file version.";
+          }
+          finish(QString(), error);
+        } else {
+          finish(fingerprintFromLsjson(process->readAllStandardOutput()),
+                 QString());
+        }
+      });
+
+  process->start(QIODevice::ReadOnly);
+  if (!state->completed) {
+    timeout->start(timeoutMs);
+    progress->open();
+  }
+}
+
+namespace {
 void showPlainPreviewWarning(QWidget *parent, const QString &message) {
   QMessageBox box(parent);
   box.setIcon(QMessageBox::Warning);
@@ -190,14 +296,20 @@ public:
       return false;
     }
 
-    mRemoteFingerprint =
-        remoteFingerprint("Checking downloaded file version...");
-    mWatcher.addPath(mLocalFile);
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(mLocalFile))) {
-      QMessageBox::warning(mDialogParent, "Open/Edit",
-                           "Could not open the downloaded file.");
-      return false;
-    }
+    mChecking = true;
+    CheckRemoteFingerprint(
+        mDialogParent, this, "Checking downloaded file version...",
+        lsjsonArguments(), kFingerprintTimeoutMs,
+        [this](const QString &fingerprint, const QString &) {
+          mChecking = false;
+          mRemoteFingerprint = fingerprint;
+          mWatcher.addPath(mLocalFile);
+          if (!QDesktopServices::openUrl(QUrl::fromLocalFile(mLocalFile))) {
+            QMessageBox::warning(mDialogParent, "Open/Edit",
+                                 "Could not open the downloaded file.");
+            deleteLater();
+          }
+        });
     return true;
   }
 
@@ -210,99 +322,14 @@ private:
   QString mRemoteFingerprint;
   QStringList mDriveSharedArgs;
   QWidget *mDialogParent = nullptr;
+  // A version check is on screen. A save that lands meanwhile waits for
+  // the next tick of the upload timer.
+  bool mChecking = false;
+  static constexpr int kFingerprintTimeoutMs = 30000;
 
-  QString remoteFingerprint(const QString &operation) const {
-    QProcess process;
-    UseRclonePassword(&process);
-    process.setProgram(GetRclone());
-    process.setArguments(QStringList()
-                         << "lsjson" << GetRcloneConf() << mDriveSharedArgs
-                         << GetDefaultRcloneOptionsList() << mRemoteFile);
-    process.setProcessChannelMode(QProcess::SeparateChannels);
-
-    QProgressDialog progress(operation, "Cancel", 0, 0, mDialogParent);
-    progress.setWindowTitle("Open/Edit");
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(500);
-    progress.setAutoClose(false);
-    progress.setAutoReset(false);
-    UiPolish::SetWindowDefaults(&progress, QSize(420, 120));
-
-    QEventLoop loop;
-    QTimer timeout;
-    timeout.setSingleShot(true);
-
-    bool completed = false;
-    QString pendingAbortError;
-    QString error;
-    QByteArray stdoutData;
-
-    auto finish = [&]() {
-      if (completed) {
-        return;
-      }
-      completed = true;
-      timeout.stop();
-      progress.close();
-      loop.quit();
-    };
-
-    auto abortProcess = [&](const QString &message) {
-      if (!pendingAbortError.isEmpty() || completed) {
-        return;
-      }
-      pendingAbortError = message;
-      progress.setLabelText(message);
-      if (process.state() == QProcess::NotRunning) {
-        finish();
-        return;
-      }
-      process.kill();
-    };
-
-    QObject::connect(&timeout, &QTimer::timeout, &progress, [&]() {
-      abortProcess("Timed out while checking the remote file version.");
-    });
-    QObject::connect(&progress, &QProgressDialog::canceled, &progress, [&]() {
-      abortProcess("Remote version check cancelled.");
-    });
-    QObject::connect(&process, &QProcess::errorOccurred, &progress,
-                     [&](QProcess::ProcessError processError) {
-                       if (processError == QProcess::FailedToStart) {
-                         error = "Failed to start rclone.";
-                         finish();
-                       }
-                     });
-    QObject::connect(
-        &process,
-        static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
-            &QProcess::finished),
-        &progress, [&](int code, QProcess::ExitStatus status) {
-          const QByteArray stderrData = process.readAllStandardError();
-          if (!pendingAbortError.isEmpty()) {
-            error = pendingAbortError;
-          } else if (status != QProcess::NormalExit || code != 0) {
-            error = QString::fromUtf8(stderrData).trimmed();
-            if (error.isEmpty()) {
-              error = "Could not read the remote file version.";
-            }
-          } else {
-            stdoutData = process.readAllStandardOutput();
-          }
-          finish();
-        });
-
-    process.start(QIODevice::ReadOnly);
-    timeout.start(30000);
-    progress.open();
-    if (!completed) {
-      loop.exec();
-    }
-
-    if (!error.isEmpty()) {
-      return QString();
-    }
-    return fingerprintFromLsjson(stdoutData);
+  QStringList lsjsonArguments() const {
+    return QStringList() << "lsjson" << GetRcloneConf() << mDriveSharedArgs
+                         << GetDefaultRcloneOptionsList() << mRemoteFile;
   }
 
   void uploadNow() {
@@ -313,8 +340,28 @@ private:
       mWatcher.addPath(mLocalFile);
     }
 
-    const QString currentFingerprint =
-        remoteFingerprint("Checking remote file version...");
+    if (mChecking) {
+      mUploadTimer.start();
+      return;
+    }
+    mChecking = true;
+    CheckRemoteFingerprint(mDialogParent, this,
+                           "Checking remote file version...",
+                           lsjsonArguments(), kFingerprintTimeoutMs,
+                           [this](const QString &fingerprint, const QString &) {
+                             mChecking = false;
+                             uploadChecked(fingerprint);
+                           });
+  }
+
+  void uploadChecked(const QString &currentFingerprint) {
+    if (!QFileInfo::exists(mLocalFile)) {
+      return;
+    }
+    // The question and the upload window below run their own event loops,
+    // where the upload timer can fire again.
+    mChecking = true;
+    auto release = qScopeGuard([this]() { mChecking = false; });
     if (!mRemoteFingerprint.isEmpty() && !currentFingerprint.isEmpty() &&
         currentFingerprint != mRemoteFingerprint) {
       QMessageBox box(mDialogParent);
@@ -349,8 +396,14 @@ private:
     if (progress.exec() == QDialog::Accepted &&
         process.exitStatus() == QProcess::NormalExit &&
         process.exitCode() == 0) {
-      mRemoteFingerprint =
-          remoteFingerprint("Refreshing remote file version...");
+      release.dismiss();
+      CheckRemoteFingerprint(
+          mDialogParent, this, "Refreshing remote file version...",
+          lsjsonArguments(), kFingerprintTimeoutMs,
+          [this](const QString &fingerprint, const QString &) {
+            mChecking = false;
+            mRemoteFingerprint = fingerprint;
+          });
     }
   }
 };
@@ -371,7 +424,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
   UiPolish::SetPathField(ui.path, "Current remote path");
   ui.path->setPlaceholderText("Select a folder or file");
   mBackButton = new QToolButton(this);
-  mBackButton->setIcon(qApp->style()->standardIcon(QStyle::SP_ArrowBack));
+  mBackButton->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Back));
   mBackButton->setToolTip("Go back");
   mBackButton->setAccessibleName("Navigate back");
   mBackButton->setAutoRaise(true);
@@ -381,7 +434,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
 
   mForwardButton = new QToolButton(this);
   mForwardButton->setIcon(
-      qApp->style()->standardIcon(QStyle::SP_ArrowForward));
+      UiPolish::ActionIcon(UiPolish::ActionGlyph::Forward));
   mForwardButton->setToolTip("Go forward");
   mForwardButton->setAccessibleName("Navigate forward");
   mForwardButton->setAutoRaise(true);
@@ -449,7 +502,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
   }
   {
     auto *trashButton = ui.buttonTrash;
-    trashButton->setIcon(QApplication::style()->standardIcon(QStyle::SP_TrashIcon));
+    trashButton->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Delete));
     if (isGoogle) {
       trashButton->setToolTip("List trashed files in this Google Drive remote.");
       trashButton->setAccessibleName("Browse Google Drive trash");
@@ -584,20 +637,19 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
     mTrashButton = trashButton;
   }
 
-  QStyle *style = QApplication::style();
-  ui.refresh->setIcon(style->standardIcon(QStyle::SP_BrowserReload));
-  ui.mkdir->setIcon(style->standardIcon(QStyle::SP_FileDialogNewFolder));
+  ui.refresh->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Refresh));
+  ui.mkdir->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::NewFolder));
   ui.rename->setIcon(UiPolish::FileIcon());
-  ui.move->setIcon(style->standardIcon(QStyle::SP_DirOpenIcon));
-  ui.purge->setIcon(style->standardIcon(QStyle::SP_TrashIcon));
-  ui.mount->setIcon(style->standardIcon(QStyle::SP_DriveNetIcon));
-  ui.stream->setIcon(style->standardIcon(QStyle::SP_MediaPlay));
-  ui.upload->setIcon(style->standardIcon(QStyle::SP_ArrowUp));
-  ui.download->setIcon(style->standardIcon(QStyle::SP_ArrowDown));
-  ui.getSize->setIcon(style->standardIcon(QStyle::SP_FileDialogInfoView));
-  ui.getTree->setIcon(style->standardIcon(QStyle::SP_FileDialogListView));
-  ui.export_->setIcon(style->standardIcon(QStyle::SP_FileDialogDetailedView));
-  ui.link->setIcon(style->standardIcon(QStyle::SP_FileLinkIcon));
+  ui.move->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Move));
+  ui.purge->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Delete));
+  ui.mount->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Mount));
+  ui.stream->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Stream));
+  ui.upload->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Upload));
+  ui.download->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Download));
+  ui.getSize->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Size));
+  ui.getTree->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Tree));
+  ui.export_->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Export));
+  ui.link->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Link));
 
   ui.buttonRefresh->setDefaultAction(ui.refresh);
   ui.buttonMkdir->setDefaultAction(ui.mkdir);
@@ -695,7 +747,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
   pathToolsLayout->setContentsMargins(0, 0, 0, 0);
   pathToolsLayout->setSpacing(4);
   auto *filterFilesButton = new QToolButton(pathTools);
-  filterFilesButton->setIcon(style->standardIcon(QStyle::SP_FileDialogContentsView));
+  filterFilesButton->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Filter));
   filterFilesButton->setText("Filter");
   filterFilesButton->setCheckable(true);
   filterFilesButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -703,7 +755,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
       filterFilesButton, "Show file filter",
       "Show or hide the filter field for the current folder.");
   auto *editPathButton = new QToolButton(pathTools);
-  editPathButton->setIcon(style->standardIcon(QStyle::SP_DirLinkIcon));
+  editPathButton->setIcon(UiPolish::ActionIcon(UiPolish::ActionGlyph::Path));
   editPathButton->setText("Path");
   editPathButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   UiPolish::SetCompactToolButton(
@@ -1814,6 +1866,8 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                      uploadDropped(model->path(parent).path(), QString(),
                                    paths);
                    });
+  QObject::connect(model, &ItemModel::moveRequested, this,
+                   &RemoteWidget::moveWithin);
 
   ui.tree->setContextMenuPolicy(Qt::CustomContextMenu);
   QObject::connect(
@@ -1903,11 +1957,18 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
         }
 
         if (remoteDaemon) {
+          // rclone 1.76.0 and later send a small file over the API.
+          const bool daemonPreviews = RemoteDaemon::SupportsGetFile(
+              GetSettings()->value("Settings/remoteDaemonVersion").toString());
+          if (previewAction && daemonPreviews) {
+            previewAction->setToolTip(
+                "Preview this file inline (images and text up to 2 MB).");
+          }
           for (QAction *action :
                {editAction, previewAction, propsAction, versionsAction,
                 compareAction, dedupeAction, archiveAction, speedAction,
                 copyUrlAction, serveAction}) {
-            if (action) {
+            if (action && !(action == previewAction && daemonPreviews)) {
               action->setEnabled(false);
               action->setToolTip(RemoteDaemon::LocalOnlyReason());
             }
@@ -2158,6 +2219,105 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
           }
           QString tempFile = QDir(tempDir->path()).filePath(safeName);
 
+          // Shows the downloaded copy. tempDir lives as long as this does.
+          const auto showPreviewDialog = [this, tempDir, name, isText,
+                                          isImage](const QString &shown) {
+            QFileInfo fi(shown);
+            if (fi.size() == 0) {
+              QMessageBox::information(this, "Preview",
+                                       "File is empty (0 bytes).");
+              return;
+            }
+
+            QDialog dlg(this);
+            dlg.setWindowTitle(QString("Preview: %1").arg(name));
+            dlg.resize(800, 600);
+            UiPolish::SetWindowDefaults(&dlg, QSize(600, 400));
+            auto *layout = new QVBoxLayout(&dlg);
+
+            if (isImage) {
+              auto *label = new QLabel(&dlg);
+              QPixmap pix(shown);
+              if (!pix.isNull()) {
+                label->setPixmap(
+                    pix.scaled(780, 560, Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation));
+              } else {
+                label->setText("Could not load image.");
+              }
+              label->setAlignment(Qt::AlignCenter);
+              layout->addWidget(label);
+            } else if (isText) {
+              auto *text = new QPlainTextEdit(&dlg);
+              text->setReadOnly(true);
+              QFile f(shown);
+              if (f.open(QIODevice::ReadOnly)) {
+                text->setPlainText(
+                    QString::fromUtf8(f.read(qint64{2} * 1024 * 1024)));
+              }
+              UiPolish::SetOutputView(text, "File preview");
+              layout->addWidget(text);
+            } else {
+              auto *label = new QLabel(&dlg);
+              label->setText(
+                  QString("Media file downloaded to:\n%1\n\n"
+                          "Use your system media player to play.")
+                      .arg(shown));
+              label->setTextFormat(Qt::PlainText);
+              label->setTextInteractionFlags(
+                  Qt::TextSelectableByMouse);
+              layout->addWidget(label);
+              QDesktopServices::openUrl(
+                  QUrl::fromLocalFile(shown));
+            }
+
+            auto *close = new QPushButton("Close", &dlg);
+            QObject::connect(close, &QPushButton::clicked, &dlg,
+                             &QDialog::accept);
+            layout->addWidget(close);
+            dlg.exec();
+          };
+
+          // A remote rclone sends the file in its answer (rclone 1.76.0).
+          if (remoteDaemon) {
+            if (size > static_cast<quint64>(RemoteDaemon::kGetFileMaxBytes)) {
+              QMessageBox::information(
+                  this, "Preview",
+                  QString("%1 is over the 2 MB a remote rclone sends for "
+                          "preview.")
+                      .arg(GetNiceSize(size)));
+              return;
+            }
+            showPathMessage("Loading preview...");
+            const RemoteDaemon::Request request =
+                RemoteDaemon::GetFile(remote, path);
+            RemoteDaemon::Call(
+                request.endpoint, request.payload, this,
+                [this, tempFile, showPreviewDialog](const QJsonObject &answer,
+                                                    const QString &error) {
+                  showPathMessage(QString());
+                  QByteArray bytes;
+                  if (!error.isEmpty() ||
+                      !RemoteDaemon::DecodeGetFile(answer, &bytes)) {
+                    showPlainPreviewWarning(
+                        this, "Could not download file:\n" +
+                                  (error.isEmpty() ? QString("no file in the answer")
+                                                   : error.left(500)));
+                    return;
+                  }
+                  QFile file(tempFile);
+                  if (!file.open(QIODevice::WriteOnly) ||
+                      file.write(bytes) != bytes.size()) {
+                    showPlainPreviewWarning(this, "Could not save the preview.");
+                    return;
+                  }
+                  file.close();
+                  showPreviewDialog(tempFile);
+                },
+                60000);
+            return;
+          }
+
           auto *proc = new QProcess(this);
           UseRclonePassword(proc);
           proc->setProgram(GetRclone());
@@ -2214,7 +2374,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
               proc,
               static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
                   &QProcess::finished),
-              this, [this, proc, tempDir, tempFile, name, isText, isImage,
+              this, [this, proc, tempFile, showPreviewDialog,
                      safeProgress, completed, cancelled, timedOut](
                         int code, QProcess::ExitStatus) {
                 if (*completed) {
@@ -2241,60 +2401,7 @@ RemoteWidget::RemoteWidget(IconCache *iconCache, const QString &remote,
                   return;
                 }
 
-                QFileInfo fi(tempFile);
-                if (fi.size() == 0) {
-                  QMessageBox::information(this, "Preview",
-                                           "File is empty (0 bytes).");
-                  return;
-                }
-
-                QDialog dlg(this);
-                dlg.setWindowTitle(QString("Preview: %1").arg(name));
-                dlg.resize(800, 600);
-                UiPolish::SetWindowDefaults(&dlg, QSize(600, 400));
-                auto *layout = new QVBoxLayout(&dlg);
-
-                if (isImage) {
-                  auto *label = new QLabel(&dlg);
-                  QPixmap pix(tempFile);
-                  if (!pix.isNull()) {
-                    label->setPixmap(
-                        pix.scaled(780, 560, Qt::KeepAspectRatio,
-                                   Qt::SmoothTransformation));
-                  } else {
-                    label->setText("Could not load image.");
-                  }
-                  label->setAlignment(Qt::AlignCenter);
-                  layout->addWidget(label);
-                } else if (isText) {
-                  auto *text = new QPlainTextEdit(&dlg);
-                  text->setReadOnly(true);
-                  QFile f(tempFile);
-                  if (f.open(QIODevice::ReadOnly)) {
-                    text->setPlainText(
-                        QString::fromUtf8(f.read(qint64{2} * 1024 * 1024)));
-                  }
-                  UiPolish::SetOutputView(text, "File preview");
-                  layout->addWidget(text);
-                } else {
-                  auto *label = new QLabel(&dlg);
-                  label->setText(
-                      QString("Media file downloaded to:\n%1\n\n"
-                              "Use your system media player to play.")
-                          .arg(tempFile));
-                  label->setTextFormat(Qt::PlainText);
-                  label->setTextInteractionFlags(
-                      Qt::TextSelectableByMouse);
-                  layout->addWidget(label);
-                  QDesktopServices::openUrl(
-                      QUrl::fromLocalFile(tempFile));
-                }
-
-                auto *close = new QPushButton("Close", &dlg);
-                QObject::connect(close, &QPushButton::clicked, &dlg,
-                                 &QDialog::accept);
-                layout->addWidget(close);
-                dlg.exec();
+                showPreviewDialog(tempFile);
               });
           QTimer::singleShot(60000, proc, [proc, timedOut]() {
             if (proc->state() != QProcess::NotRunning) {
@@ -2893,6 +3000,213 @@ void RemoteWidget::continueWalk() {
     mWalkAt = QPersistentModelIndex(next);
     mWalkRest.removeFirst();
   }
+}
+
+void RemoteWidget::moveWithin(const QStringList &paths,
+                              const QModelIndex &target) {
+  if (!mModel || !target.isValid()) {
+    return;
+  }
+  const Item *targetItem = mModel->get(target);
+  const QString dest = targetItem->path.path();
+  QStringList taken;
+  const bool listed = mModel->childNamesIfListed(target, &taken);
+
+  QVector<MoveStep> steps;
+  for (const QString &path : paths) {
+    const QModelIndex index = mModel->indexOfLoadedPath(path);
+    if (!index.isValid()) {
+      continue;
+    }
+    for (QModelIndex at = target; at.isValid(); at = at.parent()) {
+      if (at == index) {
+        showMoveNotice(
+            QString("Can't move %1 into itself.").arg(displayPath(path)),
+            false);
+        return;
+      }
+    }
+    if (index.parent() == target) {
+      continue;
+    }
+    const Item *item = mModel->get(index);
+    if (!listed) {
+      // Its contents decide whether a name is taken, so list it first.
+      ui.tree->expand(target);
+      mModel->rowCount(target);
+      showMoveNotice(QString("Checking what's in %1 first. Drop again once "
+                             "it's listed.")
+                         .arg(displayPath(dest)),
+                     false);
+      return;
+    }
+    if (taken.contains(item->name)) {
+      showMoveNotice(QString("%1 already has something named \"%2\".")
+                         .arg(displayPath(dest), item->name),
+                     false);
+      return;
+    }
+    MoveStep step;
+    step.from = path;
+    step.fromFolder = mModel->path(index.parent()).path();
+    step.toFolder = dest;
+    step.name = item->name;
+    step.to = mIsLocal ? QDir(dest).filePath(item->name)
+                       : JoinRemotePath(dest, item->name);
+    step.folder = item->isFolder;
+    steps << step;
+  }
+  if (steps.isEmpty()) {
+    return;
+  }
+
+  runMoves(steps, 0, [this, steps, dest](int done) {
+    QStringList folders{dest};
+    for (int i = 0; i < done; ++i) {
+      if (!folders.contains(steps.at(i).fromFolder)) {
+        folders << steps.at(i).fromFolder;
+      }
+    }
+    refreshFolders(folders);
+    mLastMove = steps.mid(0, done);
+    if (done > 0) {
+      showMoveNotice(done == 1 ? QString("Moved %1 to %2.")
+                                     .arg(steps.first().name,
+                                          displayPath(dest))
+                               : QString("Moved %1 items to %2.")
+                                     .arg(done)
+                                     .arg(displayPath(dest)),
+                     true);
+    }
+  });
+}
+
+void RemoteWidget::undoLastMove() {
+  const QVector<MoveStep> last = mLastMove;
+  mLastMove.clear();
+  if (mMoveNotice) {
+    mMoveNotice->hide();
+  }
+  if (last.isEmpty()) {
+    return;
+  }
+  QVector<MoveStep> back;
+  for (auto it = last.crbegin(); it != last.crend(); ++it) {
+    QStringList taken;
+    const QModelIndex folder = mModel->indexOfLoadedPath(it->fromFolder);
+    if (folder.isValid() && mModel->childNamesIfListed(folder, &taken) &&
+        taken.contains(it->name)) {
+      showMoveNotice(QString("Can't move \"%1\" back, %2 has something by "
+                             "that name now.")
+                         .arg(it->name, displayPath(it->fromFolder)),
+                     false);
+      return;
+    }
+    MoveStep step = *it;
+    std::swap(step.from, step.to);
+    std::swap(step.fromFolder, step.toFolder);
+    back << step;
+  }
+  runMoves(back, 0, [this, back](int done) {
+    QStringList folders;
+    for (int i = 0; i < done; ++i) {
+      for (const QString &folder : {back.at(i).fromFolder, back.at(i).toFolder}) {
+        if (!folders.contains(folder)) {
+          folders << folder;
+        }
+      }
+    }
+    refreshFolders(folders);
+    if (done > 0) {
+      showMoveNotice(done == 1 ? QString("Moved %1 back.").arg(back.first().name)
+                               : QString("Moved %1 items back.").arg(done),
+                     false);
+    }
+  });
+}
+
+void RemoteWidget::runMoves(const QVector<MoveStep> &steps, int at,
+                            const std::function<void(int)> &finished) {
+  if (RemoteDaemon::IsEnabled()) {
+    // One call at a time, each started when the one before it worked.
+    if (at == steps.size()) {
+      finished(at);
+      return;
+    }
+    const MoveStep &step = steps.at(at);
+    const RemoteDaemon::Request request =
+        RemoteDaemon::MoveTo(mRemote, step.from, step.to, step.folder);
+    RemoteDaemon::Call(
+        request.endpoint, request.payload, this,
+        [this, steps, at, finished](const QJsonObject &, const QString &error) {
+          if (!error.isEmpty()) {
+            QMessageBox::warning(this, "Move", error);
+            finished(at);
+            return;
+          }
+          runMoves(steps, at + 1, finished);
+        },
+        0);
+    return;
+  }
+
+  int done = at;
+  for (; done < steps.size(); ++done) {
+    const MoveStep &step = steps.at(done);
+    QProcess process;
+    UseRclonePassword(&process);
+    process.setProgram(GetRclone());
+    process.setArguments(QStringList()
+                         << "moveto" << GetRcloneConf() << getDriveSharedArgs()
+                         << GetDefaultRcloneOptionsList()
+                         << mRemote + ":" + step.from
+                         << mRemote + ":" + step.to);
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    ProgressDialog progress("Move", "Moving...", displayPath(step.from),
+                            &process, this);
+    if (progress.exec() != QDialog::Accepted) {
+      break;
+    }
+  }
+  finished(done);
+}
+
+void RemoteWidget::refreshFolders(const QStringList &folders) {
+  for (const QString &folder : folders) {
+    const QModelIndex index = mModel->indexOfLoadedPath(folder);
+    if (index.isValid()) {
+      mModel->refresh(index);
+    }
+  }
+}
+
+void RemoteWidget::showMoveNotice(const QString &text, bool canUndo) {
+  if (!mMoveNotice) {
+    mMoveNotice = new QWidget(this);
+    mMoveNotice->setObjectName("moveNotice");
+    auto *row = new QHBoxLayout(mMoveNotice);
+    row->setContentsMargins(10, 0, 10, 0);
+    mMoveNoticeText = new QLabel(mMoveNotice);
+    mMoveNoticeText->setObjectName("moveNoticeText");
+    mMoveNoticeText->setWordWrap(true);
+    auto *undo = new QPushButton("Undo", mMoveNotice);
+    undo->setObjectName("undoMove");
+    row->addWidget(mMoveNoticeText, 1);
+    row->addWidget(undo);
+    ui.verticalLayout->addWidget(mMoveNotice);
+    QObject::connect(undo, &QPushButton::clicked, this,
+                     &RemoteWidget::undoLastMove);
+    mMoveNoticeTimer = new QTimer(this);
+    mMoveNoticeTimer->setSingleShot(true);
+    QObject::connect(mMoveNoticeTimer, &QTimer::timeout, this, [this]() {
+      mMoveNotice->hide();
+      mLastMove.clear();
+    });
+  }
+  mMoveNoticeText->setText(text);
+  mMoveNotice->findChild<QPushButton *>("undoMove")->setVisible(canUndo);
+  mMoveNotice->show();
+  mMoveNoticeTimer->start(canUndo ? 20000 : 8000);
 }
 
 void RemoteWidget::stopWalk(const QString &problem) {

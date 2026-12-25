@@ -132,6 +132,70 @@ void RcloneCommandSupportedAsync(const QString &rclone, const QString &command,
                  QIODevice::ReadOnly);
 }
 
+bool FuseTFsKitEnabledIn(const QString &pluginkitOutput) {
+  // Each line is an election mark ("+" enabled, "-" disabled, a space for
+  // the default) and then the extension's bundle id and version.
+  const QStringList lines = pluginkitOutput.split('\n');
+  for (const QString &raw : lines) {
+    const QString line = raw.trimmed();
+    if (!line.startsWith('+')) {
+      continue;
+    }
+    const QString id = line.mid(1).trimmed().toLower();
+    if (id.contains("fuse-t") || id.contains("fuset")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void DetectFuseTFsKitEnabledAsync(QObject *context,
+                                  std::function<void(bool)> callback) {
+#if defined(Q_OS_MACOS)
+  auto *process = new QProcess(context);
+  auto done = std::make_shared<bool>(false);
+  auto complete = [process, done, callback](bool enabled) {
+    if (*done) {
+      return;
+    }
+    *done = true;
+    if (callback) {
+      callback(enabled);
+    }
+    process->deleteLater();
+  };
+  QObject::connect(
+      process,
+      static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(
+          &QProcess::finished),
+      process, [process, complete](int exitCode, QProcess::ExitStatus status) {
+        complete(status == QProcess::NormalExit && exitCode == 0 &&
+                 FuseTFsKitEnabledIn(
+                     QString::fromUtf8(process->readAllStandardOutput())));
+      });
+  QObject::connect(process, &QProcess::errorOccurred, process,
+                   [complete](QProcess::ProcessError error) {
+                     if (error == QProcess::FailedToStart) {
+                       complete(false);
+                     }
+                   });
+  QTimer::singleShot(5000, process, [process, complete]() {
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+      complete(false);
+    }
+  });
+  process->start("pluginkit",
+                 QStringList() << "-m" << "-p" << "com.apple.fskit.fsmodule",
+                 QIODevice::ReadOnly);
+#else
+  Q_UNUSED(context);
+  if (callback) {
+    callback(false);
+  }
+#endif
+}
+
 bool MountOptionsContainFuseBackend(const QStringList &options) {
   for (int i = 0; i < options.size(); ++i) {
     const QString option = options[i].trimmed();
@@ -162,8 +226,14 @@ MountBackendPlan PlanMacMountBackend(const MacMountBackendFacts &facts) {
     plan.backendName = "fuse-t mount";
     if (facts.macOsMajorVersion >= 26 &&
         !MountOptionsContainFuseBackend(facts.userMountOptions)) {
-      plan.argsBeforeRemote << "-o" << "backend=fskit";
-      plan.backendName = "fuse-t FSKit mount";
+      if (facts.fuseTFsKitEnabled) {
+        plan.argsBeforeRemote << "-o" << "backend=fskit";
+        plan.backendName = "fuse-t FSKit mount";
+      } else {
+        plan.note = "fuse-t can mount through FSKit on this Mac once its "
+                    "extension is on. Open fuse-t from Applications and "
+                    "follow its steps to turn it on.";
+      }
     }
     return plan;
   }

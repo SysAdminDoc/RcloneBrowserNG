@@ -97,6 +97,15 @@ Request Mkdir(const QString &remote, const QString &folder);
 Request MoveTo(const QString &remote, const QString &from, const QString &to,
                bool isFolder);
 
+// operations/getfile, added in rclone 1.76.0, returns a file's contents in
+// its answer, up to this many bytes.
+inline constexpr qint64 kGetFileMaxBytes = 2097152;
+// True for a core/version "version" of 1.76.0 or later.
+bool SupportsGetFile(const QString &daemonVersion);
+Request GetFile(const QString &remote, const QString &path);
+// The file a getfile answer carries. False when it holds none.
+bool DecodeGetFile(const QJsonObject &answer, QByteArray *bytes);
+
 // The remotes in a config/dump answer, sorted by name.
 QVector<RemoteListParser::Remote> RemotesFromDump(const QJsonObject &dump);
 
