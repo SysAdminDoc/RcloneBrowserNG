@@ -68,12 +68,14 @@ int WithNoTransferExit(int exitCode, qint64 transfers, const QStringList &args);
 
 // What cmd.Run makes of an error a sync/* job returned without counting it.
 // rclone counts an error in the stats where it happens, but the checks a
-// sync makes before it starts return theirs uncounted. cmd.Run counts the
-// returned error itself (fs.CountError) before it decides on a retry, and
-// the rc route never does, so the job card asks here when a failed job
-// counted nothing. Fatal for the ones rclone wraps in fserrors.FatalError,
-// Retry for a plain error, Unknown for the rest, such as a remote that
-// can't be opened, which the CLI fails before its retry loop starts.
+// sync makes before it starts return theirs uncounted, and so does its
+// delete step ("not deleting files as there were IO errors", "failed to
+// delete 2 files"). cmd.Run counts the returned error itself
+// (fs.CountError) before it decides on a retry, and the rc route never
+// does, so the job card asks here and counts it the same way. Fatal for
+// the ones rclone wraps in fserrors.FatalError, Retry for a plain error,
+// Unknown for the rest: an error the group counted already, or a remote
+// that can't be opened, which the CLI fails before its retry loop starts.
 enum class Uncounted { Unknown, Retry, Fatal };
 Uncounted ClassifyUncounted(const QString &error);
 
@@ -124,11 +126,12 @@ qint64 GoDurationMs(const QString &text);
 // time, and a text wrapped into another error (Swift's always is) keeps the
 // time left it had when it was made, long before the try ended. So with
 // `tryEnd`, the job's endTime in the same clock, the wait runs from there,
-// and `left` is that wait as Go writes it; without it, the time left in the
-// text is all there is. The longest wait any of `texts` holds, or a zero
-// wait when none of them has one still to come. A retry-after error that
-// isn't the last one counted and isn't the one the job returned can't be
-// seen here.
+// to the nanosecond, and `left` is that wait as Go's Duration.String writes
+// it ("2.5725768s"); without it, the time left in the text is all there is.
+// The longest wait any of `texts` holds, or a zero wait when none of them
+// has one still to come. waitMs rounds up, since time.Sleep waits out a
+// wait under a millisecond too. The job card passes every retry-after text
+// it saw in the try's stats, since core/stats only shows the latest error.
 struct RetryAfter {
   qint64 waitMs = 0;
   QString until;

@@ -412,17 +412,24 @@ void RcJobWidget::poll() {
                       // then takes the group's last error as the try's and
                       // retries or fails on it as on a returned one
                       // (cmd/cmd.go:256-259), so the run doesn't end at 0.
+                      // cmd.Run always has its stats. When this read
+                      // failed, the try's last live read stands in, since
+                      // its errors can only have grown since.
+                      const QJsonObject judged =
+                          haveStats ? finalStats : mLiveStats;
                       const bool countedError =
-                          success && exitCode == 0 && haveStats &&
+                          success && exitCode == 0 && !judged.isEmpty() &&
                           !mRetryEndpoint.isEmpty() &&
-                          finalStats.value("errors").toInt() > mErrorBase;
+                          judged.value("errors").toInt() > mErrorBase;
                       const QString tryError =
                           countedError
-                              ? finalStats.value("lastError").toString()
+                              ? judged.value("lastError").toString()
                               : (retryableStop ? returned : jobError);
                       if ((!success || retryableStop || countedError) &&
-                          retryAfterFailure(finalStats, haveStats, tryError,
-                                            retryableStop)) {
+                          retryAfterFailure(
+                              countedError ? judged : finalStats,
+                              haveStats || countedError, tryError,
+                              retryableStop, countedError)) {
                         return;
                       }
                       if (countedError) {
@@ -549,7 +556,17 @@ void RcJobWidget::applyStats(const QJsonObject &stats) {
       QString::number(mCarried.checks + mThisAttempt.checks));
   mFiles = mCarried.transfers + mThisAttempt.transfers;
   ui.transferred->setText(QString::number(mFiles));
-  noteDeleteCap(stats.value("lastError").toString());
+  const QString lastError = stats.value("lastError").toString();
+  noteDeleteCap(lastError);
+  mLiveStats = stats;
+  if (lastError.contains(QLatin1String("try again after ")) &&
+      !mRetryAfterSeen.contains(lastError)) {
+    mRetryAfterSeen << lastError;
+    // A try that keeps getting new ones only needs the latest few.
+    if (mRetryAfterSeen.size() > 32) {
+      mRetryAfterSeen.removeFirst();
+    }
+  }
   showElapsed();
 }
 
@@ -593,7 +610,7 @@ void RcJobWidget::setStartedJob(const RcloneRcEngine::StartedJob &job) {
 
 bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
                                     const QString &jobError,
-                                    bool uncountedStop) {
+                                    bool uncountedStop, bool returnedNothing) {
   // core/command's child rclone runs this loop itself, and a batch delete
   // has nothing to post again. bisync runs cmd.Run with Retry off
   // (cmd/bisync/cmd.go), which tries once and logs none of these lines.
@@ -609,8 +626,14 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
     // engine runs it on core/command, where the CLI's "paths must be
     // existing directories" exits 2 (measured on v1.76.0).
     if (mBisyncRan) {
+      // A bisync that returned nothing exits on the group's last error. With
+      // no retry flag up and nothing fatal, every error it counted was a
+      // no-retry one, that one included, which resolveExitCode gives 6.
+      const bool noRetry = returnedNothing && haveStats &&
+                           !stats.value("retryError").toBool() &&
+                           !stats.value("fatalError").toBool();
       mStopExit = RcJobResult::ExitCodeForError(
-          jobError, jobError == QLatin1String("bisync aborted"), false);
+          jobError, jobError == QLatin1String("bisync aborted"), noRetry);
     }
     return false;
   }
@@ -637,17 +660,20 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
     // error more and the last one (cmd/cmd.go:256).
     attemptErrors++;
     lastError = jobError;
-  } else if (haveStats && attemptErrors == 0) {
+  } else if (haveStats) {
     // cmd.Run counts the error the run returned when nothing counted it
-    // yet, as a sync's own checks before it starts return theirs.
+    // yet, as a sync's own checks before it starts return theirs, and its
+    // delete step returns one after the errors it counted (measured on
+    // v1.76.1: "Attempt 1/3 failed with 2 errors and: not deleting files as
+    // there were IO errors" after one file it couldn't hash).
     switch (RcJobResult::ClassifyUncounted(jobError)) {
     case RcJobResult::Uncounted::Retry:
-      attemptErrors = 1;
+      attemptErrors++;
       retryable = true;
       lastError = jobError;
       break;
     case RcJobResult::Uncounted::Fatal:
-      attemptErrors = 1;
+      attemptErrors++;
       fatal = true;
       lastError = jobError;
       break;
@@ -696,7 +722,8 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
   mRetryAfterMs = 0;
   if (mAttempt < mAttempts && !mCancelBeforeRetry) {
     const RcJobResult::RetryAfter wait = RcJobResult::RetryAfterWait(
-        QStringList{stats.value("lastError").toString(), lastError, jobError},
+        mRetryAfterSeen + QStringList{stats.value("lastError").toString(),
+                                      lastError, jobError},
         mJobEndTime);
     if (wait.waitMs > 0) {
       mRetryAfterMs = wait.waitMs;
@@ -739,6 +766,7 @@ bool RcJobWidget::retryAfterFailure(const QJsonObject &stats, bool haveStats,
         QStringLiteral("Cancelled before the next attempt started."));
     return false;
   }
+  mRetryAfterLimitStop = uncountedStop;
   startNextAttempt();
   return true;
 }
@@ -868,6 +896,10 @@ void RcJobWidget::submitNextAttempt() {
         }
         self->mJobEnded = false;
         self->mFinalStats = false;
+        self->mRetryAfterLimitStop = false;
+        // cmd.Run's ResetErrors clears the retry-after time between tries.
+        self->mLiveStats = QJsonObject();
+        self->mRetryAfterSeen.clear();
         self->mPollInFlight = false;
         self->ui.output->appendPlainText(
             QString("Attempt %1/%2 started as rclone rc job %3.")
@@ -972,10 +1004,17 @@ void RcJobWidget::cancel() {
   if (mRunning && mRetryPending) {
     // Between attempts there's no job to stop. A resubmit already posted
     // sees mFinished and stops the job it started.
-    mUserCancelled = true;
     mRetryPending = false;
     ui.output->appendPlainText(
         QStringLiteral("Cancelled before the next attempt started."));
+    if (mRetryAfterLimitStop) {
+      // The try before stopped at --max-transfer, and the run stands on
+      // that stop, as it does when the click comes while that try's last
+      // stats are read.
+      finish(true, QString(), 8);
+      return;
+    }
+    mUserCancelled = true;
     finish(false, "Cancelled.");
     return;
   }

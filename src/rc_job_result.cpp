@@ -307,6 +307,20 @@ Uncounted ClassifyUncounted(const QString &error) {
       QStringLiteral("bad mixed fraction --order-by "),
       QStringLiteral("bad --order-by string "),
   };
+  // What a sync returns about its deletes, which no stats group counts
+  // either: fs.ErrorNotDeleting and fs.ErrorNotDeletingDirs from the
+  // delete step that found the group had errors (fs/sync/sync.go), and
+  // DeleteFilesWithBackupDir's count of the deletes that failed
+  // (fs/operations/operations.go). The count is a fatal error when one of
+  // those deletes was, which the group's fatal flag shows.
+  static const QRegularExpression kFailedDeletes(
+      QStringLiteral("^failed to delete \\d+ files$"));
+  if (error == QLatin1String("not deleting files as there were IO errors") ||
+      error ==
+          QLatin1String("not deleting directories as there were IO errors") ||
+      kFailedDeletes.match(error).hasMatch()) {
+    return Uncounted::Retry;
+  }
   for (const QString &start : kRetry) {
     if (error.startsWith(start)) {
       return Uncounted::Retry;
@@ -437,10 +451,10 @@ bool IsRetriableText(const QString &error) {
   return false;
 }
 
-// Milliseconds since the epoch in a time written in Go's time.RFC3339Nano
+// Nanoseconds since the epoch in a time written in Go's time.RFC3339Nano
 // layout ("2026-11-16T06:29:30.6725768-05:00", "2026-11-16T11:00:00Z"),
 // which is how rclone writes a retry-after time and a job's endTime.
-bool Rfc3339Ms(const QString &text, qint64 *ms) {
+bool Rfc3339Ns(const QString &text, qint64 *ns) {
   static const QRegularExpression layout(QStringLiteral(
       "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?"
       "(?:Z|([+-])(\\d{2}):(\\d{2}))$"));
@@ -458,50 +472,63 @@ bool Rfc3339Ms(const QString &text, qint64 *ms) {
   // QTimeZone::utc(), not QTimeZone::UTC: the enum came in Qt 6.5, and
   // source builds go back to the 6.4 Ubuntu 24.04 ships (#22).
   qint64 value =
-      QDateTime(date, time, QTimeZone::utc()).toMSecsSinceEpoch();
-  value += (m.captured(7) + QStringLiteral("00")).left(3).toInt();
+      QDateTime(date, time, QTimeZone::utc()).toMSecsSinceEpoch() * 1000000;
+  value += (m.captured(7) + QStringLiteral("000000000")).left(9).toLongLong();
   if (!m.captured(8).isEmpty()) {
     const qint64 offset =
-        (m.captured(9).toInt() * 60 + m.captured(10).toInt()) * 60000LL;
+        (m.captured(9).toInt() * 60 + m.captured(10).toInt()) * 60000000000LL;
     value += m.captured(8) == QLatin1String("-") ? offset : -offset;
   }
-  *ms = value;
+  *ns = value;
   return true;
 }
 
-// A wait the way time.Duration.String() writes it, to the millisecond:
-// "750ms", "1.5s", "1m1s", "1h0m0s".
-QString GoDurationText(qint64 ms) {
-  if (ms == 0) {
+// v written as v / 10^digits with its fraction, trailing zeros and a bare
+// point left out, as fmtFrac and fmtInt in Go's time package do.
+QString GoFraction(quint64 v, int digits) {
+  QString fraction;
+  for (int i = 0; i < digits; ++i) {
+    const quint64 digit = v % 10;
+    if (!fraction.isEmpty() || digit != 0) {
+      fraction.prepend(QChar(u'0' + static_cast<char16_t>(digit)));
+    }
+    v /= 10;
+  }
+  const QString whole = QString::number(v);
+  return fraction.isEmpty() ? whole : whole + QLatin1Char('.') + fraction;
+}
+
+// A wait the way time.Duration.String() writes it: "750ms", "1.5s",
+// "2.5725768s", "1m1s", "1h0m0s", "0s".
+QString GoDurationText(qint64 ns) {
+  if (ns == 0) {
     return QStringLiteral("0s");
   }
-  QString out;
-  if (ms < 0) {
-    out = QStringLiteral("-");
-    ms = -ms;
-  }
-  if (ms < 1000) {
-    return out + QString::number(ms) + QStringLiteral("ms");
-  }
-  const qint64 hours = ms / 3600000;
-  const qint64 minutes = ms / 60000 % 60;
-  const qint64 secondsMs = ms % 60000;
-  QString seconds = QString::number(secondsMs / 1000);
-  if (secondsMs % 1000 != 0) {
-    QString fraction =
-        QString("%1").arg(secondsMs % 1000, 3, 10, QLatin1Char('0'));
-    while (fraction.endsWith(QLatin1Char('0'))) {
-      fraction.chop(1);
+  const QString sign = ns < 0 ? QStringLiteral("-") : QString();
+  // Two's complement, so the most negative value comes out whole too.
+  const quint64 u = ns < 0 ? ~static_cast<quint64>(ns) + 1
+                           : static_cast<quint64>(ns);
+  constexpr quint64 kSecond = 1000000000;
+  if (u < kSecond) {
+    if (u < 1000) {
+      return sign + QString::number(u) + QStringLiteral("ns");
     }
-    seconds += QLatin1Char('.') + fraction;
+    if (u < 1000000) {
+      return sign + GoFraction(u, 3) + QChar(0x00B5) + QLatin1Char('s');
+    }
+    return sign + GoFraction(u, 6) + QStringLiteral("ms");
   }
-  if (hours > 0) {
-    out += QString::number(hours) + QLatin1Char('h');
+  const quint64 seconds = u / kSecond;
+  QString out = GoFraction(seconds % 60 * kSecond + u % kSecond, 9) +
+                QLatin1Char('s');
+  const quint64 minutes = seconds / 60;
+  if (minutes > 0) {
+    out.prepend(QString::number(minutes % 60) + QLatin1Char('m'));
+    if (minutes / 60 > 0) {
+      out.prepend(QString::number(minutes / 60) + QLatin1Char('h'));
+    }
   }
-  if (hours > 0 || minutes > 0) {
-    out += QString::number(minutes) + QLatin1Char('m');
-  }
-  return out + seconds + QLatin1Char('s');
+  return sign + out;
 }
 
 } // namespace
@@ -630,26 +657,33 @@ RetryAfter RetryAfterWait(const QStringList &texts, const QString &tryEnd) {
   // fserrors.ErrorRetryAfter.Error() in v1.76.0.
   static const QRegularExpression said(
       QStringLiteral("try again after (\\S+) \\(([^()]*)\\)"));
-  qint64 endMs = 0;
-  const bool fromEnd = Rfc3339Ms(tryEnd, &endMs);
+  qint64 endNs = 0;
+  const bool fromEnd = Rfc3339Ns(tryEnd, &endNs);
   RetryAfter longest;
+  qint64 longestNs = 0;
   for (const QString &text : texts) {
     QRegularExpressionMatchIterator it = said.globalMatch(text);
     while (it.hasNext()) {
       const QRegularExpressionMatch m = it.next();
-      qint64 untilMs = 0;
-      if (!Rfc3339Ms(m.captured(1), &untilMs)) {
+      qint64 untilNs = 0;
+      if (!Rfc3339Ns(m.captured(1), &untilNs)) {
         continue; // not a time, so not that error's text
       }
-      const qint64 waitMs =
-          fromEnd ? untilMs - endMs : GoDurationMs(m.captured(2));
-      if (waitMs > longest.waitMs) {
-        longest.waitMs = waitMs;
+      qint64 waitNs = 0;
+      if (fromEnd) {
+        waitNs = untilNs - endNs;
+      } else if (!RcloneNumber::ParseGoDuration(m.captured(2), &waitNs)) {
+        continue;
+      }
+      if (waitNs > longestNs) {
+        longestNs = waitNs;
         longest.until = m.captured(1);
-        longest.left = fromEnd ? GoDurationText(waitMs) : m.captured(2);
+        longest.left = fromEnd ? GoDurationText(waitNs) : m.captured(2);
       }
     }
   }
+  // time.Sleep waits out a wait under a millisecond as well.
+  longest.waitMs = longestNs > 0 ? (longestNs - 1) / 1000000 + 1 : 0;
   return longest;
 }
 

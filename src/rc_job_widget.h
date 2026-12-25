@@ -127,8 +127,18 @@ private:
   // which is where cmd.Run starts its retry-after wait. Empty until then.
   QString mJobEndTime;
   bool mRetryPending = false;
+  // The pending retry follows a try that a soft --max-transfer stop ended,
+  // which the run stands on (exit 8) if Cancel comes before the next try.
+  bool mRetryAfterLimitStop = false;
   // Cancel came after the job ended, while its last stats were read.
   bool mCancelBeforeRetry = false;
+  // The current attempt's latest core/stats answer, which judges the try
+  // when the read after it ended fails.
+  QJsonObject mLiveStats;
+  // Every retry-after error the current attempt's stats showed. core/stats
+  // gives only the latest error, and cmd.Run waits for the latest
+  // retry-after time any error of the try set (StatsInfo.Error).
+  QStringList mRetryAfterSeen;
   struct Totals {
     double bytes = 0;
     double totalBytes = 0;
@@ -196,9 +206,12 @@ private:
   // Called with the stats read after a failed attempt. True when another
   // attempt has been scheduled, using cmd.Run's rules and log lines.
   // uncountedStop: jobError is a limit stop the group never counted, which
-  // cmd.Run counts as the try's last error.
+  // cmd.Run counts as the try's last error. returnedNothing: the job
+  // returned no error, and jobError is the group's last one, which cmd.Run
+  // then exits on.
   bool retryAfterFailure(const QJsonObject &stats, bool haveStats,
-                         const QString &jobError, bool uncountedStop = false);
+                         const QString &jobError, bool uncountedStop = false,
+                         bool returnedNothing = false);
   void startNextAttempt();
   // Posts the next attempt once the daemon's caps are read again.
   void submitNextAttempt();

@@ -1279,13 +1279,20 @@ private slots:
     // waits from the end of the try, the job's endTime in the same clock.
     const QString frozen = "failed to open source object: try again after "
                            "2026-11-16T06:29:30.6725768-05:00 (1m1s)";
+    // To the nanosecond, as Go's Duration.String writes it, and a wait
+    // that ends partway through a millisecond still waits that one out.
     wait = RcJobResult::RetryAfterWait({frozen}, "2026-11-16T11:29:28.1Z");
-    QCOMPARE(wait.waitMs, qint64(2572));
+    QCOMPARE(wait.waitMs, qint64(2573));
     QCOMPARE(wait.until, QString("2026-11-16T06:29:30.6725768-05:00"));
-    QCOMPARE(wait.left, QString("2.572s"));
+    QCOMPARE(wait.left, QString("2.5725768s"));
     wait = RcJobResult::RetryAfterWait({frozen},
                                        "2026-11-16T06:28:00-05:00");
-    QCOMPARE(wait.left, QString("1m30.672s"));
+    QCOMPARE(wait.left, QString("1m30.6725768s"));
+    // cmd.Run sleeps a wait under a millisecond too.
+    wait = RcJobResult::RetryAfterWait({frozen},
+                                       "2026-11-16T11:29:30.6721768Z");
+    QCOMPARE(wait.waitMs, qint64(1));
+    QCOMPARE(wait.left, QString("400") + QChar(0x00B5) + "s");
     // Past by the time the try ended, as the CLI saw it after a slow file.
     wait = RcJobResult::RetryAfterWait({frozen},
                                        "2026-11-16T11:30:36.64Z");
@@ -1940,6 +1947,222 @@ private slots:
     QVERIFY(run.entry.success);
     QCOMPARE(run.entry.exitCode, 8);
     QCOMPARE(run.entry.statusLabel, RcloneExitCode::Describe(8).name);
+  }
+
+  // The same click a moment later, in the pause before the next try, keeps
+  // the stop as well. It used to record Cancelled with exit 1.
+  void aCancelInThePauseAfterALimitStopKeepsTheStop() {
+    const QString stop = "max transfer limit reached as set by --max-transfer";
+    const FakeRun run = runFakeCard(
+        [&](const QString &path, const QJsonObject &,
+            const FakeRcServer::Reply &reply) {
+          if (path == "job/status") {
+            reply(QJsonObject{{"finished", true},
+                              {"success", false},
+                              {"error", stop},
+                              {"output", QJsonObject()}});
+          } else {
+            reply(QJsonObject{{"errors", 1},
+                              {"retryError", true},
+                              {"lastError", "boom"}});
+          }
+        },
+        [&](RcJobWidget &card) {
+          auto *pane = card.findChild<QPlainTextEdit *>("output");
+          if (!pane || !QTest::qWaitFor(
+                           [&]() {
+                             return pane->toPlainText().contains(
+                                 "Attempt 1/3 failed");
+                           },
+                           20000)) {
+            qWarning() << "the first try never failed";
+            return;
+          }
+          card.cancel();
+        },
+        QJsonObject(), capsOff(), "sync/copy", 3, {}, 20000);
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QCOMPARE(run.resubmits, 0);
+    QVERIFY2(run.output.contains("Cancelled before the next attempt started."),
+             qPrintable(run.output));
+    QVERIFY(run.entry.success);
+    QCOMPARE(run.entry.exitCode, 8);
+    QCOMPARE(run.entry.statusLabel, RcloneExitCode::Describe(8).name);
+  }
+
+  // When the stats read after a try fails, the try's last live read shows
+  // what it counted. cmd.Run always has its stats, so a try that returned
+  // nothing but counted errors is retried and the run exits 1, where the
+  // card used to record a clean finish.
+  void aFailedLastStatsReadFallsBackToTheLiveOnes() {
+    const QString counted = "chtimes \\\\?\\C:\\dst\\a.txt: Access is denied.";
+    bool ended = false;
+    const FakeRun run = runFakeCard([&](const QString &path,
+                                        const QJsonObject &,
+                                        const FakeRcServer::Reply &reply) {
+      if (path == "job/status") {
+        ended = true;
+        reply(QJsonObject{{"finished", true},
+                          {"success", true},
+                          {"error", QString()},
+                          {"output", QJsonObject()}});
+      } else if (path == "core/transferred") {
+        reply(QJsonObject{{"transferred", QJsonArray()}});
+      } else if (ended) {
+        ended = false;
+        reply(QJsonObject{{"error", "stats group not found"}, {"status", 500}});
+      } else {
+        reply(QJsonObject{{"errors", 1},
+                          {"retryError", true},
+                          {"lastError", counted}});
+      }
+    });
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY(!run.success);
+    QCOMPARE(run.resubmits, 2);
+    QVERIFY2(run.output.contains("Attempt 1/3 failed with 1 errors and: " +
+                                 counted),
+             qPrintable(run.output));
+    QCOMPARE(run.entry.exitCode, 1);
+    QCOMPARE(run.entry.statusLabel, RcloneExitCode::Describe(1).name);
+  }
+
+  // A bisync that returns nothing exits on the group's last error, and a
+  // group with no retry flag counted only no-retry errors, which the CLI
+  // exits 6 on (resolveExitCode in cmd/cmd.go).
+  void aBisyncThatReturnedNothingExitsOnWhatItCounted_data() {
+    QTest::addColumn<bool>("retryable");
+    QTest::addColumn<int>("exitCode");
+    QTest::newRow("only no-retry errors") << false << 6;
+    QTest::newRow("a retryable error") << true << 1;
+  }
+
+  void aBisyncThatReturnedNothingExitsOnWhatItCounted() {
+    QFETCH(bool, retryable);
+    QFETCH(int, exitCode);
+    const FakeRun run = runFakeCard(
+        [&](const QString &path, const QJsonObject &,
+            const FakeRcServer::Reply &reply) {
+          if (path == "job/status") {
+            reply(QJsonObject{
+                {"finished", true},
+                {"success", true},
+                {"error", QString()},
+                {"output", QJsonObject{{"session", "a..b"}, {"output", ""}}}});
+          } else {
+            reply(QJsonObject{{"errors", 1},
+                              {"fatalError", false},
+                              {"retryError", retryable},
+                              {"lastError", "the backend refused it"}});
+          }
+        },
+        {}, QJsonObject(), capsOff(), "sync/bisync", 1);
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY(!run.success);
+    QCOMPARE(run.resubmits, 0);
+    QCOMPARE(run.entry.exitCode, exitCode);
+    QCOMPARE(run.entry.statusLabel, RcloneExitCode::Describe(exitCode).name);
+  }
+
+  // core/stats shows only the latest error, and cmd.Run waits for the
+  // latest retry-after time any error of the try set. A 500 after the 429
+  // used to start the next try at once.
+  void aRetryAfterAnEarlierReadSawIsWaitedFor() {
+    const QString until = "2026-11-16T12:00:00Z";
+    const QString tooMany =
+        "failed to open source object: try again after " + until + " (1m1s)";
+    const QString serverError = "HTTP error 500 (500 Internal Server Error)";
+    int statusReads = 0;
+    bool laterError = false;
+    QElapsedTimer wall;
+    wall.start();
+    qint64 secondTryAt = -1;
+    const FakeRun run = runFakeCard([&](const QString &path,
+                                        const QJsonObject &body,
+                                        const FakeRcServer::Reply &reply) {
+      const int job = body.value("jobid").toInt();
+      if (path == "job/status") {
+        if (job == 1 && statusReads++ == 0) {
+          // The first poll saw the 429. The 500 comes before the end.
+          laterError = true;
+          reply(QJsonObject{{"finished", false}});
+          return;
+        }
+        if (job == 2 && secondTryAt < 0) {
+          secondTryAt = wall.elapsed();
+        }
+        reply(QJsonObject{{"finished", true},
+                          {"success", job != 1},
+                          {"error", job == 1 ? serverError : QString()},
+                          {"endTime", "2026-11-16T11:59:58.5Z"},
+                          {"output", QJsonObject()}});
+      } else if (path == "core/transferred") {
+        reply(QJsonObject{{"transferred", QJsonArray()}});
+      } else if (body.value("group").toString().endsWith("-attempt-2")) {
+        reply(QJsonObject{{"errors", 0}});
+      } else {
+        reply(QJsonObject{{"errors", laterError ? 2 : 1},
+                          {"retryError", true},
+                          {"lastError", laterError ? serverError : tooMany}});
+      }
+    });
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY(run.success);
+    QCOMPARE(run.resubmits, 1);
+    QVERIFY2(run.output.contains("Received retry after error - sleeping until " +
+                                 until + " (1.5s)"),
+             qPrintable(run.output));
+    QVERIFY2(secondTryAt >= 1500, qPrintable(QString::number(secondTryAt)));
+  }
+
+  // A sync's delete step returns an error it never counts, and cmd.Run
+  // counts it on top of the try's own (measured on v1.76.1 with a source
+  // file it couldn't hash, and with a destination file it couldn't delete).
+  void aSyncsDeleteStepErrorIsCountedLikeTheCli_data() {
+    QTest::addColumn<QString>("returned");
+    QTest::addColumn<QString>("counted");
+    QTest::newRow("deletes skipped")
+        << QString("not deleting files as there were IO errors")
+        << QString("hash: failed to open: The process cannot access the file "
+                   "because it is being used by another process.");
+    QTest::newRow("a delete failed")
+        << QString("failed to delete 1 files")
+        << QString("remove \\\\?\\C:\\dst\\zlocked.txt: The process cannot "
+                   "access the file because it is being used by another "
+                   "process.");
+  }
+
+  void aSyncsDeleteStepErrorIsCountedLikeTheCli() {
+    QFETCH(QString, returned);
+    QFETCH(QString, counted);
+    const FakeRun run = runFakeCard([&](const QString &path,
+                                        const QJsonObject &body,
+                                        const FakeRcServer::Reply &reply) {
+      const bool first = body.value("jobid").toInt() == 1 ||
+                         body.value("group").toString() == "rclonebrowser-1";
+      if (path == "job/status") {
+        reply(QJsonObject{{"finished", true},
+                          {"success", !first},
+                          {"error", first ? returned : QString()},
+                          {"output", QJsonObject()}});
+      } else if (path == "core/transferred") {
+        reply(QJsonObject{{"transferred", QJsonArray()}});
+      } else if (!first) {
+        reply(QJsonObject{{"errors", 0}});
+      } else {
+        reply(QJsonObject{{"errors", 1},
+                          {"retryError", true},
+                          {"lastError", counted}});
+      }
+    }, {}, QJsonObject(), capsOff(), "sync/sync");
+    QVERIFY2(run.finished, qPrintable(run.output));
+    QVERIFY(run.success);
+    QCOMPARE(run.resubmits, 1);
+    QVERIFY2(run.output.contains("Attempt 1/3 failed with 2 errors and: " +
+                                 returned),
+             qPrintable(run.output));
+    QVERIFY2(run.output.contains("Attempt 2/3 succeeded"),
+             qPrintable(run.output));
   }
 
   // The daemon has one bandwidth limit for every job on it and ignores a
