@@ -69,11 +69,21 @@ void ParsingRegressionTest::extractsChunkedListing() {
 void ParsingRegressionTest::extractsEmptyListing() {
   LsjsonParser::StreamSplitter splitter;
   QVERIFY(!splitter.hadData());
-  const auto objects = splitter.feed("[]");
-  QVERIFY(objects.isEmpty());
-  // hadData separates "rclone printed nothing" from "rclone printed something
-  // unparseable"; the model reports a load failure only for the second.
-  QVERIFY(splitter.hadData());
+  // rclone 1.76.1 lists an empty folder as "[\n]\n", in any chunks. That's an
+  // empty folder, not a listing the model failed to parse.
+  QVERIFY(splitter.feed("[\n").isEmpty());
+  QVERIFY(splitter.feed("]\n").isEmpty());
+  QVERIFY(splitter.feed(QByteArray()).isEmpty());
+  QVERIFY(!splitter.hadData());
+
+  // Anything else that yields no entry is a parse failure.
+  LsjsonParser::StreamSplitter junk;
+  QVERIFY(junk.feed("[\nnot json\n]").isEmpty());
+  QVERIFY(junk.hadData());
+  LsjsonParser::StreamSplitter broken;
+  QVERIFY(broken.feed(R"([{"Name":)").isEmpty());
+  QVERIFY(broken.feed("]").isEmpty());
+  QVERIFY(broken.hadData());
 }
 
 void ParsingRegressionTest::extractsNestedMetadata() {

@@ -28,8 +28,9 @@ public:
   // Returns the objects that this chunk completed.
   QVector<QJsonObject> feed(const QByteArray &data);
 
-  // True once any bytes have been fed. The caller uses this to tell "rclone
-  // printed nothing" from "rclone printed something we could not parse".
+  // True once the stream held more than an empty array (brackets, commas and
+  // whitespace). The caller uses this to tell an empty folder from "rclone
+  // printed something we could not parse".
   bool hadData() const { return mHadData; }
 
 private:

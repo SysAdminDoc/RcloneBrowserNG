@@ -9,7 +9,6 @@ QVector<QJsonObject> StreamSplitter::feed(const QByteArray &data) {
 
   const qsizetype previousSize = mBuffer.size();
   mBuffer.append(data);
-  mHadData = true;
 
   for (qsizetype i = previousSize; i < mBuffer.size(); i++) {
     const char c = mBuffer.at(i);
@@ -25,13 +24,20 @@ QVector<QJsonObject> StreamSplitter::feed(const QByteArray &data) {
 
     if (c == '"') {
       mInString = true;
+      mHadData = true;
       continue;
     }
     if (c == '{') {
+      mHadData = true;
       if (mBraceDepth == 0) {
         mObjectStart = i;
       }
       mBraceDepth++;
+    } else if (mBraceDepth == 0 && c != '[' && c != ']' && c != ',' &&
+               c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+      // The array's own brackets and commas aren't content: an empty folder
+      // lists as "[\n]\n".
+      mHadData = true;
     } else if (c == '}') {
       mBraceDepth--;
       if (mBraceDepth == 0 && mObjectStart >= 0) {

@@ -81,10 +81,10 @@
 -   FIXED: The preview picks the right delete limit when a union, a combine, a backup folder or a compare folder sets its own.
 -   FIXED: Cancelling a job or a stream on Windows took five seconds. rclone stops right away now.
 -   FIXED: Dropping files on a remote told the program they came from that the drop was refused, after taking them. A file name the loading indicator didn't expect and a progress value out of range could also read past what they should have.
-
 -   FIXED: The daemon card's retry loop now matches the command line in six more cases, among them a sync whose delete step was skipped after an error and a retry-after time seen during an earlier progress check. A cancel in the pause after a `--max-transfer` stop now keeps the stop as the result.
 -   FIXED: On the daemon card, a soft `--max-transfer` stop that comes with a new error worth retrying now gets all its tries, and a backend's retry-after wait on the last try is waited out as the command line does. A `--max-delete-size` run that has to stay in one stats group no longer refuses a 0-byte delete.
 -   FIXED: A daemon job that runs as its own rclone now shows its log and records the right exit code when the task sends rclone's log to its own `--log-file`. On a remote daemon the card says the code came from a run with no log.
+-   FIXED: Opening an empty folder showed a "Listing failed" box that said "Failed to parse listing". An empty folder now just lists as empty.
 ### Build & Compatibility
 -   ADDED: `-DRCLONE_BROWSER_WARNINGS_AS_ERRORS=OFF` builds without stopping on compiler warnings. It's on by default. Packagers building an older tag with a newer compiler or Qt no longer need to patch the flag out
 -   CHANGED: On Qt older than 6.5, where Qt can't report the system color scheme, the app reads the system palette to decide between light and dark at startup

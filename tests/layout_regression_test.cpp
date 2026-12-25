@@ -482,6 +482,8 @@ private slots:
       return index.isValid() && model->childNamesIfListed(index, &names);
     };
     widget.openPath("drag/from");
+    // drag/to is empty, which used to list as "Failed to parse listing" in a
+    // message box that stopped the test here.
     QTRY_VERIFY_WITH_TIMEOUT(listed("drag/from") && listed("drag/to"), 30000);
 
     std::unique_ptr<QMimeData> drag(
