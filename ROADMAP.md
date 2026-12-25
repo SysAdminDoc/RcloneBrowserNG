@@ -45,23 +45,17 @@ Added 2026-12-25 from a read of every open issue and pull request on the classic
 
 ### P3
 
-- [ ] P2 — Find why a process's first rcd misses the 30 second start
-  Why: the first rclone daemon a test process starts often misses the engine's 30 second start ("rclone rcd did not become ready"), and later ones in the same process are fine. The app starts its own daemon the same way, so a user's first transfer may wait or fail the same way.
-  Evidence: seen in rc_route_test, rc_job_widget_test and remote_daemon_test runs on 2026-12-25 whenever a real-rcd function ran first in its process; each passed behind a quick function.
-  Touches: `src/rclone_rc_engine.cpp`, `src/remote_daemon.cpp`, `tests/rc_route_test.cpp`
-  Acceptance: the first `rc/noopauth` request in a fresh process is timed against a second one, the slow step is named (rclone's start, the first network request's proxy lookup, or something else), and a real-rcd function run first in its process passes.
+- [ ] P3 — Run `rclone authorize` from the setup window
+  Why: with an rclone on another computer, a sign-in asks you to run `rclone authorize` on a computer with a browser and paste what it prints. The window could run it on this PC and fill in the token.
+  Evidence: `src/provider_form.cpp` shows the `rclone authorize` line for the `config_token` question; measured on rclone 1.76.1 (2026-12-25) that a pasted JSON token or the printed block is taken with no network call.
+  Touches: `src/provider_form.{h,cpp}`, `tests/provider_form_test.cpp`
+  Acceptance: the window offers to run the shown command with this PC's rclone, fills the token in from its output when it finishes, and never logs the token; a test drives it with a stub rclone that prints a token block.
   Complexity: S
 
-- [ ] P3 — Offer the remote form on a remote daemon
-  Why: the form is local-only, because a browser sign-in would open on the daemon's machine. Answering No to `config_is_local` leads to the token question that `rclone authorize` on this PC can answer.
-  Evidence: measured on rclone 1.76.1 (2026-12-25): OneDrive and Dropbox start at `config_is_local`, Drive reaches it after the client ID questions, and nothing touches the network before it's answered.
-  Touches: `src/provider_form.{h,cpp}`, `src/main_window.cpp`, `tests/rc_route_test.cpp`
-  Acceptance: on a remote daemon the form makes an S3 remote, and with a token pasted from `rclone authorize` on this PC, a Drive remote.
-  Complexity: M
-
-- [ ] P3 — Open the form for the other sign-in backends
-  Why: Box, pCloud, Google Photos and the other backends that use rclone's shared sign-in steps still open a terminal.
+- [ ] P3 — Set up Jottacloud and Mail.ru in the form
+  Why: Jottacloud's login choices and Mail.ru's setup still open the terminal.
+  Evidence: measured on rclone 1.76.1 (2026-12-25): Jottacloud starts with its own login choices, and Mail.ru finishes at once with no sign-in step.
   Touches: `src/provider_form.cpp`, `tests/provider_form_test.cpp`
-  Acceptance: each one's first question is measured on the current rclone, and a live sign-in passes for at least one.
+  Acceptance: each one's steps are measured on the current rclone and handled in the form, with a provider_form_test row for each.
   Complexity: S
 

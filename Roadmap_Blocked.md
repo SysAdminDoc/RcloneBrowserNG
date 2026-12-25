@@ -73,6 +73,12 @@ Only work that needs the maintainer's own accounts, identity, money or say-so, o
 
 ## P2 Needs a test account
 
+- [ ] P2 Check a real sign-in through the remote form
+  Blocked on: an account on one of the sign-in types. The form drives rclone's whole setup exchange, and tests on rclone 1.76.1 (2026-12-25) went as far as the browser question locally and a pasted fake token on a remote daemon, but no real sign-in has run, because this PC has no account it may sign in to for a test.
+  Recommendation: run one Dropbox or Box sign-in through the form, twice: once locally, answering Yes to the browser question, and once with a remote rclone on loopback, pasting what `rclone authorize` prints. Those two finish right after the token with no extra API questions, so a pass shows the whole path working. A failed run deletes the half-made remote, so the risk is small. If a personal account isn't wanted for this, a free Box account made for testing works the same.
+  Why: the release notes say the form signs in to these types, and that should be seen working once before a release ships it.
+  Acceptance: both runs leave a remote that lists files and survives a refresh, locally and in the remote rclone's config.
+
 - [ ] P2 Word a Dropbox or Koofr `--suffix` replace as a delete
   Blocked on: a Dropbox or Koofr remote to measure on. The path only runs on those two backends (they return ErrorCantSetModTimeWithoutDelete), and a dry run can't show it, so the item's acceptance asks for a measured run first. This PC has no remote of either type.
   Re-tested 2026-12-25: the code reading still holds on rclone 1.76.1 (fs/operations/operations.go equal() removes the old file when `--backup-dir` is empty), and `src/sync_preview.cpp` still words every re-upload under a backup the same way.
