@@ -167,6 +167,7 @@ set(OTHER
   remote_path.h
   schedule_dialog.h
   vfs_upload_state.h
+  process_stop.h
   vss_snapshot.h
   rclone_installer.h
   big_uint.h

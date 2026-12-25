@@ -1,5 +1,6 @@
 #include "stream_widget.h"
 #include "interface_polish.h"
+#include "process_stop.h"
 
 StreamWidget::StreamWidget(QProcess *rclone, QProcess *player,
                            const QString &remote, const QString &stream,
@@ -164,16 +165,14 @@ void StreamWidget::cancel() {
   ui.cancel->setEnabled(false);
   ui.cancel->setToolTip("Stopping...");
   ui.output->appendPlainText("Stop requested; closing rclone...");
+  StopProcess(mRclone, 5000);
+  // The player has a window, so it can be asked to close on every system.
+  // A serve card has none.
   if (mPlayer) {
     mPlayer->terminate();
   }
-  mRclone->terminate();
-  QPointer<QProcess> rcloneGuard(mRclone);
   QPointer<QProcess> playerGuard(mPlayer);
-  QTimer::singleShot(5000, this, [rcloneGuard, playerGuard]() {
-    if (rcloneGuard && rcloneGuard->state() != QProcess::NotRunning) {
-      rcloneGuard->kill();
-    }
+  QTimer::singleShot(5000, this, [playerGuard]() {
     if (playerGuard && playerGuard->state() != QProcess::NotRunning) {
       playerGuard->kill();
     }

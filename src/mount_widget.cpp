@@ -647,6 +647,10 @@ void MountWidget::beginUnmount() {
       return;
     }
     if (processGuard && processGuard->state() != QProcess::NotRunning) {
+#if defined(Q_OS_WIN32)
+      // rclone has no window, so terminate() would never reach it.
+      processGuard->kill();
+#else
       processGuard->terminate();
       QTimer::singleShot(5000, this, [this, processGuard, attempt]() {
         if (attempt != mUnmountAttempt || !mStopping) {
@@ -656,6 +660,7 @@ void MountWidget::beginUnmount() {
           processGuard->kill();
         }
       });
+#endif
     }
   });
 }

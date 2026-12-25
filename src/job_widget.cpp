@@ -2,6 +2,7 @@
 #include "job_stats.h"
 #include "rclone_exit_code.h"
 #include "interface_polish.h"
+#include "process_stop.h"
 #include "rclone_capabilities.h"
 #include "shell_quote.h"
 #include "utils.h"
@@ -573,11 +574,5 @@ void JobWidget::cancel() {
   ui.cancel->setToolTip("Stopping transfer...");
   ui.output->appendPlainText("Cancel requested; stopping rclone...");
 
-  mProcess->terminate();
-  QPointer<QProcess> processGuard(mProcess);
-  QTimer::singleShot(5000, this, [processGuard]() {
-    if (processGuard && processGuard->state() != QProcess::NotRunning) {
-      processGuard->kill();
-    }
-  });
+  StopProcess(mProcess, 5000);
 }

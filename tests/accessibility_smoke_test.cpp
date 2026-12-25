@@ -24,6 +24,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -675,6 +676,25 @@ private slots:
     emit menu->aboutToShow();
     QVERIFY(!stopAll->isEnabled());
     window.close();
+  }
+
+  // rclone never gets the message terminate() sends on Windows, so a cancel
+  // used to sit there for five seconds until the kill.
+  void cancelStopsRcloneWithoutTheWait() {
+    QTemporaryDir dir;
+    QObject owner;
+    JobWidget job(startStub(&owner, dir.filePath("job")), "Copy photos", {},
+                  "a", "b");
+    StreamWidget stream(startStub(&owner, dir.filePath("stream")),
+                        new QProcess(&owner), "remote:film.mkv", "player");
+    QElapsedTimer clock;
+    clock.start();
+    job.cancel();
+    stream.cancel();
+    QTRY_VERIFY_WITH_TIMEOUT(!job.isRunning() && !stream.isRunning(), 20000);
+    const qint64 took = clock.elapsed();
+    qInfo() << "both stopped after" << took << "ms";
+    QVERIFY2(took < 3000, qPrintable(QString::number(took)));
   }
 
   void trayUnmountsAllButTheOneStillUploading() {
