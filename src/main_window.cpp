@@ -49,6 +49,32 @@
 
 namespace {
 
+// Every card of one kind. A serve's card isn't in the Jobs tab, so this goes
+// through all the widgets there are.
+template <typename Card> QList<Card *> AllCards() {
+  QList<Card *> cards;
+  const QWidgetList widgets = QApplication::allWidgets();
+  for (QWidget *widget : widgets) {
+    if (auto *card = qobject_cast<Card *>(widget)) {
+      cards << card;
+    }
+  }
+  return cards;
+}
+
+template <typename Card> QList<Card *> RunningCards() {
+  QList<Card *> cards = AllCards<Card>();
+  cards.removeIf([](const Card *card) { return !card->isRunning(); });
+  return cards;
+}
+
+// "3 mounts", or "2 of 3 mounts" when some are left.
+QString CountOf(qsizetype done, qsizetype total, const QString &thing) {
+  const QString things = total == 1 ? thing : thing + 's';
+  return done == total ? QString("%1 %2").arg(total).arg(things)
+                       : QString("%1 of %2 %3").arg(done).arg(total).arg(things);
+}
+
 #if defined(Q_OS_WIN32)
 QString findWinFspDll() {
   // The folder the installer recorded comes first, so a custom install
@@ -1957,6 +1983,29 @@ MainWindow::MainWindow(bool initializeRuntime)
   QObject::connect(trayHistory, &QAction::triggered, this,
                    &MainWindow::showJobHistory);
   mWatchMenu = trayMenu->addMenu("Watch &Folders");
+  QAction *stopAll = trayMenu->addAction("S&top All Jobs");
+  stopAll->setObjectName("trayStopAllJobs");
+  QObject::connect(stopAll, &QAction::triggered, this,
+                   &MainWindow::stopAllJobs);
+  QAction *unmountEvery = trayMenu->addAction("&Unmount All");
+  unmountEvery->setObjectName("trayUnmountAll");
+  QObject::connect(unmountEvery, &QAction::triggered, this,
+                   &MainWindow::unmountAll);
+  // Looked up each time the menu opens, since cards come and go in several
+  // places.
+  const auto refreshStops = [this, stopAll, unmountEvery]() {
+    stopAll->setEnabled(!mTransferQueue.isEmpty() ||
+                        !RunningCards<JobWidget>().isEmpty() ||
+                        !RunningCards<RcJobWidget>().isEmpty() ||
+                        !RunningCards<StreamWidget>().isEmpty());
+    const QList<MountWidget *> mounts = AllCards<MountWidget>();
+    unmountEvery->setEnabled(
+        std::any_of(mounts.cbegin(), mounts.cend(), [](MountWidget *mount) {
+          return mount->isRunning() || mount->remountScheduled();
+        }));
+  };
+  QObject::connect(trayMenu, &QMenu::aboutToShow, this, refreshStops);
+  refreshStops();
   QObject::connect(trayMenu->addAction("&Quit"), &QAction::triggered, this,
                    &QWidget::close);
   mSystemTray.setContextMenu(trayMenu);
@@ -4198,6 +4247,112 @@ bool MainWindow::getConfigPassword(QProcess *p) {
     return false;
   }
   return false;
+}
+
+void MainWindow::reportFromTray(const QString &title, const QString &message) {
+  setStatusMessage(message);
+  mSystemTray.showMessage(title, message);
+}
+
+void MainWindow::stopAllJobs() {
+  const QList<JobWidget *> jobs = RunningCards<JobWidget>();
+  const QList<RcJobWidget *> rcJobs = RunningCards<RcJobWidget>();
+  const QList<StreamWidget *> streams = RunningCards<StreamWidget>();
+  const qsizetype total = jobs.size() + rcJobs.size() + streams.size();
+  // The next one waiting would start as soon as a running one ends.
+  const qsizetype waiting = mTransferQueue.size();
+  mTransferQueue.clear();
+
+  auto stopped = std::make_shared<qsizetype>(0);
+  auto reported = std::make_shared<bool>(false);
+  const auto report = [this, total, waiting, stopped, reported]() {
+    if (*reported) {
+      return;
+    }
+    *reported = true;
+    QString text =
+        QString("Stopped %1.").arg(CountOf(*stopped, total, "job"));
+    if (waiting > 0) {
+      text += QString(" Dropped %1 from the queue.")
+                  .arg(CountOf(waiting, waiting, "waiting transfer"));
+    }
+    reportFromTray("Stop all jobs", text);
+  };
+  const auto stop = [this, total, stopped, report](auto *card) {
+    // Connected first, since a card can finish inside cancel().
+    QObject::connect(card, &std::remove_pointer_t<decltype(card)>::finished,
+                     this, [total, stopped, report]() {
+                       if (++*stopped == total) {
+                         report();
+                       }
+                     });
+    card->cancel();
+  };
+  for (JobWidget *card : jobs) {
+    stop(card);
+  }
+  for (RcJobWidget *card : rcJobs) {
+    stop(card);
+  }
+  for (StreamWidget *card : streams) {
+    stop(card);
+  }
+  if (total == 0) {
+    report();
+  }
+  // Longer than a job gets to end by itself before it's killed.
+  QTimer::singleShot(10000, this, report);
+}
+
+void MainWindow::unmountAll() {
+  struct Outcome {
+    qsizetype unmounted = 0;
+    QStringList kept;
+    bool reported = false;
+  };
+  auto outcome = std::make_shared<Outcome>();
+  // One that dropped and is about to come back by itself counts too.
+  for (MountWidget *mount : AllCards<MountWidget>()) {
+    if (mount->takeScheduledRemount()) {
+      ++outcome->unmounted;
+    }
+  }
+  const QList<MountWidget *> mounts = RunningCards<MountWidget>();
+  const qsizetype total = mounts.size() + outcome->unmounted;
+
+  const auto report = [this, total, outcome]() {
+    if (outcome->reported) {
+      return;
+    }
+    outcome->reported = true;
+    QString text = QString("Unmounted %1.")
+                       .arg(CountOf(outcome->unmounted, total, "mount"));
+    if (!outcome->kept.isEmpty()) {
+      text += QString(" Still mounted: %1.").arg(outcome->kept.join(", "));
+    }
+    reportFromTray("Unmount all", text);
+  };
+  const auto settle = [total, outcome, report]() {
+    if (outcome->unmounted + outcome->kept.size() >= total) {
+      report();
+    }
+  };
+  for (MountWidget *mount : mounts) {
+    const auto keep = [outcome, settle,
+                       label = mount->label()](const QString &why) {
+      outcome->kept << QString("%1 (%2)").arg(label, why);
+      settle();
+    };
+    QObject::connect(mount, &MountWidget::finished, this, [outcome, settle]() {
+      ++outcome->unmounted;
+      settle();
+    });
+    QObject::connect(mount, &MountWidget::unmountFailed, this, keep);
+    mount->unmountUnlessUploading(keep);
+  }
+  settle();
+  // Two upload checks and the wait before a stuck mount is killed.
+  QTimer::singleShot(25000, this, report);
 }
 
 bool MainWindow::canClose() {
@@ -6913,7 +7068,8 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
                      widget->setRemountScheduled(delayMs, nextAttempt);
                      QPointer<MountWidget> widgetGuard(widget);
                      QTimer::singleShot(delayMs, this, [=]() {
-                       if (!widgetGuard) {
+                       if (!widgetGuard ||
+                           !widgetGuard->takeScheduledRemount()) {
                          return;
                        }
                        startMount(remote, folder, true, nextAttempt);

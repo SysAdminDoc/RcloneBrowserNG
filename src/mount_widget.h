@@ -6,6 +6,8 @@
 #include "vfs_upload_state.h"
 #include <functional>
 
+struct VfsUploadState;
+
 class MountWidget : public QWidget {
   Q_OBJECT
 
@@ -17,6 +19,7 @@ public:
               QWidget *parent = nullptr);
   ~MountWidget() override;
 
+  bool isRunning() const { return mRunning; }
   bool keepMounted() const;
   bool remountRequested() const;
   // The last line rclone printed, which names the problem when a mount fails.
@@ -24,6 +27,15 @@ public:
   // A line under the card's output, such as how to turn on a better backend.
   void addNote(const QString &text);
   void setRemountScheduled(int delayMs, int attempt);
+  bool remountScheduled() const { return mRemountScheduled; }
+  // Called when the remount is due, or to call it off. False when there's
+  // none left to do.
+  bool takeScheduledRemount();
+  // What the card says it is, "remote: on X:".
+  QString label() const;
+  // Unmounts without asking anything. A mount with files still uploading, or
+  // one that can't be asked, stays up and kept gets the reason.
+  void unmountUnlessUploading(std::function<void(const QString &)> kept);
 
 public slots:
   void cancel();
@@ -43,6 +55,7 @@ private:
   bool mStopping = false;
   bool mUserRequestedUnmount = false;
   bool mRemountRequested = false;
+  bool mRemountScheduled = false;
   bool mHealthProbeInFlight = false;
   bool mStaleNotified = false;
   int mHealthFailures = 0;
@@ -83,6 +96,12 @@ private:
   void pollRefresh(qint64 jobId);
   void finishRefresh(const QString &result);
   bool mRefreshing = false;
+  using UploadsCallback =
+      std::function<void(const VfsUploadState &, const QString &)>;
+  // The pending uploads from readVfsCache, for the tray's Unmount All.
+  void readVfsUploads(UploadsCallback callback);
+  void showCheckingUploads();
+  void stayMounted();
   void beginUnmount();
   void runUnmountHelper(const QString &program, const QStringList &arguments);
   void reportUnmountFailure(const QString &reason);

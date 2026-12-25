@@ -33,6 +33,7 @@ public:
   // attempt fails (sync/* doesn't retry, the CLI does), and why a transfer
   // went to core/command instead, which the output pane then explains.
   void setStartedJob(const RcloneRcEngine::StartedJob &job);
+  bool isRunning() const { return mRunning; }
   bool wasSuccessful() const { return mSuccess; }
   bool isRunning() const { return mRunning; }
   bool wasCancelled() const { return mUserCancelled; }

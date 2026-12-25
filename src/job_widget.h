@@ -31,8 +31,8 @@ public:
   // Appends every line rclone prints to path, which rclone would have
   // written itself with --log-file. Call before the process starts.
   void setLogFile(const QString &path);
-  bool wasSuccessful() const { return mSuccess; }
   bool isRunning() const { return mRunning; }
+  bool wasSuccessful() const { return mSuccess; }
   bool wasCancelled() const { return mUserCancelled; }
   // What the card's own Retry and Close buttons do, for the Jobs tab's
   // "Retry failed" and "Clear finished".

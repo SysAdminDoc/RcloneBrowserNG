@@ -7,9 +7,11 @@
 #include "job_history.h"
 #include "list_of_job_options.h"
 #include "main_window.h"
+#include "mount_widget.h"
 #include "preferences_dialog.h"
 #include "rclone_installer.h"
 #include "schedule_dialog.h"
+#include "stream_widget.h"
 #include "transfer_dialog.h"
 #include "test_rclone.h"
 #include "utils.h"
@@ -166,6 +168,21 @@ private:
   static bool writeFile(const QString &path, const QByteArray &data) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+  // A stand-in rclone that runs until it's stopped.
+  static QProcess *startStub(QObject *parent, const QString &key) {
+    auto *process = new QProcess(parent);
+    process->start(RCLONE_STUB_PATH, {"mount", key});
+    process->waitForStarted(60000);
+    return process;
+  }
+
+  static QString statusWith(QWidget *window, const QString &text) {
+    for (QLabel *label : window->findChildren<QLabel *>()) {
+      if (label->text().contains(text)) {
+        return label->text();
+      }
+    }
+    return QString();
   }
 
 private slots:
@@ -630,6 +647,78 @@ private slots:
     QVERIFY2(said.at(0).contains("second"), qPrintable(said.at(0)));
     QFile::remove(JobHistoryStore::GetPersistenceFilePath());
     window.close();
+  }
+
+  void trayStopsEveryJob() {
+    QTemporaryDir dir;
+    MainWindow window(false);
+    auto *stopAll = window.findChild<QAction *>("trayStopAllJobs");
+    QVERIFY(stopAll != nullptr);
+    auto *menu = qobject_cast<QMenu *>(stopAll->parent());
+    QVERIFY(menu != nullptr);
+    emit menu->aboutToShow();
+    QVERIFY(!stopAll->isEnabled());
+
+    JobWidget job(startStub(&window, dir.filePath("job")), "Copy photos", {},
+                  "a", "b");
+    // Built the way a serve's card is, outside the Jobs tab.
+    StreamWidget serve(startStub(&window, dir.filePath("serve")),
+                       new QProcess(&window), "remote:docs",
+                       "rclone serve http");
+    emit menu->aboutToShow();
+    QVERIFY(stopAll->isEnabled());
+    stopAll->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!statusWith(&window, "Stopped 2 jobs").isEmpty(),
+                             30000);
+    QVERIFY(!job.isRunning());
+    QVERIFY(!serve.isRunning());
+    emit menu->aboutToShow();
+    QVERIFY(!stopAll->isEnabled());
+    window.close();
+  }
+
+  void trayUnmountsAllButTheOneStillUploading() {
+#if !defined(Q_OS_WIN32)
+    QSKIP("only a mount on Windows can be asked about its uploads");
+#else
+    QTemporaryDir dir;
+    const auto answer = [&dir](const QString &name, const QByteArray &queue) {
+      QFile file(dir.filePath(name + ".queue"));
+      return file.open(QIODevice::WriteOnly) &&
+             file.write(queue) == queue.size();
+    };
+    QVERIFY(answer("busy", R"({"queue":[{"name":"a.txt","size":10}]})"));
+    QVERIFY(answer("idle", R"({"queue":[]})"));
+
+    MainWindow window(false);
+    const QString before = GetRclone();
+    const auto restore = qScopeGuard([before] { SetRclone(before); });
+    SetRclone(RCLONE_STUB_PATH);
+    auto *unmountAll = window.findChild<QAction *>("trayUnmountAll");
+    QVERIFY(unmountAll != nullptr);
+    auto *menu = qobject_cast<QMenu *>(unmountAll->parent());
+    QVERIFY(menu != nullptr);
+    emit menu->aboutToShow();
+    QVERIFY(!unmountAll->isEnabled());
+
+    const QString busyKey = dir.filePath("busy");
+    const QString idleKey = dir.filePath("idle");
+    MountWidget busy(startStub(&window, busyKey), "photos:", "Q:", busyKey,
+                     "user", "pass");
+    MountWidget idle(startStub(&window, idleKey), "docs:", "R:", idleKey,
+                     "user", "pass");
+    emit menu->aboutToShow();
+    QVERIFY(unmountAll->isEnabled());
+    unmountAll->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !statusWith(&window, "Unmounted 1 of 2 mounts").isEmpty(), 60000);
+    const QString said = statusWith(&window, "Unmounted 1 of 2 mounts");
+    QVERIFY2(said.contains("photos: on Q: (1 file still uploading)"),
+             qPrintable(said));
+    QVERIFY(busy.isRunning());
+    QVERIFY(!idle.isRunning());
+    window.close();
+#endif
   }
 
   void scheduleDialogControls() {

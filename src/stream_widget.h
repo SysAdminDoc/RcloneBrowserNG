@@ -16,6 +16,7 @@ public:
   // Turns the card into a serve's: where to connect, the login and who
   // can reach it.
   void showServe(const ServeArgs::Plan &plan);
+  bool isRunning() const { return mRunning; }
 
 public slots:
   void cancel();

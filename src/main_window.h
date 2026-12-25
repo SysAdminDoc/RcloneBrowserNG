@@ -178,6 +178,12 @@ private:
   QHash<QUuid, QTimer *> mWatchTimers;
   QSet<QUuid> mPausedWatchTasks;
 
+  // What the tray's stop entries do: act at once, then say how it went in the
+  // status bar and a tray message.
+  void stopAllJobs();
+  void unmountAll();
+  void reportFromTray(const QString &title, const QString &message);
+
   Q_INVOKABLE bool canClose();
   void closeEvent(QCloseEvent *ev) override;
   bool eventFilter(QObject *obj, QEvent *event) override;

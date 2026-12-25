@@ -208,7 +208,19 @@ QString MountWidget::lastOutputLine() const {
   return lines.isEmpty() ? QString() : lines.last().trimmed();
 }
 
+QString MountWidget::label() const { return ui.info->text(); }
+
+bool MountWidget::takeScheduledRemount() {
+  if (!mRemountScheduled) {
+    return false;
+  }
+  mRemountScheduled = false;
+  UiPolish::SetStatus(ui.showDetails, "idle", "Unmounted");
+  return true;
+}
+
 void MountWidget::setRemountScheduled(int delayMs, int attempt) {
+  mRemountScheduled = true;
   ui.keepMounted->setEnabled(false);
   UiPolish::SetStatus(
       ui.showDetails, "warning",
@@ -522,6 +534,13 @@ void MountWidget::confirmNoPendingVfsUploads(std::function<void(bool)> callback)
   });
 }
 
+void MountWidget::readVfsUploads(UploadsCallback callback) {
+  readVfsCache([callback = std::move(callback)](
+                   const VfsCacheReading &reading, const QString &error) {
+    callback(reading.pending, error);
+  });
+}
+
 void MountWidget::runUnmountHelper(const QString &program,
                                    const QStringList &arguments) {
   // startDetached told us nothing: a umount that refused because the volume
@@ -650,29 +669,66 @@ void MountWidget::cancel() {
   }
 
 #if defined(Q_OS_WIN32)
-  mStopping = true;
-  ui.keepMounted->setEnabled(false);
-  ui.cancel->setEnabled(false);
-  ui.cancel->setToolTip("Checking pending uploads...");
-  UiPolish::SetStatus(ui.showDetails, "warning", "Checking uploads");
+  showCheckingUploads();
   confirmNoPendingVfsUploads([this](bool allowUnmount) {
     if (!mRunning) {
       return;
     }
     if (!allowUnmount) {
-      mRemountRequested = false;
-      mStopping = false;
-      ui.keepMounted->setEnabled(true);
-      ui.cancel->setEnabled(true);
-      UiPolish::SetCompactToolButton(ui.cancel, "Unmount",
-                                     "Unmount this remote.");
-      UiPolish::SetStatus(ui.showDetails, "success", "Mounted");
+      stayMounted();
       return;
     }
     beginUnmount();
   });
   return;
 #else
+  mStopping = true;
+  beginUnmount();
+#endif
+}
+
+void MountWidget::showCheckingUploads() {
+  mStopping = true;
+  ui.keepMounted->setEnabled(false);
+  ui.cancel->setEnabled(false);
+  ui.cancel->setToolTip("Checking pending uploads...");
+  UiPolish::SetStatus(ui.showDetails, "warning", "Checking uploads");
+}
+
+void MountWidget::stayMounted() {
+  mRemountRequested = false;
+  mStopping = false;
+  ui.keepMounted->setEnabled(true);
+  ui.cancel->setEnabled(true);
+  UiPolish::SetCompactToolButton(ui.cancel, "Unmount", "Unmount this remote.");
+  UiPolish::SetStatus(ui.showDetails, "success", "Mounted");
+}
+
+void MountWidget::unmountUnlessUploading(
+    std::function<void(const QString &)> kept) {
+  if (!mRunning || mStopping) {
+    return;
+  }
+#if defined(Q_OS_WIN32)
+  showCheckingUploads();
+  readVfsUploads([this, kept](const VfsUploadState &state, const QString &) {
+    if (!mRunning) {
+      return;
+    }
+    if (state.valid && !state.hasPendingUploads()) {
+      beginUnmount();
+      return;
+    }
+    stayMounted();
+    kept(!state.valid ? QString("couldn't check for uploads")
+         : state.pendingFiles == 1
+             ? QString("1 file still uploading")
+             : QString("%1 files still uploading").arg(state.pendingFiles));
+  });
+#else
+  // Mounts run without a remote control here, so there's nothing to ask, as
+  // with the card's own Unmount.
+  Q_UNUSED(kept);
   mStopping = true;
   beginUnmount();
 #endif

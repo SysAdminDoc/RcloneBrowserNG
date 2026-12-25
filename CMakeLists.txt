@@ -776,7 +776,12 @@ if(BUILD_TESTING)
   target_link_libraries(accessibility_smoke_test rb_ui_objects)
   set_target_properties(accessibility_smoke_test PROPERTIES AUTOUIC ON)
   target_include_directories(accessibility_smoke_test PRIVATE src)
-  target_compile_definitions(accessibility_smoke_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
+  add_executable(rclone_stub tests/rclone_stub.cpp)
+  set_target_properties(rclone_stub PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+  add_dependencies(accessibility_smoke_test rclone_stub)
+  target_compile_definitions(accessibility_smoke_test PRIVATE
+    RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}"
+    RCLONE_STUB_PATH="$<TARGET_FILE:rclone_stub>")
   target_link_libraries(accessibility_smoke_test Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
     target_link_libraries(accessibility_smoke_test version advapi32 iphlpapi wbemuuid ole32 oleaut32)
