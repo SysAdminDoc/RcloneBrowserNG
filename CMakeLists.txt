@@ -327,8 +327,7 @@ if(BUILD_TESTING)
   target_link_libraries(parsing_regression_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   add_test(NAME parsing_regression_test COMMAND parsing_regression_test)
 
-  # Stands in for the rclone binary: starts, ignores its arguments, sleeps
-  # past the RC startup budget. A blocking implementation cannot pass.
+  # Stands in for an rclone that's slow to serve, or never does.
   add_executable(sleepy_stub tests/sleepy_stub.cpp)
   set_target_properties(sleepy_stub PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 
@@ -345,8 +344,11 @@ if(BUILD_TESTING)
     src/rclone_capabilities.cpp
     src/utils.cpp
   )
+  add_dependencies(rc_route_test sleepy_stub)
   target_include_directories(rc_route_test PRIVATE src tests)
-  target_compile_definitions(rc_route_test PRIVATE RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
+  target_compile_definitions(rc_route_test PRIVATE
+    SLEEPY_STUB_PATH="$<TARGET_FILE:sleepy_stub>"
+    RCLONE_BROWSER_VERSION="${RCLONE_BROWSER_VERSION}")
   target_link_libraries(rc_route_test Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
   if(WIN32)
     target_link_libraries(rc_route_test advapi32)

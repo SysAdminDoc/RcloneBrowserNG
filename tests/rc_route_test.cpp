@@ -339,6 +339,27 @@ private slots:
              QStringList() << "keep.txt" << "sub/keep2.txt");
   }
 
+  // On a PC that's short of memory rcd took longer than five seconds to
+  // answer, and the transfer was refused.
+  void aSlowDaemonStillStartsItsJob() {
+    const QString source = makeTree("src-slow");
+    const QString dest = QDir(mDir.path()).filePath("dst-slow");
+    qputenv("SLEEPY_STUB_SECONDS", "8");
+    qputenv("SLEEPY_STUB_RCLONE", mRclone.toLocal8Bit());
+    SetRclone(QString::fromLocal8Bit(SLEEPY_STUB_PATH));
+    const auto restore = qScopeGuard([this]() {
+      qunsetenv("SLEEPY_STUB_SECONDS");
+      qunsetenv("SLEEPY_STUB_RCLONE");
+      SetRclone(mRclone);
+    });
+
+    RcloneRcEngine engine;
+    bool started = false;
+    runAndWait(engine, {"copy", source, dest}, &started);
+    QVERIFY2(started, "the transfer never started");
+    QCOMPARE(filesUnder(dest).size(), 4);
+  }
+
   // --one-file-system is a real rclone flag that options/info does not list,
   // so it cannot be mapped. Dropping it would change what the transfer does,
   // so the whole request falls back to running the CLI in the daemon.

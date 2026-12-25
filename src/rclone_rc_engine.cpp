@@ -5,7 +5,9 @@
 #include "utils.h"
 
 namespace {
-constexpr int kRcStartTimeoutMs = 5000;
+// A PC short of memory took longer than five seconds to bring rcd up. A
+// daemon that quits ends the wait at once.
+constexpr int kRcStartTimeoutMs = 30000;
 constexpr int kRcRequestTimeoutMs = 10000;
 // Asking what a transfer's source is makes the daemon open the remote, which
 // on a cold start means signing in and walking the path.
@@ -288,7 +290,9 @@ void RcloneRcEngine::pollUntilReady(const QElapsedTimer &deadline,
   if (restartIfStale(generation)) {
     return;
   }
-  if (deadline.elapsed() >= kRcStartTimeoutMs) {
+  const int left = kRcStartTimeoutMs - static_cast<int>(deadline.elapsed());
+  if (left <= 0 ||
+      (mProcess && mProcess->state() == QProcess::NotRunning)) {
     QString output;
     if (mProcess) {
       output = QString::fromUtf8(mProcess->readAll()).trimmed();
@@ -314,7 +318,8 @@ void RcloneRcEngine::pollUntilReady(const QElapsedTimer &deadline,
               QTimer::singleShot(50, this, [this, deadline, generation]() {
                 pollUntilReady(deadline, generation);
               });
-            });
+            },
+            qMin(left, kRcRequestTimeoutMs));
 }
 
 void RcloneRcEngine::loadCapabilities() {

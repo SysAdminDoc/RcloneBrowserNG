@@ -55,22 +55,25 @@ private slots:
                             .arg(returnedAfterMs)));
     QVERIFY2(!resolved, "startup must not resolve on the calling stack");
 
-    // It still finishes, and it reports the failure rather than hanging.
-    QTRY_VERIFY_WITH_TIMEOUT(resolved, 30000);
-    QVERIFY2(!reportedError.isEmpty(),
-             "a stub that never serves rc must be reported as a failure");
+    // It still gives up in the end, with what the daemon printed.
+    QTRY_VERIFY_WITH_TIMEOUT(resolved, 45000);
+    QCOMPARE(reportedError, QString("the sleepy stub is up"));
   }
 
   void rcEngineCoalescesConcurrentStarts() {
     // Two transfers started together must not race two daemons onto two
-    // ports; the second rides along with the first.
+    // ports; the second rides along with the first. This daemon quits at
+    // once, so neither waits out the startup budget.
+    qputenv("SLEEPY_STUB_SECONDS", "0");
+    const auto restore =
+        qScopeGuard([]() { qunsetenv("SLEEPY_STUB_SECONDS"); });
     RcloneRcEngine engine;
     int resolutions = 0;
     engine.ensureStartedAsync(this,
                               [&resolutions](bool, const QString &) { resolutions++; });
     engine.ensureStartedAsync(this,
                               [&resolutions](bool, const QString &) { resolutions++; });
-    QTRY_COMPARE_WITH_TIMEOUT(resolutions, 2, 30000);
+    QTRY_COMPARE_WITH_TIMEOUT(resolutions, 2, 20000);
   }
 
   void scheduleListingIsAsynchronous() {
