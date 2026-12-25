@@ -50,6 +50,19 @@ private slots:
     QCOMPARE(FormatUploadByteSize(1536), QString("1.5 K"));
   }
 
+  // rclone 1.76.1 answers this right after a write, before its first count.
+  void aCacheRcloneHasNotCountedSaysSo() {
+    const QByteArray early = R"({"diskCache":{"bytesUsed":0,"files":1}})";
+    QCOMPARE(ParseVfsCacheBytes(early), kVfsCacheNotCounted);
+    VfsCacheReading reading;
+    reading.pending = ParseVfsQueueState("{}");
+    reading.cacheBytes = ParseVfsCacheBytes(early);
+    QCOMPARE(DescribeVfsCache(reading),
+             QString("Waiting to upload: nothing. Cache: not counted yet."));
+    QCOMPARE(ParseVfsCacheBytes(R"({"diskCache":{"bytesUsed":0,"files":0}})"),
+             qint64(0));
+  }
+
   // What a mount card reads, from a real VFS behind rclone's rc. rclone
   // serve webdav keeps a VFS the way a mount does, without a drive letter.
   // With --vfs-write-back 1h a file written through it waits in the cache,
@@ -92,7 +105,10 @@ private slots:
                          QString("127.0.0.1:%1").arg(webdavPort), "--rc",
                          "--rc-addr", rcAddr, "--rc-no-auth",
                          "--vfs-cache-mode", "writes", "--vfs-write-back",
-                         "1h", "--cache-dir", dir.filePath("cache")});
+                         "1h", "--cache-dir", dir.filePath("cache"),
+                         // rclone counts the cache's size on this pass,
+                         // once a minute by default, and says 0 until then.
+                         "--vfs-cache-poll-interval", "1s"});
     QVERIFY(serve.waitForStarted(30000));
     const auto stopServe = qScopeGuard([&serve]() {
       serve.kill();
@@ -130,9 +146,10 @@ private slots:
     QVERIFY2(reading.pending.valid, out.constData());
     QCOMPARE(reading.pending.pendingFiles, 1);
     QCOMPARE(reading.pending.pendingBytes, quint64(payload.size()));
-    QCOMPARE(rc({"vfs/stats"}), 0);
-    reading.cacheBytes = ParseVfsCacheBytes(out);
-    QVERIFY2(reading.cacheBytes > 0, out.constData());
+    QTRY_VERIFY2_WITH_TIMEOUT(
+        rc({"vfs/stats"}) == 0 &&
+            (reading.cacheBytes = ParseVfsCacheBytes(out)) > 0,
+        out.constData(), 30000);
     const QString line = DescribeVfsCache(reading);
     QVERIFY2(line.startsWith("Waiting to upload: 1 file (293 K). Cache: "),
              qPrintable(line));

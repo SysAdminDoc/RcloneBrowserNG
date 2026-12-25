@@ -123,7 +123,12 @@ qint64 ParseVfsCacheBytes(const QByteArray &statsJson) {
   if (!hasNumericValue(diskCache, "bytesUsed")) {
     return -1;
   }
-  return static_cast<qint64>(numericBytes(diskCache, "bytesUsed"));
+  const auto used = static_cast<qint64>(numericBytes(diskCache, "bytesUsed"));
+  if (used == 0 && hasNumericValue(diskCache, "files") &&
+      numericBytes(diskCache, "files") > 0) {
+    return kVfsCacheNotCounted;
+  }
+  return used;
 }
 
 QString DescribePendingUploads(const VfsUploadState &state) {
@@ -141,7 +146,9 @@ QString DescribePendingUploads(const VfsUploadState &state) {
 QString DescribeVfsCache(const VfsCacheReading &reading) {
   QString text = QStringLiteral("Waiting to upload: ") +
                  DescribePendingUploads(reading.pending) + QLatin1Char('.');
-  text += reading.cacheBytes < 0
+  text += reading.cacheBytes == kVfsCacheNotCounted
+              ? QStringLiteral(" Cache: not counted yet.")
+          : reading.cacheBytes < 0
               ? QStringLiteral(" No disk cache.")
               : QStringLiteral(" Cache: ") +
                     FormatUploadByteSize(

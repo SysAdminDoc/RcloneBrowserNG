@@ -24,12 +24,18 @@ QString FormatUploadByteSize(quint64 size);
 // unmount warning both quote these, so they always agree.
 struct VfsCacheReading {
   VfsUploadState pending;
-  // diskCache.bytesUsed, or -1 when the mount has no disk cache
-  // (--vfs-cache-mode off) or vfs/stats couldn't be read.
+  // diskCache.bytesUsed, -1 when the mount has no disk cache
+  // (--vfs-cache-mode off) or vfs/stats couldn't be read, or
+  // kVfsCacheNotCounted before rclone's first count.
   qint64 cacheBytes = -1;
 };
 
-// diskCache.bytesUsed from a vfs/stats answer, -1 when there's none.
+// rclone counts the cache's size on its clean pass (--vfs-cache-poll-interval,
+// a minute by default) and reports 0 bytes before that, even holding files.
+constexpr qint64 kVfsCacheNotCounted = -2;
+
+// diskCache.bytesUsed from a vfs/stats answer, -1 when there's none, or
+// kVfsCacheNotCounted when it holds files rclone hasn't counted yet.
 qint64 ParseVfsCacheBytes(const QByteArray &statsJson);
 // "2 files (14.0 M)", "1 file (size unknown)" or "nothing".
 QString DescribePendingUploads(const VfsUploadState &state);
