@@ -572,6 +572,12 @@ private slots:
         ":union,upstreams=':local:A :local,ignored.global.dry_run=false:B':",
         ":union,upstreams=':local:A :local,ignored.global.max_delete=1:B':"};
     QCOMPARE(JobOptions::DryRunArguments(saved), expected);
+    // --include is the user agent here, and the path after it is opened.
+    QCOMPARE(JobOptions::DryRunArguments(
+                 QStringList{"sync", "--user-agent", "--include",
+                             ":local,global.dry_run=false:s", "d"}),
+             (QStringList{"sync", "--dry-run", "--user-agent", "--include",
+                          ":local,ignored.global.dry_run=false:s", "d"}));
 
     auto sync = makeTask(JobOptions::Sync, true);
     sync->dest = "D:/t/dst,global.dry_run=1";

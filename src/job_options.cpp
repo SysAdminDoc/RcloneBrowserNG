@@ -1,5 +1,6 @@
 #include "job_options.h"
 #include "bwlimit_timetable.h"
+#include "rclone_flags.h"
 #include "rclone_number.h"
 #include "utils.h"
 #include <QDebug>
@@ -211,15 +212,12 @@ JobOptions::DeleteCaps JobOptions::DeleteCapsIn(const QStringList &args) {
   DeleteCaps caps;
   for (qsizetype i = 0; i < args.size(); i++) {
     const QString &arg = args.at(i);
-    QString name = arg;
-    QString value;
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
-    if (equals > 0) {
-      name = arg.left(equals);
-      value = arg.mid(equals + 1);
-    } else if ((arg == kCount || arg == kBytes) && i + 1 < args.size()) {
+    const QString name = equals > 0 ? arg.left(equals) : arg;
+    QString value = equals > 0 ? arg.mid(equals + 1) : QString();
+    if (RcloneFlags::TakesNext(arg) && i + 1 < args.size()) {
       value = args.at(++i);
-    } else {
+    } else if (equals <= 0) {
       continue;
     }
     if (name == kCount) {

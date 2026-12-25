@@ -1,9 +1,11 @@
+#include "rclone_flags.h"
 #include "sync_preview.h"
 #include "test_rclone.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -473,6 +475,11 @@ private slots:
     // A string flag takes the next argument, whatever it looks like.
     QTest::newRow("--backup-dir --fix-case")
         << QStringList{"sync", "--backup-dir", "--fix-case"} << true << false;
+    // --exclude is the user agent here, and rclone v1.76.1 renamed a.txt to
+    // A.txt.
+    QTest::newRow("--user-agent --exclude --fix-case")
+        << QStringList{"sync", "--user-agent", "--exclude", "--fix-case"}
+        << false << true;
   }
 
   void readsTheFlagsTheWayRcloneDoes() {
@@ -482,6 +489,44 @@ private slots:
     const SyncPreview::RunFlags flags = SyncPreview::FlagsIn(arguments);
     QCOMPARE(flags.backup, backup);
     QCOMPARE(flags.renames, renames);
+  }
+
+  // The list of flags that take no value, against the installed rclone's own
+  // help. A type after the name means it takes one, except -v's count.
+  void knowsWhichFlagsTakeAValue() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
+    }
+    static const QRegularExpression flag(
+        "^ {2,6}(?:-([a-zA-Z]), )? *--([a-z0-9-]+)(?: (\\S+))?(?:  .*)?$");
+    int switches = 0;
+    for (const QStringList &help :
+         {QStringList{"help", "flags"}, QStringList{"sync", "--help"},
+          QStringList{"move", "--help"}, QStringList{"bisync", "--help"}}) {
+      QProcess proc;
+      proc.start(rclone, help);
+      QVERIFY(proc.waitForFinished(60000));
+      const QStringList lines =
+          QString::fromUtf8(proc.readAllStandardOutput()).remove('\r').split(
+              '\n');
+      for (const QString &line : lines) {
+        const QRegularExpressionMatch match = flag.match(line);
+        // `help flags` has a --name of its own.
+        if (!match.hasMatch() || match.captured(2) == "name") {
+          continue;
+        }
+        const QString type = match.captured(3);
+        const bool takes = !type.isEmpty() && type != "count";
+        switches += takes ? 0 : 1;
+        QVERIFY2(RcloneFlags::TakesNext("--" + match.captured(2)) == takes,
+                 qPrintable(line));
+        QVERIFY2(match.captured(1).isEmpty() ||
+                     RcloneFlags::TakesNext("-" + match.captured(1)) == takes,
+                 qPrintable(line));
+      }
+    }
+    QVERIFY2(switches > 200, qPrintable(QString::number(switches)));
   }
 
   // A bisync's dry run keeps its caps and stops where the real run would,
@@ -770,6 +815,8 @@ private slots:
                        "r,global.max_delete=1:x",
                        "--filter=r,global.max_delete=2:y",
                        "--user-agent=r,global.max_delete=3:z",
+                       "--user-agent",
+                       "r,global.max_delete=4:z",
                        "s",
                        "d"}
         << none << none;

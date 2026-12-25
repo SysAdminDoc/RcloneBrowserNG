@@ -1,5 +1,6 @@
 #include "sync_preview.h"
 #include "connection_string.h"
+#include "rclone_flags.h"
 
 namespace SyncPreview {
 
@@ -249,9 +250,6 @@ QString CommandName(Command command) {
 }
 
 RunFlags FlagsIn(const QStringList &arguments) {
-  static const QStringList kPatternFlags{QStringLiteral("--exclude"),
-                                         QStringLiteral("--include"),
-                                         QStringLiteral("--filter")};
   static const QStringList kStringFlags{
       QStringLiteral("--backup-dir"), QStringLiteral("--backup-dir1"),
       QStringLiteral("--backup-dir2"), QStringLiteral("--suffix")};
@@ -263,27 +261,18 @@ RunFlags FlagsIn(const QStringList &arguments) {
   bool bools[3] = {false, false, false};
   for (qsizetype i = 0; i < arguments.size(); i++) {
     const QString &arg = arguments.at(i);
-    if (kPatternFlags.contains(arg)) {
-      i++; // its pattern, which can look like a flag
-      continue;
-    }
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
     const QString name = equals > 0 ? arg.left(equals) : arg;
+    QString value = equals > 0 ? arg.mid(equals + 1) : QString();
+    if (RcloneFlags::TakesNext(arg) && i + 1 < arguments.size()) {
+      value = arguments.at(++i); // even one that looks like a flag
+    }
     const qsizetype stringAt = kStringFlags.indexOf(name);
     const qsizetype boolAt = kBoolFlags.indexOf(name);
     if (stringAt >= 0) {
-      // A string flag takes the next argument when it has no =value, even
-      // one that starts with --.
-      QString value;
-      if (equals > 0) {
-        value = arg.mid(equals + 1);
-      } else if (i + 1 < arguments.size()) {
-        value = arguments.at(++i);
-      }
       strings[stringAt] = !value.isEmpty();
     } else if (boolAt >= 0) {
-      bools[boolAt] =
-          equals < 0 || !IsGoFalse(QStringView(arg).mid(equals + 1));
+      bools[boolAt] = equals < 0 || !IsGoFalse(value);
     }
   }
   RunFlags flags;
@@ -314,11 +303,8 @@ QStringList EffectiveArguments(const QStringList &arguments,
   // rclone sets a path's global. options when it opens the path, so one
   // from a later path wins. It opens the source and the destination first
   // (cmd.NewFsSrcDst), and the rest come below. Only these flags name a
-  // path, and a pattern is never opened, whatever it looks like. The first
-  // argument that isn't a flag is the command.
-  static const QStringList kPatternFlags{QStringLiteral("--exclude"),
-                                         QStringLiteral("--include"),
-                                         QStringLiteral("--filter")};
+  // path, and no other flag's value is opened, whatever it looks like. The
+  // first argument that's neither a flag nor a flag's value is the command.
   enum PathFlag { BackupDir, BackupDir1, BackupDir2, CompareDest, CopyDest };
   static const QStringList kPathFlags{
       QStringLiteral("--backup-dir"), QStringLiteral("--backup-dir1"),
@@ -335,21 +321,15 @@ QStringList EffectiveArguments(const QStringList &arguments,
       positional << arg;
       continue;
     }
-    if (kPatternFlags.contains(arg)) {
-      i++; // its pattern
-      continue;
-    }
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
+    QString value = equals > 0 ? arg.mid(equals + 1) : QString();
+    if (RcloneFlags::TakesNext(arg) && i + 1 < all.size()) {
+      value = all.at(++i); // even one that starts with -
+    }
     const qsizetype flag = kPathFlags.indexOf(equals > 0 ? arg.left(equals)
                                                          : arg);
     if (flag < 0) {
       continue;
-    }
-    QString value;
-    if (equals > 0) {
-      value = arg.mid(equals + 1);
-    } else if (i + 1 < all.size()) {
-      value = all.at(++i); // even one that starts with -
     }
     // Both are lists. An environment variable's value is a CSV list, and
     // each one on the command line adds to it.
