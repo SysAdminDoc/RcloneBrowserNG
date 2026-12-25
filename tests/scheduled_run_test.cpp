@@ -143,6 +143,33 @@ private:
     return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -2;
   }
 
+  struct Answer {
+    int exitCode = -1;
+    QString out;
+    QString err;
+  };
+
+  // What the app prints for these arguments. The exit code stays -1 when it
+  // opened its window instead of answering.
+  Answer ask(const QStringList &arguments) {
+    QProcess proc;
+    proc.setProcessEnvironment(mEnv);
+    proc.start(mApp, arguments);
+    if (!proc.waitForFinished(60000)) {
+      proc.kill();
+      proc.waitForFinished();
+      return Answer();
+    }
+    Answer answer;
+    answer.exitCode =
+        proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -2;
+    answer.out = QString::fromUtf8(proc.readAllStandardOutput());
+    answer.err = QString::fromUtf8(proc.readAllStandardError());
+    answer.out.remove('\r');
+    answer.err.remove('\r');
+    return answer;
+  }
+
 private slots:
   void initTestCase() {
     mRclone = qEnvironmentVariable("RCLONE_BROWSER_TEST_RCLONE");
@@ -288,6 +315,26 @@ private slots:
 
   void reportsAMissingTask() {
     QCOMPARE(runTask("No Such Task"), 1);
+  }
+
+  void helpListsEveryFlag() {
+    const Answer help = ask({"--help"});
+    QCOMPARE(help.exitCode, 0);
+    for (const char *flag :
+         {"--help", "--version", "--list-tasks", "--run-task", "--require-ac",
+          "--require-unmetered", "--send-to", "--minimized", "--tray"}) {
+      QVERIFY2(help.out.contains(QString("\n  %1 ").arg(flag)), flag);
+    }
+  }
+
+  // A typo used to open the window as if nothing was wrong.
+  void anUnknownFlagIsRefused() {
+    const Answer typo = ask({"--run-tsak", "Nightly Copy"});
+    QCOMPARE(typo.exitCode, 2);
+    QVERIFY2(typo.err.contains("--run-tsak"), qPrintable(typo.err));
+    QVERIFY2(typo.err.contains("\n  --run-task "), qPrintable(typo.err));
+    // What follows --run-task is a task's name, dashes and all.
+    QCOMPARE(runTask("--nightly"), 1);
   }
 
   // rclone stops at the start over a limit it refuses, so the run says

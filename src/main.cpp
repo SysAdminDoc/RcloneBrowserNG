@@ -13,18 +13,22 @@
 #include "utils.h"
 #include "vss_snapshot.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <memory>
 
 namespace {
-bool writePasswordCommandOutput(const QString &password) {
-  const QByteArray output = password.toUtf8() + '\n';
+// Windows gives a windowed program no output of its own at a prompt, so this
+// borrows the prompt's console.
+bool writeOutput(const QByteArray &output, bool toStderr = false) {
 #if defined(Q_OS_WIN32)
-  HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+  const DWORD which = toStderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE;
+  HANDLE handle = GetStdHandle(which);
   if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
     AttachConsole(ATTACH_PARENT_PROCESS);
-    handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    handle = GetStdHandle(which);
   }
   if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
     return false;
@@ -35,9 +39,61 @@ bool writePasswordCommandOutput(const QString &password) {
                    static_cast<DWORD>(output.size()), &written, nullptr) &&
          written == static_cast<DWORD>(output.size());
 #else
-  QTextStream(stdout) << QString::fromUtf8(output);
+  QTextStream(toStderr ? stderr : stdout) << QString::fromUtf8(output);
   return true;
 #endif
+}
+
+struct Flag {
+  const char *name;
+  const char *value;
+  const char *help;
+};
+
+// Every flag the app takes, in the order --help lists them.
+constexpr Flag kFlags[] = {
+    {"--help", "", "Print this list and exit"},
+    {"--version", "", "Print the version and exit"},
+    {"--list-tasks", "", "Print the names of the saved tasks and exit"},
+    {"--run-task", " NAME", "Run a saved task without opening a window"},
+    {RunConditions::kRequireAcFlag, "",
+     "With --run-task, skip the run on battery power"},
+    {RunConditions::kRequireUnmeteredFlag, "",
+     "With --run-task, skip the run on a metered connection"},
+    {"--send-to", " FILE...", "Open the app and upload these files"},
+    {"--minimized", "", "Start in the tray"},
+    {"--tray", "", "Same as --minimized"},
+};
+
+QByteArray usage() {
+  QString text = QStringLiteral("Usage: Rclone Browser NG [options]\n\n");
+  for (const Flag &flag : kFlags) {
+    text += QStringLiteral("  ") +
+            (QString::fromLatin1(flag.name) + QLatin1String(flag.value))
+                .leftJustified(22) +
+            QLatin1String(flag.help) + QLatin1Char('\n');
+  }
+  return text.toUtf8();
+}
+
+// The first argument that looks like a flag and isn't one, or nothing.
+QString unknownFlag(const QStringList &arguments) {
+  for (qsizetype i = 1; i < arguments.size(); ++i) {
+    const QString argument = arguments.at(i);
+    if (argument == QLatin1String("--run-task")) {
+      // A task's name comes next, whatever it starts with.
+      ++i;
+      continue;
+    }
+    if (argument.startsWith(QLatin1String("--")) &&
+        std::none_of(std::begin(kFlags), std::end(kFlags),
+                     [&argument](const Flag &flag) {
+                       return argument == QLatin1String(flag.name);
+                     })) {
+      return argument;
+    }
+  }
+  return QString();
 }
 } // namespace
 
@@ -71,6 +127,21 @@ int main(int argc, char *argv[]) {
                           << "\n";
       return 0;
     }
+    if (std::strcmp(argv[i], "--help") == 0) {
+      return writeOutput(usage()) ? 0 : 1;
+    }
+  }
+
+  // A mistyped flag used to open the window as if nothing was wrong.
+  QStringList given;
+  for (int i = 0; i < argc; ++i) {
+    given << QString::fromLocal8Bit(argv[i]);
+  }
+  const QString unknown = unknownFlag(given);
+  if (!unknown.isEmpty() && !IsRclonePasswordCommandRequest(given)) {
+    writeOutput("Unknown option " + unknown.toUtf8() + "\n\n" + usage(),
+                true);
+    return 2;
   }
 
   QApplication app(argc, argv);
@@ -116,7 +187,7 @@ int main(int argc, char *argv[]) {
       qCritical().noquote() << error;
       return 1;
     }
-    return writePasswordCommandOutput(password) ? 0 : 1;
+    return writeOutput(password.toUtf8() + '\n') ? 0 : 1;
   }
 
 // initialize SSL libraries
