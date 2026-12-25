@@ -1,4 +1,5 @@
 #include "rclone_installer.h"
+#include "http1_request.h"
 #include "pgp_clearsign.h"
 #include "rclone_security_floor.h"
 
@@ -479,7 +480,7 @@ void Download::stopWork() {
 void Download::get(const QUrl &url,
                    std::function<void(const QByteArray &)> done,
                    bool reportProgress) {
-  QNetworkRequest request(url);
+  QNetworkRequest request = Http1Request(url);
   // Gives up after this long with no data, however long the whole file takes.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
   request.setTransferTimeout(std::chrono::milliseconds(kTransferTimeoutMs));

@@ -1,4 +1,5 @@
 #include "rclone_rc_engine.h"
+#include "http1_request.h"
 #include "rc_certificate.h"
 #include "rclone_capabilities.h"
 #include "utils.h"
@@ -1138,8 +1139,7 @@ QJsonObject RcloneRcEngine::postSync(const QString &path,
 }
 
 QNetworkRequest RcloneRcEngine::request(const QString &path) const {
-  QUrl url(mUrl + path);
-  QNetworkRequest req(url);
+  QNetworkRequest req = Http1Request(QUrl(mUrl + path));
   req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   const QByteArray credential =
       QString("%1:%2").arg(mUser, mPass).toUtf8().toBase64();

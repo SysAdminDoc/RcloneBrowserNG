@@ -1,5 +1,6 @@
 #include "task_notify.h"
 #include "app_log.h"
+#include "http1_request.h"
 #include "utils.h"
 
 #include <QtNetwork>
@@ -58,7 +59,7 @@ void SendAndWait(const QString &heartbeatUrl, const QString &webhookUrl,
   QString urlError;
   if (!heartbeatUrl.isEmpty()) {
     if (ParseHttpUrl(heartbeatUrl, &endpoint, &urlError)) {
-      track(network.get(QNetworkRequest(HeartbeatEndpoint(endpoint, success))),
+      track(network.get(Http1Request(HeartbeatEndpoint(endpoint, success))),
             "heartbeat");
     } else {
       AppLog::Write(AppLog::Level::Warning, "schedule",
@@ -67,7 +68,7 @@ void SendAndWait(const QString &heartbeatUrl, const QString &webhookUrl,
   }
   if (!webhookUrl.isEmpty()) {
     if (ParseHttpUrl(webhookUrl, &endpoint, &urlError)) {
-      QNetworkRequest request(endpoint);
+      QNetworkRequest request = Http1Request(endpoint);
       request.setHeader(QNetworkRequest::ContentTypeHeader,
                         "application/json");
       track(network.post(request, WebhookBody(taskName, success, error)),

@@ -1,3 +1,4 @@
+#include "http1_request.h"
 #include "utils.h"
 
 #include <QDir>
@@ -163,6 +164,37 @@ private slots:
       QVERIFY(env.contains("PATH"));
     }
     SetRclonePassword(QString());
+  }
+
+  // Qt CVE-2026-134946 is in HTTP/2, so no request may negotiate it.
+  void noRequestUsesHttp2() {
+    const QNetworkRequest request = Http1Request(QUrl("https://example.com/"));
+    QCOMPARE(request.url(), QUrl("https://example.com/"));
+    QVERIFY(!request.attribute(QNetworkRequest::Http2AllowedAttribute, true)
+                 .toBool());
+
+    // A request built any other way would leave Qt's default on. A function
+    // that returns one has "const" after the bracket.
+    static const QRegularExpression built(
+        R"(QNetworkRequest(\s+\w+)?\s*[({](?!const\b))");
+    const QDir dir(sourceDir());
+    const QStringList files = dir.entryList({"*.cpp", "*.h"}, QDir::Files);
+    QVERIFY(!files.isEmpty());
+    for (const QString &name : files) {
+      if (name == "http1_request.h") {
+        continue;
+      }
+      QFile file(dir.filePath(name));
+      QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+      const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
+      for (int i = 0; i < lines.size(); ++i) {
+        QVERIFY2(!lines.at(i).contains(built),
+                 qPrintable(QString("%1:%2 builds a request without "
+                                    "Http1Request()")
+                                .arg(name)
+                                .arg(i + 1)));
+      }
+    }
   }
 };
 

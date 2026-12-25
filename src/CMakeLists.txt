@@ -176,6 +176,7 @@ set(OTHER
   job_widget.h
   mount_widget.h
   serve_args.h
+  http1_request.h
   stream_widget.h
   preferences_dialog.h
   icon_cache.h

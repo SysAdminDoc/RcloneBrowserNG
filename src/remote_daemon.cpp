@@ -1,4 +1,5 @@
 #include "remote_daemon.h"
+#include "http1_request.h"
 #include "job_options_store.h"
 #include "utils.h"
 
@@ -162,7 +163,7 @@ void Call(const Settings &settings, const QString &endpoint,
     return;
   }
 
-  QNetworkRequest request(QUrl(settings.url + endpoint));
+  QNetworkRequest request = Http1Request(QUrl(settings.url + endpoint));
   request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   if (!settings.user.isEmpty() || !settings.password.isEmpty()) {
     request.setRawHeader(

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include "dry_run_check.h"
+#include "http1_request.h"
 #include "job_options.h"
 #include "job_stats.h"
 #include "job_widget.h"
@@ -6055,8 +6056,8 @@ void MainWindow::sendHeartbeat(const QString &url, bool success) {
     mNetworkManager = new QNetworkAccessManager(this);
   }
 
-  QNetworkRequest req{TaskNotify::HeartbeatEndpoint(endpoint, success)};
-  QNetworkReply *reply = mNetworkManager->get(req);
+  QNetworkReply *reply = mNetworkManager->get(
+      Http1Request(TaskNotify::HeartbeatEndpoint(endpoint, success)));
   QTimer::singleShot(15000, reply, [reply]() {
     if (reply->isRunning()) {
       reply->abort();
@@ -6083,7 +6084,7 @@ void MainWindow::sendWebhook(const QString &url, const QString &taskName,
     mNetworkManager = new QNetworkAccessManager(this);
   }
 
-  QNetworkRequest req{endpoint};
+  QNetworkRequest req = Http1Request(endpoint);
   req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   QNetworkReply *reply = mNetworkManager->post(
       req, TaskNotify::WebhookBody(taskName, success, error));
@@ -6112,7 +6113,7 @@ void MainWindow::checkRcloneUpdate(const QString &currentVersion) {
   if (!mNetworkManager)
     mNetworkManager = new QNetworkAccessManager(this);
 
-  QNetworkReply *reply = mNetworkManager->get(QNetworkRequest(
+  QNetworkReply *reply = mNetworkManager->get(Http1Request(
       QUrl("https://api.github.com/repos/rclone/rclone/releases/latest")));
 
   QTimer::singleShot(10000, reply, [reply]() {
@@ -6250,7 +6251,7 @@ void MainWindow::checkBrowserUpdate(bool asked) {
   if (!mNetworkManager)
     mNetworkManager = new QNetworkAccessManager(this);
 
-  QNetworkReply *reply = mNetworkManager->get(QNetworkRequest(QUrl(
+  QNetworkReply *reply = mNetworkManager->get(Http1Request(QUrl(
       "https://api.github.com/repos/SysAdminDoc/RcloneBrowserNG/releases/"
       "latest")));
 
