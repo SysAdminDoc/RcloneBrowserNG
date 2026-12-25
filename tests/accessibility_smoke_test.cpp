@@ -479,9 +479,11 @@ private slots:
     QCOMPARE(limit->property("fieldState").toString(), QString("error"));
     QVERIFY2(limit->toolTip().contains("Transfers run without a limit"),
              qPrintable(limit->toolTip()));
+    // In the app the Limit is shared by the running transfers rather than
+    // given to each one, so a copied or exported command is where it shows.
     JobOptions job;
-    QVERIFY2(!job.getOptions().contains("--bwlimit"),
-             qPrintable(job.getOptions().join(' ')));
+    QVERIFY2(!job.getCommandLineOptions().contains("--bwlimit"),
+             qPrintable(job.getCommandLineOptions().join(' ')));
 
     limit->setText("08:00,512k 0900,off");
     emit limit->editingFinished();
@@ -497,7 +499,7 @@ private slots:
     QCOMPARE(limit->property("fieldState").toString(), QString());
     QCOMPARE(GetSettings()->value("Settings/globalBandwidthLimit").toString(),
              QString("08:00,512k 09:00,off"));
-    const QStringList options = job.getOptions();
+    const QStringList options = job.getCommandLineOptions();
     const qsizetype bwlimit = options.indexOf("--bwlimit");
     QVERIFY2(bwlimit >= 0 &&
                  options.value(bwlimit + 1) == "08:00,512k 09:00,off",
