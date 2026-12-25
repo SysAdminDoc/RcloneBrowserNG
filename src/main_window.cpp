@@ -7176,17 +7176,16 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
   auto *mount = new QProcess(this);
   mount->setProcessChannelMode(QProcess::MergedChannels);
 
-  // Windows unmounts via the rclone remote-control endpoint. Authenticate it
-  // with a random per-mount credential so the (otherwise unauthenticated)
-  // loopback rc can't be driven by another local process or a browser page
-  // (CVE-2026-41176 / CVE-2026-49980). The same credential is handed to the
-  // MountWidget so it can issue the authenticated core/quit on unmount.
-  QString rcAddr, rcUser, rcPass;
-#if defined(Q_OS_WIN32)
-  rcAddr = "localhost:" + QString::number(GetRcMountPort(folder));
-  rcUser = "rclonebrowser";
-  rcPass = MakeRcPassword();
-#endif
+  // Every mount gets an rclone remote-control endpoint: the card reads the
+  // uploads still waiting and the cache size from it, re-reads the listing
+  // through it, and Windows unmounts through it. Authenticate it with a random
+  // per-mount credential so the (otherwise unauthenticated) loopback rc can't
+  // be driven by another local process or a browser page (CVE-2026-41176 /
+  // CVE-2026-49980). The same credential is handed to the MountWidget.
+  const QString rcAddr =
+      "localhost:" + QString::number(GetRcMountPort(folder));
+  const QString rcUser = "rclonebrowser";
+  const QString rcPass = MakeRcPassword();
 
   auto widget =
       new MountWidget(mount, remote, folder, rcAddr, rcUser, rcPass,
@@ -7322,21 +7321,15 @@ void MainWindow::launchMount(const QString &remote, const QString &folder,
 
   QStringList args;
   args << mountCommand;
-
-#if defined(Q_OS_WIN32)
   args << "--rc";
   args << "--rc-addr" << rcAddr;
-#endif
-
   args.append(GetRcloneConf());
   args.append(mountOptions);
   args.append(mountBackendArgs);
   args << remote << folder;
 
   UseRclonePassword(mount);
-#if defined(Q_OS_WIN32)
   UseRcCredentials(mount, rcUser, rcPass);
-#endif
   mount->start(GetRclone(), args, QIODevice::ReadOnly);
 }
 

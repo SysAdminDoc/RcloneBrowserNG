@@ -65,8 +65,9 @@ private:
   QProcess *mProcess;
   QTimer *mHealthTimer = nullptr;
 
-  // Windows remote-control endpoint + per-mount credentials used to issue an
-  // authenticated unmount (empty on other platforms)
+  // The mount's remote-control endpoint and per-mount credentials, for the
+  // cache line, Refresh listing, the upload check before an unmount and the
+  // Windows core/quit (empty for a mount started without an rc)
   QString mRcAddr;
   QString mRcUser;
   QString mRcPass;
@@ -80,7 +81,7 @@ private:
                          int timeoutMs = 5000);
   void confirmNoPendingVfsUploads(std::function<void(bool)> callback);
 
-  // The cache line in the details, where the mount has an rc (Windows):
+  // The cache line in the details, where the mount has an rc:
   // the uploads waiting and the cache's size, read again every few seconds
   // while the details are open, and a button that re-reads the listing.
   QLabel *mVfsStatus = nullptr;

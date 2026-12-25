@@ -136,8 +136,8 @@ MountWidget::MountWidget(QProcess *process, const QString &remote,
   QTimer::singleShot(15000, this, &MountWidget::startHealthProbe);
   mHealthTimer->start();
 
-  // The mount's rc (Windows has one) tells what's still waiting to upload
-  // and how big the cache is, and can re-read the remote's folders.
+  // The mount's rc tells what's still waiting to upload and how big the
+  // cache is, and can re-read the remote's folders.
   if (!mRcAddr.isEmpty()) {
     auto *cacheLabel = new QLabel("Cache:", ui.details);
     mVfsStatus = new QLabel("Open the details to read the cache.", ui.details);
@@ -673,7 +673,12 @@ void MountWidget::cancel() {
     return;
   }
 
-#if defined(Q_OS_WIN32)
+  // A mount started without an rc has nothing to ask.
+  if (mRcAddr.isEmpty()) {
+    mStopping = true;
+    beginUnmount();
+    return;
+  }
   showCheckingUploads();
   confirmNoPendingVfsUploads([this](bool allowUnmount) {
     if (!mRunning) {
@@ -685,11 +690,6 @@ void MountWidget::cancel() {
     }
     beginUnmount();
   });
-  return;
-#else
-  mStopping = true;
-  beginUnmount();
-#endif
 }
 
 void MountWidget::showCheckingUploads() {
@@ -714,7 +714,12 @@ void MountWidget::unmountUnlessUploading(
   if (!mRunning || mStopping) {
     return;
   }
-#if defined(Q_OS_WIN32)
+  if (mRcAddr.isEmpty()) {
+    // Without an rc there's nothing to ask, as with the card's own Unmount.
+    mStopping = true;
+    beginUnmount();
+    return;
+  }
   showCheckingUploads();
   readVfsUploads([this, kept](const VfsUploadState &state, const QString &) {
     if (!mRunning) {
@@ -730,13 +735,6 @@ void MountWidget::unmountUnlessUploading(
              ? QString("1 file still uploading")
              : QString("%1 files still uploading").arg(state.pendingFiles));
   });
-#else
-  // Mounts run without a remote control here, so there's nothing to ask, as
-  // with the card's own Unmount.
-  Q_UNUSED(kept);
-  mStopping = true;
-  beginUnmount();
-#endif
 }
 
 void MountWidget::requestRemount() {

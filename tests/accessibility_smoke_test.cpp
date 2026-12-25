@@ -702,10 +702,10 @@ private slots:
     QVERIFY2(took < 3000, qPrintable(QString::number(took)));
   }
 
+  // Every platform's mount has an rc to ask. Only Windows unmounts through
+  // it: elsewhere fusermount or umount gets the made-up mount point and
+  // refuses, so the idle mount stays up there.
   void trayUnmountsAllButTheOneStillUploading() {
-#if !defined(Q_OS_WIN32)
-    QSKIP("only a mount on Windows can be asked about its uploads");
-#else
     QTemporaryDir dir;
     const auto answer = [&dir](const QString &name, const QByteArray &queue) {
       QFile file(dir.filePath(name + ".queue"));
@@ -735,15 +735,17 @@ private slots:
     emit menu->aboutToShow();
     QVERIFY(unmountAll->isEnabled());
     unmountAll->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !statusWith(&window, "Unmounted 1 of 2 mounts").isEmpty(), 60000);
-    const QString said = statusWith(&window, "Unmounted 1 of 2 mounts");
+    QTRY_VERIFY_WITH_TIMEOUT(!statusWith(&window, "of 2 mounts").isEmpty(),
+                             60000);
+    const QString said = statusWith(&window, "of 2 mounts");
     QVERIFY2(said.contains("photos: on Q: (1 file still uploading)"),
              qPrintable(said));
     QVERIFY(busy.isRunning());
+#if defined(Q_OS_WIN32)
+    QVERIFY2(said.startsWith("Unmounted 1 of 2 mounts"), qPrintable(said));
     QVERIFY(!idle.isRunning());
-    window.close();
 #endif
+    window.close();
   }
 
   void theSpinnerTakesAnyText() {
