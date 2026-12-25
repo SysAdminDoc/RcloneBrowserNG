@@ -1,5 +1,6 @@
 #include "job_options.h"
 #include "bwlimit_timetable.h"
+#include "connection_string.h"
 #include "rclone_flags.h"
 #include "rclone_number.h"
 #include "utils.h"
@@ -21,28 +22,44 @@ bool IsGoFalse(QStringView value) {
          value == u"false" || value == u"FALSE" || value == u"False";
 }
 
-// Renames each ",global.<key>" option in arg to ",ignored.global.<key>".
-// rclone's fspath.Parse ends a key only at = , or :, config.Get matches the
-// key exactly, and a key rclone doesn't know is ignored (measured on
-// v1.76.0), so the renamed option does nothing. An option always follows a
-// comma, and a colon always comes after it, since Parse refuses a config
-// string that ends before its path. Text with no colon after it is part of a
-// folder name or a pattern ("D:/x/dst,global.dry_run=1"), and renaming it
-// would point the dry run at another folder. Every remote inside a value is
-// covered too, a union's list of upstreams included, which a parse of one
-// path at a time would miss.
-void IgnoreGlobalOption(QString &arg, const QString &key) {
-  const QString needle = QStringLiteral(",global.") + key;
-  for (qsizetype at = arg.indexOf(needle); at >= 0;
-       at = arg.indexOf(needle, at + 1)) {
-    const qsizetype end = at + needle.size();
-    if (end < arg.size() &&
-        (arg.at(end) == QLatin1Char('=') || arg.at(end) == QLatin1Char(',') ||
-         arg.at(end) == QLatin1Char(':')) &&
-        arg.indexOf(QLatin1Char(':'), end) >= 0) {
-      arg.insert(at + 1, QStringLiteral("ignored."));
+// Renames each option in keys ("global.dry_run") to "ignored.<key>"
+// wherever rclone would read it from a path in args, a remote nested in
+// another one's option included. rclone ignores a key it doesn't know
+// (measured on v1.76.0), so the renamed option does nothing.
+QStringList IgnorePathOptions(QStringList args, const QStringList &keys) {
+  static const QStringList kPatternFlags{
+      QStringLiteral("--exclude"), QStringLiteral("--include"),
+      QStringLiteral("--filter"), QStringLiteral("-f")};
+  // A pattern is never opened as a path, so it keeps its text. A switch
+  // newer than the list in rclone_flags.h would make a flag look like its
+  // value here, so after any value that looks like a flag the patterns are
+  // renamed too. That only changes what the dry run lists.
+  bool certain = true;
+  QString owner; // the flag that takes this argument
+  for (QString &arg : args) {
+    const QString flag = std::exchange(owner, QString());
+    if (certain && kPatternFlags.contains(flag)) {
+      continue;
     }
+    const bool dashed = arg.startsWith(QLatin1Char('-'));
+    if (!flag.isEmpty()) {
+      certain = certain && !dashed;
+    } else if (RcloneFlags::TakesNext(arg)) {
+      owner = arg;
+      continue;
+    }
+    const qsizetype equals = dashed ? arg.indexOf(QLatin1Char('=')) : -1;
+    const QString name = equals > 0 ? arg.left(equals) : flag;
+    if (equals > 0 && kPatternFlags.contains(name)) {
+      continue;
+    }
+    // A flag's path is one path, except the lists of --union-upstreams and
+    // --combine-upstreams.
+    arg = arg.left(equals + 1) +
+          ConnectionString::IgnoreOptionsInValue(name, arg.mid(equals + 1),
+                                                 keys);
   }
+  return args;
 }
 
 QString backupDateToken() {
@@ -111,8 +128,9 @@ QStringList JobOptions::DryRunArguments(QStringList args) {
   // A path's global.max_delete or global.max_delete_size caps the run the
   // same way (addConfigToContext in fs/newfs.go), so the check renames
   // those too. A pattern is never opened as a path, so it keeps its text.
-  static const QStringList kGlobalCaps{QStringLiteral("max_delete"),
-                                       QStringLiteral("max_delete_size")};
+  static const QStringList kGlobalCaps{
+      QStringLiteral("global.max_delete"),
+      QStringLiteral("global.max_delete_size")};
   // A download of several selected items saves its --filter rules ahead of
   // the command, where the --dry-run added below split the first rule from
   // its flag and rclone refused the run. rclone reads a flag anywhere, so the
@@ -135,7 +153,7 @@ QStringList JobOptions::DryRunArguments(QStringList args) {
   args = KeepDryRunOn(args);
   const bool dropCaps = args.value(0) != QLatin1String("bisync");
   for (qsizetype i = 0; dropCaps && i < args.size();) {
-    QString arg = args.at(i);
+    const QString &arg = args.at(i);
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
     const QString name = equals > 0 ? arg.left(equals) : arg;
     if ((i > 0 && kPatternFlags.contains(args.at(i - 1))) ||
@@ -146,12 +164,11 @@ QStringList JobOptions::DryRunArguments(QStringList args) {
     } else if (equals > 0 && kCaps.contains(name)) {
       args.removeAt(i);
     } else {
-      for (const QString &key : kGlobalCaps) {
-        IgnoreGlobalOption(arg, key);
-      }
-      args[i] = arg;
       i++;
     }
+  }
+  if (dropCaps) {
+    args = IgnorePathOptions(args, kGlobalCaps);
   }
   // Only the argument right after the command is surely a flag. Anywhere
   // else a --dry-run or -n can be the value of the option before it
@@ -171,9 +188,8 @@ QStringList JobOptions::KeepDryRunOn(QStringList args) {
   // (addConfigToContext in fs/newfs.go), so global.dry_run=false made a dry
   // run delete for real. Renaming it wherever it stands keeps the dry run on
   // (measured on v1.76.0, 2026-11-16).
-  static const QString kDryRunKey = QStringLiteral("dry_run");
   for (qsizetype i = 0; i < args.size(); i++) {
-    QString arg = args.at(i);
+    const QString arg = args.at(i);
     const qsizetype equals = arg.indexOf(QLatin1Char('='));
     const QString name = equals > 0 ? arg.left(equals) : arg;
     // A short flag cluster gives its = value to the letter just before it,
@@ -196,14 +212,9 @@ QStringList JobOptions::KeepDryRunOn(QStringList args) {
       // hand that option the next argument. A true value keeps the dry run,
       // and anything else is refused by rclone for the real run too.
       args[i] = arg.left(equals);
-      continue;
     }
-    // Every argument, for the same reason. A pattern that looks like a
-    // connection string up to its colon only changes what a dry run lists.
-    IgnoreGlobalOption(arg, kDryRunKey);
-    args[i] = arg;
   }
-  return args;
+  return IgnorePathOptions(args, {QStringLiteral("global.dry_run")});
 }
 
 JobOptions::DeleteCaps JobOptions::DeleteCapsIn(const QStringList &args) {

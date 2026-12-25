@@ -233,6 +233,46 @@ inline QChar ListSeparator(const QString &name) {
 inline QString IgnoreOptions(const QString &path, const QStringList &keys,
                              int depth = 0);
 
+// An alias or a union puts its own path after its remote's and reads the two
+// as one, so a ':' in it can end what stood as a folder's name, and
+// ":alias,remote='dst,a=b':x,c=d:y" opens remote dst with both options
+// (measured on v1.76.1). Whether that happens to text with below after it.
+inline bool JoinsIntoOptions(const QString &text, const QString &below,
+                             int depth = 0) {
+  if (depth >= 16) {
+    return true;
+  }
+  const Parsed parsed = Parse(text);
+  if (depth > 0 && parsed.name.isEmpty() &&
+      !Parse(text + QLatin1Char('/') + below).name.isEmpty()) {
+    return true;
+  }
+  const QString under = below.isEmpty()
+                            ? parsed.path
+                            : parsed.path + QLatin1Char('/') + below;
+  if (!under.contains(QLatin1Char(':'))) {
+    return false;
+  }
+  for (const Option &option : parsed.options) {
+    if (option.valueAt < 0 || option.key == QLatin1String("description")) {
+      continue;
+    }
+    const QChar separator = ListSeparator(option.key);
+    const QStringList remotes = separator.isNull()
+                                    ? QStringList{option.value}
+                                    : ListFields(option.value, separator);
+    for (const QString &remote : remotes) {
+      const qsizetype equals = remote.indexOf(QLatin1Char('='));
+      if (JoinsIntoOptions(remote, under, depth + 1) ||
+          (equals > 0 &&
+           JoinsIntoOptions(remote.mid(equals + 1), under, depth + 1))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // The value of the option or variable called name with every option in keys
 // renamed in each path it holds.
 inline QString IgnoreOptionsInValue(const QString &name, const QString &value,
@@ -272,6 +312,26 @@ inline QString IgnoreOptions(const QString &path, const QStringList &keys,
                              int depth) {
   if (depth >= 16) {
     return path;
+  }
+  if (depth == 0 && JoinsIntoOptions(path, QString())) {
+    // Which part rclone reads as options depends on how it joins them, so
+    // each one that has a ':' after it is renamed.
+    QString text = path;
+    for (const QString &key : keys) {
+      const QString needle = QLatin1Char(',') + key;
+      for (qsizetype at = text.indexOf(needle); at >= 0;
+           at = text.indexOf(needle, at + 1)) {
+        const qsizetype end = at + needle.size();
+        if (end < text.size() &&
+            (text.at(end) == QLatin1Char('=') ||
+             text.at(end) == QLatin1Char(',') ||
+             text.at(end) == QLatin1Char(':')) &&
+            text.indexOf(QLatin1Char(':'), end) >= 0) {
+          text.insert(at + 1, QLatin1String("ignored."));
+        }
+      }
+    }
+    return text;
   }
   QString text;
   qsizetype from = 0;

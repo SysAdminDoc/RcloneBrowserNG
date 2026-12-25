@@ -560,7 +560,11 @@ private slots:
         "remote:dst,global.dry_run=1/sub",
         "--backup-dir=D:/t/b,global.max_delete=1",
         ":union,upstreams=':local:A :local,global.dry_run=false:B':",
-        ":union,upstreams=':local:A :local,global.max_delete=1:B':"};
+        ":union,upstreams=':local:A :local,global.max_delete=1:B':",
+        "--exclude",
+        "x,global.dry_run=1:y",
+        ":alias,remote='D:/t/dst,global.dry_run=1':",
+        ":alias,remote='dst,global.dry_run=false,a=b':x:y"};
     const QStringList expected{
         "sync",
         "--dry-run",
@@ -570,7 +574,13 @@ private slots:
         "remote:dst,global.dry_run=1/sub",
         "--backup-dir=D:/t/b,global.max_delete=1",
         ":union,upstreams=':local:A :local,ignored.global.dry_run=false:B':",
-        ":union,upstreams=':local:A :local,ignored.global.max_delete=1:B':"};
+        ":union,upstreams=':local:A :local,ignored.global.max_delete=1:B':",
+        "--exclude",
+        "x,global.dry_run=1:y",
+        ":alias,remote='D:/t/dst,global.dry_run=1':",
+        // The alias joins x:y to its folder, and rclone v1.76.1 read that as
+        // remote dst with both options and deleted for real.
+        ":alias,remote='dst,ignored.global.dry_run=false,a=b':x:y"};
     QCOMPARE(JobOptions::DryRunArguments(saved), expected);
     // --include is the user agent here, and the path after it is opened.
     QCOMPARE(JobOptions::DryRunArguments(
@@ -596,17 +606,44 @@ private slots:
       QString dstName;
       QString dstFile;
       QStringList extra;
+      // The destination as typed: @D is its folder, @O another one and @B
+      // the folder that holds both.
+      QString typed;
     };
+    // On Windows rclone keeps a ':' in a name as U+FF1A.
+#ifdef Q_OS_WIN
+    const QString colon(QChar(0xFF1A));
+#else
+    const QString colon = QStringLiteral(":");
+#endif
     const QList<Case> cases{
-        {"dst,global.dry_run=1", "extra.txt", {}},
-        {"dst", "x,global.dry_run=1", {"--include", "x,global.dry_run=1"}},
+        {"dst,global.dry_run=1", "extra.txt", {}, "@D"},
+        {"dst", "x,global.dry_run=1", {"--include", "x,global.dry_run=1"}, "@D"},
+        {"dst,global.dry_run=1", "extra.txt", {}, ":alias,remote='@D':"},
+        {"dst,global.dry_run=1",
+         "extra.txt",
+         {},
+         ":union,upstreams='\"@D\" \"@O\"':"},
+        {"dst,global.dry_run=1" + colon + "x",
+         "extra.txt",
+         {},
+         "@B/dst,global.dry_run=1:x"},
+        {"dst",
+         "x,global.dry_run=1" + colon + "y",
+         {"--include", "x,global.dry_run=1:y"},
+         "@D"},
     };
     for (const Case &c : cases) {
       QTemporaryDir dir;
       QVERIFY(dir.isValid());
       const QString src = dir.filePath("src");
       const QString dst = dir.filePath(c.dstName);
-      QVERIFY(QDir().mkpath(src) && QDir().mkpath(dst));
+      QVERIFY(QDir().mkpath(src) && QDir().mkpath(dst) &&
+              QDir().mkpath(dir.filePath("other")));
+      QString typed = c.typed;
+      typed.replace("@D", dst)
+          .replace("@O", dir.filePath("other"))
+          .replace("@B", dir.path());
       for (const QString &path : {src + "/keep.txt", dst + "/" + c.dstFile,
                                   dir.filePath("rclone.conf")}) {
         QFile file(path);
@@ -614,7 +651,7 @@ private slots:
         file.write(path.endsWith(".conf") ? "" : "x");
       }
       const QStringList args = JobOptions::DryRunArguments(
-          QStringList{"sync"} << c.extra << src << dst);
+          QStringList{"sync"} << c.extra << src << typed);
       QProcess process;
       process.setWorkingDirectory(dir.path());
       process.start(rclone, QStringList{"--config", dir.filePath("rclone.conf")}
