@@ -32,6 +32,7 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
   // the same as the transfer dialog.
   ui.rcloneBrowse->setText("Browse");
   ui.rcloneBrowse->setIcon(UiPolish::FileIcon());
+  ui.downloadRclone->setAccessibleName("Download rclone");
   ui.rcloneConfBrowse->setText("Browse");
   ui.rcloneConfBrowse->setIcon(UiPolish::FileIcon());
   ui.defaultDownloadDirBrowse->setText("Browse");
@@ -151,6 +152,17 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
   ui.no_proxy->setPlaceholderText("localhost,127.0.0.0/8");
   ui.socks_proxy->setPlaceholderText("socks5://127.0.0.1:1080");
   ui.socks_proxy->setAccessibleName("SOCKS proxy");
+
+  QObject::connect(ui.downloadRclone, &QPushButton::clicked, this, [this]() {
+    // OK saves the new path, and that loads the remotes.
+    RcloneInstaller::RunDownload(
+        this, mRcloneSource, mRcloneDir,
+        [this](RcloneInstaller::SetupChoice choice, const QString &path) {
+          if (choice == RcloneInstaller::SetupChoice::Installed) {
+            ui.rclone->setText(QDir::toNativeSeparators(path));
+          }
+        });
+  });
 
   QObject::connect(ui.rcloneBrowse, &QPushButton::clicked, this, [=]() {
     QString rclone = QFileDialog::getOpenFileName(
@@ -646,6 +658,12 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
 }
 
 PreferencesDialog::~PreferencesDialog() {}
+
+void PreferencesDialog::setRcloneDownload(
+    const RcloneInstaller::Download::Source &source, const QString &destDir) {
+  mRcloneSource = source;
+  mRcloneDir = destDir;
+}
 
 QString PreferencesDialog::getRclone() const {
   return QDir::fromNativeSeparators(ui.rclone->text());

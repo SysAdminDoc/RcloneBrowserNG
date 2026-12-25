@@ -634,6 +634,10 @@ if(BUILD_TESTING)
     tests/preferences_layout_test.cpp
     src/preferences_dialog.cpp
     src/login_item.cpp
+    src/rclone_installer.cpp
+    src/big_uint.cpp
+    src/pgp_clearsign.cpp
+    src/rclone_security_floor.cpp
     src/app_log.cpp
     src/filter_pattern.cpp
     src/rclone_capabilities.cpp

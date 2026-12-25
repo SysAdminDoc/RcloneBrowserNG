@@ -65,11 +65,25 @@
            </widget>
           </item>
           <item row="0" column="1">
-           <widget class="QLineEdit" name="rclone">
-            <property name="toolTip">
-             <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;rclone executable file location&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
-            </property>
-           </widget>
+           <layout class="QHBoxLayout" name="rcloneLayout">
+            <item>
+             <widget class="QLineEdit" name="rclone">
+              <property name="toolTip">
+               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;rclone executable file location&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="downloadRclone">
+              <property name="toolTip">
+               <string>Download the current rclone, check its signature and use it here</string>
+              </property>
+              <property name="text">
+               <string>Download rclone</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
           </item>
           <item row="0" column="2">
            <widget class="QToolButton" name="rcloneBrowse">
@@ -1050,6 +1064,7 @@
  </widget>
  <tabstops>
   <tabstop>rclone</tabstop>
+  <tabstop>downloadRclone</tabstop>
   <tabstop>rcloneBrowse</tabstop>
   <tabstop>rcloneConf</tabstop>
   <tabstop>rcloneConfBrowse</tabstop>

@@ -2368,8 +2368,8 @@ void MainWindow::offerRcloneDownload() {
           emit ui.preferences->trigger();
           break;
         case RcloneInstaller::SetupChoice::Later:
-          setStatusMessage("No rclone yet. Choose one in Preferences, or "
-                           "restart the app to download it.");
+          setStatusMessage("No rclone yet. Preferences can download it or "
+                           "use one you already have.");
           break;
         }
       });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pch.h"
+#include "rclone_installer.h"
 #include "remote_daemon.h"
 #include "ui_preferences_dialog.h"
 
@@ -54,6 +55,11 @@ public:
   // certificate fingerprint is normalised, empty when it isn't one.
   RemoteDaemon::Settings getRemoteDaemon() const;
 
+  // Where "Download rclone" fetches from and saves to. Tests point it at a
+  // release of their own.
+  void setRcloneDownload(const RcloneInstaller::Download::Source &source,
+                         const QString &destDir);
+
 private:
   Ui::PreferencesDialog ui;
   QCheckBox *mQuitWithoutAsking = nullptr;
@@ -62,4 +68,6 @@ private:
   // The certificate the last Test Connection was refused over, which Trust
   // Certificate copies into the field.
   QString mPresentedCertificate;
+  RcloneInstaller::Download::Source mRcloneSource;
+  QString mRcloneDir = RcloneInstaller::InstallDir();
 };

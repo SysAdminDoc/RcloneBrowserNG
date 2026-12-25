@@ -1,5 +1,6 @@
 #include "cross_remote_search.h"
 #include "test_app_data.h"
+#include "fake_rclone_release.h"
 #include "folder_compare.h"
 #include "interface_polish.h"
 #include "job_widget.h"
@@ -480,6 +481,34 @@ private slots:
     dialog.close();
   }
 
+  // After "Not now", or with an rclone that broke, Preferences can fetch one.
+  void preferencesDownloadsRclone() {
+    const QString platform = RcloneInstaller::PlatformTag();
+    if (RcloneInstaller::ExtractorFor("a.zip", "m", "out").program.isEmpty()) {
+      QSKIP("This system has no unzip or bsdtar.");
+    }
+    FakeRelease release;
+    release.publish("9.9.9", platform, "from Preferences");
+    QTemporaryDir dest;
+    PreferencesDialog dialog;
+    dialog.setRcloneDownload(Trusting(release, platform), dest.path());
+    dialog.show();
+    auto *button = dialog.findChild<QPushButton *>("downloadRclone");
+    QVERIFY(button != nullptr);
+    QVERIFY(button->isVisible());
+    QCOMPARE(button->text(), QString("Download rclone"));
+    button->click();
+    const QString saved =
+        dest.filePath(RcloneInstaller::BinaryName(platform));
+    QTRY_COMPARE_WITH_TIMEOUT(
+        QDir::cleanPath(QDir::fromNativeSeparators(dialog.getRclone())),
+        QDir::cleanPath(saved), 30000);
+    QFile file(saved);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("from Preferences"));
+    dialog.close();
+  }
+
   void scheduleDialogControls() {
     ScheduleDialog dialog("Accessibility smoke task");
     verifySurface(&dialog, {"Schedule interval", "Start time",
@@ -586,6 +615,7 @@ private slots:
     };
     QTRY_VERIFY_WITH_TIMEOUT(statusSays("No rclone yet"), 10000);
     QVERIFY(*asked);
+    QVERIFY(statusSays("Preferences can download it"));
     QVERIFY(GetSettings()->value("Settings/rclone").toString().isEmpty());
   }
 
