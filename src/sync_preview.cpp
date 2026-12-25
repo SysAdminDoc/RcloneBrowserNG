@@ -111,6 +111,38 @@ QString JoinRootPath(const QString &remote, const QString &path) {
          QDir::cleanPath(root.isEmpty() ? path : root + "/" + path);
 }
 
+// The local folder path names, through any alias or local remotes in
+// config, or an empty string when it names anything else. A remote with a
+// setting of its own can work differently, so only these keys pass.
+QString LocalFolderOf(const QString &path, const QJsonObject &config,
+                      int depth = 0) {
+  const ConnectionString::Parsed parsed = ConnectionString::Parse(path);
+  if (!parsed.valid || !parsed.options.isEmpty() || depth >= 16) {
+    return QString();
+  }
+  if (parsed.name.isEmpty()) {
+    return path;
+  }
+  const QJsonObject section = config.value(parsed.name).toObject();
+  for (auto it = section.constBegin(); it != section.constEnd(); ++it) {
+    if (it.key() != QLatin1String("type") &&
+        it.key() != QLatin1String("remote") &&
+        it.key() != QLatin1String("description") &&
+        !it.key().startsWith(QLatin1String("global."))) {
+      return QString();
+    }
+  }
+  const QString type = section.value(QStringLiteral("type")).toString();
+  const QString remote = section.value(QStringLiteral("remote")).toString();
+  if (type == QLatin1String("local") && remote.isEmpty()) {
+    return parsed.path;
+  }
+  if (type != QLatin1String("alias") || remote.isEmpty()) {
+    return QString();
+  }
+  return LocalFolderOf(JoinRootPath(remote, parsed.path), config, depth + 1);
+}
+
 // The deletes a --max-delete= or --max-delete-size= lets through.
 qint64 CapIn(const QString &option) {
   const QString value = option.section(QLatin1Char('='), 1);
@@ -483,14 +515,14 @@ QStringList DryRunExtras(Command command,
           QStringLiteral(".rclone-browser-ng-dry-run-matches-nothing")};
 }
 
-bool MoveOnlyRenames(const QString &source, const QString &dest) {
-  for (const QString &path : {source, dest}) {
-    const ConnectionString::Parsed parsed = ConnectionString::Parse(path);
-    if (!parsed.valid || !parsed.name.isEmpty()) {
-      return false; // not a plain local path
-    }
+bool MoveOnlyRenames(const QString &source, const QString &dest,
+                     const QJsonObject &config) {
+  const QString from = LocalFolderOf(source, config);
+  const QString into = LocalFolderOf(dest, config);
+  if (from.isEmpty() || into.isEmpty()) {
+    return false; // not a folder on this PC
   }
-  const QFileInfo target(dest);
+  const QFileInfo target(into);
   if (target.exists() || target.isSymLink()) {
     return false;
   }
@@ -504,9 +536,10 @@ bool MoveOnlyRenames(const QString &source, const QString &dest) {
     }
     above = next;
   }
-  const QStorageInfo from(QFileInfo(source).canonicalFilePath());
-  const QStorageInfo to(QFileInfo(above).canonicalFilePath());
-  return from.isValid() && to.isValid() && from.device() == to.device();
+  const QStorageInfo fromDrive(QFileInfo(from).canonicalFilePath());
+  const QStorageInfo toDrive(QFileInfo(above).canonicalFilePath());
+  return fromDrive.isValid() && toDrive.isValid() &&
+         fromDrive.device() == toDrive.device();
 }
 
 QProcessEnvironment DryRunEnvironment(QProcessEnvironment environment,

@@ -1290,14 +1290,34 @@ private slots:
   // The summary warns about a cap of 0 where the real run stops at it, and
   // nowhere else.
   void aMoveThatOnlyRenamesHasNoCapWarning_data() {
+    QTest::addColumn<QString>("source");
     QTest::addColumn<QString>("dest");
-    QTest::newRow("a missing local folder") << "@B/more/new";
-    QTest::newRow("a local folder with an older copy") << "@B/dst";
-    QTest::newRow("a memory remote") << ":memory:";
+    QTest::addColumn<QString>("config"); // @B is the test's folder
+    const QString none;
+    const QString aliases = "[aa]\ntype = alias\nremote = @B/src\n"
+                            "[bb]\ntype = alias\nremote = @B/dst\n";
+    QTest::newRow("a missing local folder") << "@B/src" << "@B/more/new" << none;
+    QTest::newRow("a local folder with an older copy")
+        << "@B/src" << "@B/dst" << none;
+    QTest::newRow("a memory remote") << "@B/src" << ":memory:" << none;
+    QTest::newRow("an alias into a missing folder of another")
+        << "aa:" << "bb:new" << aliases;
+    QTest::newRow("an alias into another's folder with an older copy")
+        << "aa:" << "bb:" << aliases;
+    QTest::newRow("an alias of an alias into a missing folder")
+        << "aa:" << "bb:deep/new"
+        << "[aa]\ntype = alias\nremote = cc:\n"
+           "[cc]\ntype = alias\nremote = @B/src\n"
+           "[bb]\ntype = alias\nremote = @B/dst\n";
+    QTest::newRow("a folder into an alias of a memory remote")
+        << "@B/src" << "bb:new"
+        << "[mm]\ntype = memory\n[bb]\ntype = alias\nremote = mm:bucket\n";
   }
 
   void aMoveThatOnlyRenamesHasNoCapWarning() {
+    QFETCH(QString, source);
     QFETCH(QString, dest);
+    QFETCH(QString, config);
     const QString rclone = FindRcloneForTests();
     if (rclone.isEmpty()) {
       QSKIP("no rclone; set RCLONE_BROWSER_TEST_RCLONE");
@@ -1311,10 +1331,18 @@ private slots:
       QFile file(root.filePath(name));
       QVERIFY(file.open(QIODevice::WriteOnly));
       // Sizes that differ, since both can get the same modification time.
-      file.write(name == "src/a.txt" ? "new" : name == "dst/a.txt" ? "older" : "");
+      file.write(name == "src/a.txt"   ? QByteArray("new")
+                 : name == "dst/a.txt" ? QByteArray("older")
+                                       : config.toUtf8().replace(
+                                             "@B", root.path().toUtf8()));
     }
     dest.replace("@B", root.path());
-    const QString source = root.filePath("src");
+    source.replace("@B", root.path());
+    QProcess dump;
+    dump.start(rclone, {"config", "dump", "--config", root.filePath("rclone.conf")});
+    QVERIFY(dump.waitForFinished(60000));
+    const QJsonObject sections =
+        QJsonDocument::fromJson(dump.readAllStandardOutput()).object();
     const QStringList head{"--config", root.filePath("rclone.conf"), "move"};
     const QStringList run{"move", source, dest};
     QProcess check;
@@ -1328,7 +1356,7 @@ private slots:
         Parse(check.readAll(), 20, SyncPreview::Command::Move);
     QCOMPARE(summary.moved, 1);
     const bool warns =
-        !SyncPreview::MoveOnlyRenames(source, dest) &&
+        !SyncPreview::MoveOnlyRenames(source, dest, sections) &&
         !SyncPreview::CapWarnings(summary, 0, -1, Nice).isEmpty();
 
     QProcess real;

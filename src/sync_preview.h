@@ -76,8 +76,11 @@ QStringList DryRunExtras(Command command,
 // isn't there yet. It replaces nothing and copies nothing, so no delete cap
 // can stop it (measured on v1.76.1: --max-delete 0 let it through, and
 // stopped the same Move into a folder with an older copy or to a memory
-// remote).
-bool MoveOnlyRenames(const QString &source, const QString &dest);
+// remote). config is what `rclone config dump` printed, so a path through
+// alias or local remotes counts as the folder they name: rclone moved alias
+// a: into a missing folder of alias b: in one step too.
+bool MoveOnlyRenames(const QString &source, const QString &dest,
+                     const QJsonObject &config = QJsonObject());
 
 // The dry run's environment. Its arguments leave the caps out, except a
 // bisync's (JobOptions::DryRunArguments), and so does this, or an

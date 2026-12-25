@@ -114,7 +114,6 @@ private:
   }
 
   struct PreviewOutcome {
-    bool atOnce = false; // accepted before any check could run
     bool accepted = false;
     QString title;
     QStringList labels;
@@ -164,7 +163,6 @@ private:
     connect(&dialog, &QDialog::accepted, &dialog,
             [&outcome]() { outcome.accepted = true; });
     QVERIFY(QMetaObject::invokeMethod(&dialog, "acceptWithDeletionPreview"));
-    outcome.atOnce = outcome.accepted;
     QTRY_VERIFY_WITH_TIMEOUT(outcome.accepted || !outcome.title.isEmpty(),
                              30000);
   }
@@ -1040,7 +1038,7 @@ private slots:
       if (QTest::currentTestFailed()) {
         return;
       }
-      QVERIFY2(outcome.atOnce == (mode != "rbSync"), qPrintable(mode));
+      QVERIFY2(outcome.accepted == (mode != "rbSync"), qPrintable(mode));
       QCOMPARE(outcome.title, mode == "rbSync"
                                   ? QString("Sync will delete 1 file")
                                   : QString());
@@ -1079,14 +1077,15 @@ private slots:
     QVERIFY(QFileInfo::exists(dir.filePath("src/a.txt")));
 
     // Into a folder that isn't there yet it only renames, which no cap
-    // counts, so it runs at once.
+    // counts, so it runs with no summary.
     PreviewOutcome renaming;
     acceptTransfer(dir.filePath("src"), dir.filePath("new"), "rbMove",
                    "--max-delete 0", false, renaming);
     if (QTest::currentTestFailed()) {
       return;
     }
-    QVERIFY2(renaming.atOnce, qPrintable(renaming.title));
+    QVERIFY2(renaming.accepted && renaming.title.isEmpty(),
+             qPrintable(renaming.title));
 
     TransferDialog dialog(false, false, "remote", QDir(), true);
     dialog.findChild<QRadioButton *>("rbMove")->setChecked(true);
@@ -1128,6 +1127,45 @@ private slots:
     QCOMPARE(outcome.title, QString("Sync will delete 2 files"));
     QVERIFY2(outcome.labels.join('\n').contains("The delete cap is 1"),
              qPrintable(outcome.labels.join('\n')));
+  }
+
+  // A Copy whose destination's section holds the only delete cap. Replacing
+  // a file whose older copy is in the backup deletes that copy, and
+  // `copy --backup-dir` stopped at the section's cap of 0 (measured on
+  // v1.76.1). The check used to look for a cap only in the options.
+  void aCopyWithACapInTheSectionIsPreviewed() {
+    const QString rclone = FindRcloneForTests();
+    if (rclone.isEmpty()) {
+      QSKIP("Set RCLONE_BROWSER_TEST_RCLONE to run the preview.");
+    }
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir dir(root.path());
+    QVERIFY(dir.mkpath("src") && dir.mkpath("dst") && dir.mkpath("bak"));
+    QVERIFY(writeFile(dir.filePath("src/a.txt"), "new contents") &&
+            writeFile(dir.filePath("dst/a.txt"), "old") &&
+            writeFile(dir.filePath("bak/a.txt"), "older"));
+    QVERIFY(writeFile(dir.filePath("rclone.conf"),
+                      "[capped]\ntype = alias\nremote = " +
+                          dir.filePath("dst").toUtf8() +
+                          "\nglobal.max_delete = 0\n"));
+    const QString previous = GetRclone();
+    SetRclone(rclone);
+    auto restore = qScopeGuard([previous] { SetRclone(previous); });
+
+    PreviewOutcome outcome;
+    acceptTransfer(dir.filePath("src"), "capped:", "rbCopy",
+                   "--config \"" + dir.filePath("rclone.conf") +
+                       "\" --backup-dir \"" + dir.filePath("bak") + "\"",
+                   false, outcome);
+    if (QTest::currentTestFailed()) {
+      return;
+    }
+    QVERIFY2(!outcome.accepted && !outcome.title.isEmpty(),
+             "the copy ran with no check");
+    QVERIFY2(outcome.labels.join('\n').contains("cap of 0"),
+             qPrintable(outcome.labels.join('\n')));
+    QVERIFY(QFileInfo::exists(dir.filePath("bak/a.txt")));
   }
 };
 

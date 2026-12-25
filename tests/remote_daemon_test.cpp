@@ -17,6 +17,7 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -1044,6 +1045,75 @@ private slots:
                           "rbtestnas:check-dst"});
     QVERIFY(served("check-dst/new.txt"));
     QVERIFY(!served("check-dst/sub/old0.txt"));
+  }
+
+  // A delete cap in a remote's own section of the daemon's rclone.conf. A
+  // sync/* dry run skips it and lists every delete, and the real run goes to
+  // core/command, where the cap stops it (both measured on v1.76.1). So the
+  // summary takes the cap from the daemon's config.
+  void aCapInTheDaemonsConfigReachesTheSummary() {
+    if (mDaemon == nullptr) {
+      QSKIP("no daemon");
+    }
+    const QString config = QDir(mDir.path()).filePath("daemon.conf");
+    QFile file(config);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray before = file.readAll();
+    file.close();
+    // Every section with a global. option sends later runs to core/command.
+    auto restore = qScopeGuard([config, before] {
+      QFile again(config);
+      if (again.open(QIODevice::WriteOnly)) {
+        again.write(before);
+      }
+      RemoteDaemon::Save(RemoteDaemon::Settings());
+    });
+    QVERIFY(file.open(QIODevice::Append));
+    file.write("\n[rbcapped]\ntype = alias\nremote = " + mServed.toUtf8() +
+               "/capped-dst\nglobal.max_delete = 0\n");
+    file.close();
+    writeFile("capped-src/keep.txt");
+    writeFile("capped-dst/keep.txt");
+    writeFile("capped-dst/x1.txt", "1");
+    writeFile("capped-dst/x2.txt", "2");
+    RemoteDaemon::Save(mRemote);
+
+    const QStringList options{"sync", "rbtestnas:capped-src", "rbcapped:"};
+    const QStringList command{"sync", "--dry-run", "--use-json-log",
+                              "--verbose", "rbtestnas:capped-src",
+                              "rbcapped:"};
+    QString refusal = "no answer";
+    QJsonObject read;
+    bool done = false;
+    DryRunCheck::RunWithConfig(
+        command, QProcessEnvironment(), this,
+        [&](const QString &answer, const QJsonObject &dumped) {
+          refusal = answer;
+          read = dumped;
+          done = true;
+        });
+    QVERIFY(QTest::qWaitFor([&]() { return done; }, 60000));
+    QVERIFY2(refusal.isEmpty(), qPrintable(refusal));
+    const QStringList planned =
+        SyncPreview::EffectiveArguments(options, QProcessEnvironment(), read);
+    QVERIFY2(planned.contains("--max-delete=0"), qPrintable(planned.join(' ')));
+
+    int exitCode = -1;
+    QByteArray log;
+    done = false;
+    RemotePreview::Run(command, this, [&](int code, const QByteArray &output) {
+      exitCode = code;
+      log = output;
+      done = true;
+    });
+    QVERIFY(QTest::qWaitFor([&]() { return done; }, 60000));
+    QVERIFY2(exitCode == 0, log.constData());
+    const SyncPreview::Summary summary = SyncPreview::Parse(log);
+    QCOMPARE(summary.toDelete, 2);
+    QVERIFY(served("capped-dst/x1.txt"));
+    const QStringList warnings = SyncPreview::CapWarnings(
+        summary, 0, -1, [](qint64 bytes) { return QString::number(bytes); });
+    QVERIFY(!warnings.isEmpty());
   }
 
   // bisync --resilient retries a failed copy itself, as many times as

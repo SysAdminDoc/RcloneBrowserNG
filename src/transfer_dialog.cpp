@@ -1398,18 +1398,11 @@ void TransferDialog::acceptWithDeletionPreview() {
       remoteDaemon ? QProcessEnvironment()
                    : QProcessEnvironment::systemEnvironment();
   const QStringList given = SyncPreview::EffectiveArguments(options, around);
-  // Copy and Move get the check for a delete cap in the extra or default
-  // options. A Move deletes a file it replaces and counts it, and either can
-  // delete an older copy in the backup, so a cap can stop them partway
-  // (measured on v1.76.1). A Move that only renames files can't reach one.
-  const JobOptions::DeleteCaps givenCaps = JobOptions::DeleteCapsIn(given);
-  const JobOptions *job = getJobOptions();
-  const bool capped = previewed != SyncPreview::Command::Bisync &&
-                      (givenCaps.count >= 0 || givenCaps.bytes >= 0) &&
-                      (previewed != SyncPreview::Command::Move ||
-                       remoteDaemon ||
-                       !SyncPreview::MoveOnlyRenames(job->source, job->dest));
-  if (!wouldDeleteAtDestination() && !capped) {
+  // A Copy or Move is checked only for a delete cap, which can stand in a
+  // remote's section of rclone.conf as well, so that waits for the config.
+  const bool deletes = wouldDeleteAtDestination();
+  if (!deletes && previewed != SyncPreview::Command::Copy &&
+      previewed != SyncPreview::Command::Move) {
     accept();
     return;
   }
@@ -1558,14 +1551,36 @@ void TransferDialog::acceptWithDeletionPreview() {
 
   // The check is a separate rclone too, where a section's global.dry_run
   // would turn it into the real run with its delete caps taken off.
+  const QString source = getJobOptions()->source;
+  const QString dest = getJobOptions()->dest;
   DryRunCheck::RunWithConfig(
       command,
       remoteDaemon ? QProcessEnvironment()
                    : SyncPreview::DryRunEnvironment(
                          QProcessEnvironment::systemEnvironment(), previewed),
       this,
-      [this, unlock, runPreview](const QString &refusal,
-                                 const QJsonObject &config) {
+      [this, unlock, runPreview, deletes, previewed, options, around,
+       remoteDaemon, source, dest](const QString &refusal,
+                                   const QJsonObject &config) {
+        // Copy and Move get the check for a delete cap in the options, the
+        // environment or the config. A Move deletes a file it replaces and
+        // counts it, and either can delete an older copy in the backup, so
+        // a cap can stop them partway (measured on v1.76.1). A Move that
+        // only renames files can't reach one. A config rclone can't read
+        // leaves only the caps it was given.
+        if (!deletes) {
+          const JobOptions::DeleteCaps caps = JobOptions::DeleteCapsIn(
+              SyncPreview::EffectiveArguments(options, around, config));
+          const bool capped =
+              (caps.count >= 0 || caps.bytes >= 0) &&
+              (previewed != SyncPreview::Command::Move || remoteDaemon ||
+               !SyncPreview::MoveOnlyRenames(source, dest, config));
+          if (!capped) {
+            unlock();
+            accept();
+            return;
+          }
+        }
         if (refusal.isEmpty()) {
           runPreview(config);
           return;
